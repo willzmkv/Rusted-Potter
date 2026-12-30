@@ -266,7 +266,7 @@ mod tests {
     #[test]
     fn the_engine_runs_on_without_a_jump_or_a_pattern() {
         // A beat of 25 a second whose loudness tells where in the recording it is
-        let s: Vec<f32> = (0..40_000).map(|i| (i as f32 / 22_050.0 * 25.0 * 6.2832).sin() * (0.2 + i as f32 / 80_000.0)).collect();
+        let s: Vec<f32> = (0..40_000).map(|i| (i as f32 / 22_050.0 * 25.0 * std::f32::consts::TAU).sin() * (0.2 + i as f32 / 80_000.0)).collect();
         let mut e = Engine::default();
         let (mut last, mut starts) = (0.0, std::collections::BTreeSet::new());
         for i in 0..2_000_000 {

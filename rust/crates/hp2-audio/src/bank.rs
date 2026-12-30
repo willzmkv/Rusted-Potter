@@ -41,7 +41,7 @@ pub fn sample(bank: &[u8], n: usize) -> Option<(Vec<f32>, u32)> {
     }
     let mut out = Vec::new();
     let mut block = [0i16; 65];
-    for b in bank.get(data..)?.chunks_exact(36).take(frames.div_ceil(64)) {
+    for b in bank.get(data..)?.as_chunks::<36>().0.iter().take(frames.div_ceil(64)) {
         adpcm::decode_block(b, 1, &mut block);
         // As the console plays them: 64 of the 65
         out.extend(block[1..].iter().map(|s| *s as f32 / 32768.0));

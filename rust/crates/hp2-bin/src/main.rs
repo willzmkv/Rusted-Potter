@@ -143,8 +143,10 @@ pub extern "C" fn hp2_input_is_connected(port: u32) -> i32 {
 }
 
 #[cfg(feature = "link-xboxrecomp")]
+/// # Safety
+/// `out` is null or a place for one state.
 #[no_mangle]
-pub extern "C" fn hp2_input_get_state(port: u32, out: *mut hp2_ffi::XboxInputState) -> i32 {
+pub unsafe extern "C" fn hp2_input_get_state(port: u32, out: *mut hp2_ffi::XboxInputState) -> i32 {
     hp2_ffi::ffi_guard(1, || {
         if port != 0 || out.is_null() {
             return 1;
@@ -183,8 +185,10 @@ pub extern "C" fn hp2_audio_is_active() -> i32 {
 }
 
 #[cfg(feature = "link-xboxrecomp")]
+/// # Safety
+/// `samples` is null or has `num_frames` stereo frames.
 #[no_mangle]
-pub extern "C" fn hp2_audio_submit_samples(samples: *const i16, num_frames: i32) -> i32 {
+pub unsafe extern "C" fn hp2_audio_submit_samples(samples: *const i16, num_frames: i32) -> i32 {
     hp2_ffi::ffi_guard(0, || {
         if samples.is_null() || num_frames <= 0 {
             return 0;
@@ -1227,7 +1231,7 @@ impl ApplicationHandler for App {
                         #[cfg(feature = "link-xboxrecomp")]
                         let flips = NV2A_FLIPS.load(std::sync::atomic::Ordering::Relaxed);
                         #[cfg(not(feature = "link-xboxrecomp"))]
-                        let flips = 0;
+                        let flips = 0u64;
                         let game = flips.saturating_sub(self.fps_since.1);
                         overlay.set_fps(if game > 0 { game as f32 } else { self.fps_frames as f32 } / since);
                         (self.fps_since, self.fps_frames) = ((now, flips), 0);
