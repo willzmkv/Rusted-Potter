@@ -1302,6 +1302,8 @@ impl ApplicationHandler for App {
                             }
                         }
                         #[cfg(feature = "link-xboxrecomp")]
+                        self.audio.sink().bring_forward(overlay.over_title());
+                        #[cfg(feature = "link-xboxrecomp")]
                         self.audio.sink().with_scene(|p| {
                             p.hear(heard.0, heard.1);
                             if let Some(s) = heard.2 {

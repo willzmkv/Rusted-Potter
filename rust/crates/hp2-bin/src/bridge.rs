@@ -292,12 +292,13 @@ pub fn page() -> Option<hp2_ui::GamePage> {
 
 /// The game's own "sound effects volume", 0 to 1.
 pub fn effects_volume() -> f32 {
-    const AT: usize = 0x0052_7B8C;
+    // 0 to 1, next to the music's (0x1E1658, set by 0x41060)
+    const AT: usize = 0x001E_1654;
     // SAFETY: the guest's memory is mapped for as long as the program runs, once its offset is known.
     unsafe {
         match hp2_ffi::g_xbox_mem_offset {
             0 => 1.0,
-            base => (std::ptr::read_unaligned((base as usize + AT) as *const u32) as f32 / 100.0).clamp(0.0, 1.0),
+            base => std::ptr::read_unaligned((base as usize + AT) as *const f32).clamp(0.0, 1.0),
         }
     }
 }

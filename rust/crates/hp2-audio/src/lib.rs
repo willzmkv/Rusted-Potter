@@ -28,6 +28,9 @@ struct SharedMixer {
     muted: bool,
     master_volume: f32,
     scene: scene::Player,
+    /// The title's music is brought forward: whether, and how much louder the game is just now.
+    forward: bool,
+    louder: f32,
     /// The moment of the scene being given out, and to which channel next.
     scene_now: [f32; 2],
     channel: usize,
@@ -36,6 +39,12 @@ struct SharedMixer {
 // Where 5.1 has its centre and rear left: ALSA puts the rear before the centre.
 const CENTRE: usize = if cfg!(target_os = "linux") { 4 } else { 2 };
 const REAR: usize = if cfg!(target_os = "linux") { 2 } else { 4 };
+
+/// How much louder the game's own sound is while the title's picture is up: only its music plays then, and with the
+/// slider where it starts that is an eighth of what is on the disc. At its loudest it still stays below full scale.
+const FORWARD: f32 = 5.0;
+/// How loud the picture's own sounds are under it.
+const SCENE: f32 = 0.6;
 
 impl SharedMixer {
     fn new(channels: usize, dst_rate: u32, surround: bool) -> Self {
@@ -48,6 +57,8 @@ impl SharedMixer {
             resample_phase: 0.0,
             prev_lr: [0.0; 2],
             scene: scene::Player::default(),
+            forward: false,
+            louder: 1.0,
             scene_now: [0.0; 2],
             channel: 0,
             muted: false,
@@ -59,10 +70,12 @@ impl SharedMixer {
         let game = self.queue.pop_front().unwrap_or(0.0);
         if self.channel == 0 {
             self.scene_now = self.scene.next(self.dst_rate as f32);
+            let aim = if self.forward { FORWARD } else { 1.0 };
+            self.louder += (aim - self.louder) / (0.7 * self.dst_rate as f32);
         }
         let scene = self.scene_now.get(self.channel).copied().unwrap_or(0.0);
         self.channel = (self.channel + 1) % self.channels;
-        if self.muted { 0.0 } else { (game + scene) * self.master_volume }
+        if self.muted { 0.0 } else { (game * self.louder + scene * SCENE) * self.master_volume }
     }
 
     fn fill(&mut self, out: &mut [f32]) {
@@ -133,6 +146,13 @@ impl AudioSink {
     pub fn push_pcm_i16(&self, samples: &[i16], src_channels: usize) {
         if let Ok(mut m) = self.mixer.lock() {
             m.push_pcm_i16(samples, src_channels);
+        }
+    }
+
+    /// Brings the music forward, for the title.
+    pub fn bring_forward(&self, on: bool) {
+        if let Ok(mut m) = self.mixer.lock() {
+            m.forward = on;
         }
     }
 
