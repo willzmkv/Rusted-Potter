@@ -2,6 +2,7 @@
 //!
 //! The hub's entries are the game's own rows (`GameCommand`) plus the port's; see port/linux/frontend.c.
 
+mod page;
 mod rows;
 mod theme;
 
@@ -22,6 +23,7 @@ use winit::event::WindowEvent;
 use winit::window::Window;
 
 pub use egui::ColorImage;
+pub use page::{guest_string, GamePage, PageInput, PageLine};
 
 const RES_PRESETS: [(u32, u32); 7] = [
     (1280, 720),
@@ -35,6 +37,8 @@ const RES_PRESETS: [(u32, u32); 7] = [
 
 /// The menus are laid out for a screen this tall and scaled to the real one.
 const LAYOUT_HEIGHT: f32 = 900.0;
+/// The narrowest screen the settings' two columns fit in; a larger menu stops growing there.
+const LAYOUT_WIDTH: f32 = 1200.0;
 /// The shape of the title lettering that `cut_logo` cuts: 85.5 % by 41.5 % of a 4:3 screen.
 const LOGO_ASPECT: f32 = 0.855 * 4.0 / (0.415 * 3.0);
 /// How long a command sent to the game may take to change the screen before the hub listens again.
@@ -61,7 +65,14 @@ pub enum GameScreen {
         has_save: bool,
     },
     Paused,
-    /// Loading, a movie, a cutscene, or one of the game's own pages.
+    /// One of the game's own pages (saves, options, a question), over the title or in the pause.
+    Page {
+        over_title: bool,
+    },
+    /// A page the game draws as a picture; it stays the game's, and only the keys go through the menu.
+    Picture,
+    Loading,
+    /// A movie or a cutscene.
     #[default]
     Other,
 }
@@ -126,9 +137,16 @@ fn key_bind_label(idx: usize, lang: UiLanguage) -> &'static str {
 enum Entry {
     Game(GameCommand),
     Settings,
-    Exit,
-    ExitYes,
-    ExitNo,
+    /// Leaving for the title or the desktop, which is asked first.
+    Leave(Way),
+    Yes(Way),
+    No,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Way {
+    Title,
+    Desktop,
 }
 
 fn entry_label(e: Entry, l: UiLanguage) -> &'static str {
@@ -139,11 +157,12 @@ fn entry_label(e: Entry, l: UiLanguage) -> &'static str {
             tr(l, "Game Options", "Opções do jogo")
         }
         Entry::Game(GameCommand::Resume) => tr(l, "Resume", "Voltar ao jogo"),
-        Entry::Game(GameCommand::QuitToTitle) => tr(l, "Quit to Title", "Sair para o título"),
+        Entry::Game(GameCommand::QuitToTitle) | Entry::Leave(Way::Title) => tr(l, "Quit to Title", "Voltar ao título"),
         Entry::Settings => tr(l, "Settings", "Configurações"),
-        Entry::Exit => tr(l, "Exit", "Sair"),
-        Entry::ExitYes => tr(l, "Leave", "Sair"),
-        Entry::ExitNo => tr(l, "Stay", "Ficar"),
+        Entry::Leave(Way::Desktop) => tr(l, "Exit", "Sair do jogo"),
+        Entry::Yes(Way::Title) => tr(l, "Quit to Title", "Voltar ao título"),
+        Entry::Yes(Way::Desktop) => tr(l, "Exit", "Sair do jogo"),
+        Entry::No => tr(l, "Keep Playing", "Continuar jogando"),
     }
 }
 
@@ -155,7 +174,7 @@ struct MenuState {
     sent: Option<(GameCommand, f64)>,
     command: Option<GameCommand>,
     settings_open: bool,
-    asking_exit: bool,
+    asking: Option<Way>,
     hub_focus: usize,
     page: usize,
     focus: usize,
@@ -173,6 +192,10 @@ struct MenuState {
     quit_request: bool,
     pending_nav: VecDeque<MenuNavAction>,
     saved_at: Option<f64>,
+    /// The word shown when `saved_at` was.
+    said: (&'static str, &'static str),
+    /// "Restore everything" was pressed once.
+    sure: bool,
     logo: Option<TextureHandle>,
     /// When the logo came; it fades in.
     logo_at: f64,
@@ -180,11 +203,24 @@ struct MenuState {
     scene: Option<(TextureHandle, f32)>,
     /// The title's living picture, drawn by the host at the window's size.
     view: Option<egui::TextureId>,
+    /// The game's own page that is up, the entry that led to it, and what goes to it.
+    game_page: Option<GamePage>,
+    came_from: Option<GameCommand>,
+    page_input: Vec<PageInput>,
+    answer_yes: bool,
+    /// How full the game's loading bar is, and how full ours is on its way there.
+    loading: f32,
+    loading_shown: f32,
+    loading_since: f64,
 }
 
 impl MenuState {
     fn hub_open(&self) -> bool {
-        matches!(self.screen, GameScreen::Title { .. } | GameScreen::Paused)
+        !matches!(self.screen, GameScreen::Playing | GameScreen::Loading | GameScreen::Other)
+    }
+
+    fn over_title(&self) -> bool {
+        matches!(self.screen, GameScreen::Title { .. } | GameScreen::Page { over_title: true } | GameScreen::Loading)
     }
 
     fn is_open(&self) -> bool {
@@ -197,16 +233,25 @@ impl MenuState {
         }
         if std::mem::discriminant(&screen) != std::mem::discriminant(&self.screen) {
             self.sent = None;
-            self.asking_exit = false;
-            self.hub_focus = 0;
+            self.asking = None;
             self.focused_at = self.now;
+        }
+        let from_page = matches!(self.screen, GameScreen::Page { .. } | GameScreen::Picture);
+        if std::mem::discriminant(&screen) != std::mem::discriminant(&self.screen) {
+            self.screen = screen;
+            // Back from a page to the entry that led there
+            let back = self.came_from.filter(|_| from_page);
+            self.hub_focus = self.entries().iter().position(|e| back.is_some_and(|c| *e == Entry::Game(c))).unwrap_or(0);
+        }
+        if screen == GameScreen::Loading && self.screen != screen {
+            (self.loading_shown, self.loading_since) = (0.0, self.now);
         }
         self.screen = screen;
     }
 
     fn entries(&self) -> Vec<Entry> {
-        if self.asking_exit {
-            return vec![Entry::ExitNo, Entry::ExitYes];
+        if let Some(way) = self.asking {
+            return vec![Entry::No, Entry::Yes(way)];
         }
         match self.screen {
             GameScreen::Title { has_save } => {
@@ -218,7 +263,7 @@ impl MenuState {
                     Entry::Game(GameCommand::NewGame),
                     Entry::Game(GameCommand::GameOptions),
                     Entry::Settings,
-                    Entry::Exit,
+                    Entry::Leave(Way::Desktop),
                 ]);
                 e
             }
@@ -226,8 +271,8 @@ impl MenuState {
                 Entry::Game(GameCommand::Resume),
                 Entry::Game(GameCommand::PauseOptions),
                 Entry::Settings,
-                Entry::Game(GameCommand::QuitToTitle),
-                Entry::Exit,
+                Entry::Leave(Way::Title),
+                Entry::Leave(Way::Desktop),
             ],
             _ => Vec::new(),
         }
@@ -240,18 +285,24 @@ impl MenuState {
         match e {
             Entry::Game(c) => {
                 self.command = Some(c);
+                self.came_from = Some(c);
                 self.sent = Some((c, self.now));
             }
             Entry::Settings => self.open_settings(),
-            Entry::Exit => {
-                self.asking_exit = true;
+            Entry::Leave(way) => {
+                self.asking = Some(way);
                 self.focus_hub(0);
             }
-            Entry::ExitNo => {
-                self.asking_exit = false;
-                self.focus_hub(self.entries().len() - 1);
+            Entry::No => {
+                let way = self.asking.take();
+                let from = self.entries().iter().position(|e| way.is_some_and(|w| *e == Entry::Leave(w)));
+                self.focus_hub(from.unwrap_or(0));
             }
-            Entry::ExitYes => self.quit_request = true,
+            Entry::Yes(Way::Title) => {
+                self.asking = None;
+                self.choose(Entry::Game(GameCommand::QuitToTitle));
+            }
+            Entry::Yes(Way::Desktop) => self.quit_request = true,
         }
     }
 
@@ -262,6 +313,7 @@ impl MenuState {
 
     fn focus_row(&mut self, i: usize) {
         if i != self.focus {
+            self.sure = false;
             self.focused_at = self.now;
         }
         self.focus = i;
@@ -282,6 +334,7 @@ impl MenuState {
     fn turn_page(&mut self, dir: i32) {
         self.page = step_index(self.page, Page::ALL.len(), dir);
         self.focus = 0;
+        self.sure = false;
         self.focused_at = self.now;
         self.listening_bind = None;
         self.scroll_to_focus = true;
@@ -303,7 +356,11 @@ impl MenuState {
             Kind::Action { act, .. } if confirm => match act {
                 Act::ResetVideo => rows::reset_video(s),
                 Act::ResetKeys => rows::reset_keys(s),
-                Act::ResetAll => *s = Settings::default(),
+                Act::ResetAll if self.sure => {
+                    *s = Settings { ui_language: s.ui_language, ..Default::default() };
+                    self.sure = false;
+                }
+                Act::ResetAll => self.sure = true,
                 Act::Reload => self.reload_request = true,
             },
             _ => {}
@@ -349,6 +406,10 @@ impl MenuState {
                 }
                 continue;
             }
+            if matches!(self.screen, GameScreen::Page { .. } | GameScreen::Picture) {
+                self.page_nav(action);
+                continue;
+            }
             let entries = self.entries();
             if entries.is_empty() || self.sent.is_some() {
                 continue;
@@ -358,7 +419,7 @@ impl MenuState {
                 Up => self.focus_hub(step_index(at, entries.len(), -1)),
                 Down => self.focus_hub(step_index(at, entries.len(), 1)),
                 Confirm => self.choose(entries[at]),
-                Back if self.asking_exit => self.choose(Entry::ExitNo),
+                Back if self.asking.is_some() => self.choose(Entry::No),
                 Back if self.screen == GameScreen::Paused => self.choose(Entry::Game(GameCommand::Resume)),
                 _ => {}
             }
@@ -371,6 +432,12 @@ impl MenuState {
         if self.sent.is_some_and(|(_, at)| self.now - at > ANSWER_SECS) {
             self.sent = None;
         }
+        let loading = self.screen == GameScreen::Loading && !self.settings_open;
+        if loading {
+            self.was_open = false;
+            self.loading_view(ctx, s.ui_language);
+            return false;
+        }
         let open = self.is_open();
         if open && !self.was_open {
             self.opened_at = self.now;
@@ -380,6 +447,9 @@ impl MenuState {
 
         if !open {
             self.play_overlay(ctx, s);
+            return false;
+        }
+        if self.screen == GameScreen::Picture && !self.settings_open {
             return false;
         }
         let mut changed = false;
@@ -393,10 +463,35 @@ impl MenuState {
             if self.settings_open {
                 changed = self.settings_view(ui, screen, column, height, s, config, status);
             } else {
-                self.hub_view(ui, screen, column, s.ui_language);
+                match self.screen {
+                    GameScreen::Page { .. } => self.page_view(ui, screen, column, s.ui_language),
+                    _ => self.hub_view(ui, screen, column, s.ui_language),
+                }
             }
         });
         changed
+    }
+
+    /// The night over Hogwarts again, and the game's own progress as a gilt line with a star at its tip.
+    fn loading_view(&mut self, ctx: &Context, l: UiLanguage) {
+        let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, "hp2-loading".into()));
+        let r = ctx.screen_rect();
+        self.backdrop(&p, r);
+        let dt = ctx.input(|i| i.stable_dt).min(0.1);
+        self.loading_shown += (self.loading - self.loading_shown).max(0.0) * (1.0 - (-dt * 7.0).exp());
+        let (left, right, y) = (r.left() + 96.0, r.right() - 96.0, r.bottom() - 92.0);
+        let shown = (((self.now - self.loading_since) / 0.35) as f32).clamp(0.0, 1.0);
+        let word = tr(l, "Loading", "Carregando");
+        text(&p, pos2(left, y - 22.0), Align2::LEFT_BOTTOM, word, 34.0, display(), fade(GOLD, shown));
+        let track = Rect::from_min_max(pos2(left, y - 1.5), pos2(right, y + 1.5));
+        p.rect_filled(track, 1.5, fade(GOLD_DEEP, 0.55 * shown));
+        let tip = left + (right - left) * self.loading_shown;
+        shade_across(&p, track.with_max_x(tip), fade(GOLD, shown), fade(GOLD_LIGHT, shown));
+        let beat = 0.85 + 0.15 * (self.now as f32 * 3.0).sin();
+        glow(&p, pos2(tip, y), vec2(70.0, 34.0), fade(GOLD, 0.35 * beat * shown));
+        star(&p, pos2(tip, y), 17.0 * beat, fade(GOLD_LIGHT, shown));
+        // A cover of the night, lifting
+        p.rect_filled(r, 0.0, fade(INK, 1.0 - shown));
     }
 
     /// The frame counter and the button hints over the running game.
@@ -410,21 +505,31 @@ impl MenuState {
             }
         }
         if s.show_prompts && self.screen == GameScreen::Playing {
-            let mut right = screen.right_bottom() + vec2(-24.0, -28.0);
+            let mut right = screen.right_bottom() + vec2(-28.0, -30.0);
+            let end = right.x;
+            let plate = p.add(egui::Shape::Noop);
+            let pad = self.active_device == PromptDevice::Gamepad;
             for (action, key) in active_prompt_badges(s, self.active_device).into_iter().rev() {
+                if pad && action == "Menu" {
+                    continue; // a key, which the pad's player does not have at hand
+                }
                 let action = match action {
+                    "Start" => tr(s.ui_language, "Pause", "Pausa"),
+                    "Menu" => tr(s.ui_language, "Settings", "Configurações"),
                     "Move" => tr(s.ui_language, "Move", "Mover"),
                     "Cam" => tr(s.ui_language, "Camera", "Câmera"),
                     other => other,
                 };
                 right.x -= prompt(&p, right, &key, action, self.active_device == PromptDevice::Gamepad) + 18.0;
             }
+            let behind = Rect::from_min_max(pos2(right.x + 6.0, right.y - 20.0), pos2(end + 12.0, right.y + 20.0));
+            p.set(plate, egui::Shape::rect_filled(behind, 6.0, alpha(INK, 165)));
         }
     }
 
     fn backdrop(&self, p: &Painter, r: Rect) {
         let t = self.now as f32;
-        let title = matches!(self.screen, GameScreen::Title { .. });
+        let title = self.over_title();
         if title {
             if let Some(view) = self.view {
                 p.image(view, r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
@@ -470,8 +575,8 @@ impl MenuState {
             shade_down(p, line.with_min_y(c.center().y), GOLD_DEEP, Color32::TRANSPARENT);
         }
         let mid = pos2(c.center().x, c.top() + 150.0);
-        glow(p, mid, vec2(260.0, 130.0), fade(MIST, 0.32));
         if let Some(logo) = &self.logo {
+            glow(p, mid, vec2(260.0, 130.0), fade(MIST, 0.32));
             let w = 340.0; // one size on every page: wider, it would run into the settings page in 4:3
             let r = Rect::from_center_size(mid, vec2(w, w / LOGO_ASPECT));
             let shown = ((self.now - self.logo_at) / 0.7) as f32;
@@ -497,8 +602,11 @@ impl MenuState {
         let entries = self.entries();
         self.hub_focus = self.hub_focus.min(entries.len().saturating_sub(1));
         let mut y = column.top() + 318.0;
-        if self.asking_exit {
-            let ask = tr(l, "Leave the game?", "Sair do jogo?");
+        if let Some(way) = self.asking {
+            let ask = match way {
+                Way::Title => tr(l, "Quit to the title?", "Voltar ao título?"),
+                Way::Desktop => tr(l, "Exit the game?", "Sair do jogo?"),
+            };
             text(&p, pos2(column.center().x, y - 14.0), Align2::CENTER_CENTER, ask, 23.0, display(), GOLD);
             if self.screen == GameScreen::Paused {
                 let line = tr(l, "Anything since your last save is lost.", "O que não foi salvo será perdido.");
@@ -509,7 +617,7 @@ impl MenuState {
         let mut chosen = None;
         for (i, e) in entries.iter().enumerate() {
             let r = Rect::from_min_size(pos2(column.left() + 22.0, y), vec2(column.width() - 44.0, 52.0));
-            let hit = ui.interact(r, ui.id().with(("entry", self.asking_exit, i)), Sense::CLICK);
+            let hit = ui.interact(r, ui.id().with(("entry", self.asking.is_some(), i)), Sense::CLICK);
             if hit.hovered() && ui.input(|i| i.pointer.is_moving()) && self.hub_focus != i {
                 self.focus_hub(i);
             }
@@ -537,13 +645,13 @@ impl MenuState {
             text(&p, pos2(column.right() + 48.0, foot), Align2::LEFT_CENTER, line, 16.0, FontFamily::Proportional, PARCHMENT_DIM);
         }
         let back = match self.screen {
-            _ if self.asking_exit => Some(tr(l, "Stay", "Ficar")),
+            _ if self.asking.is_some() => Some(tr(l, "Back", "Voltar")),
             GameScreen::Paused => Some(tr(l, "Resume", "Voltar ao jogo")),
             _ => None,
         };
         self.prompts(&p, pos2(screen.right() - 40.0, foot), &[
             ("Esc", "B", back),
-            ("Enter", "A", Some(tr(l, "Select", "Escolher"))),
+            ("Enter", "A", Some(tr(l, "Select", "Selecionar"))),
         ]);
     }
 
@@ -601,6 +709,8 @@ impl MenuState {
         let right = (screen.right() - 48.0).min(left + 980.0);
         let (top, bottom) = (screen.top() + 116.0, screen.bottom() - 158.0);
         let title = page_title(Page::ALL[self.page], l);
+        let plate = Rect::from_min_max(pos2(left - 22.0, top), pos2(right + 22.0, bottom));
+        p.rect_filled(plate, 0.0, alpha(INK, 170));
         text(&p, pos2(left, top - 22.0), Align2::LEFT_BOTTOM, title, 38.0, display(), GOLD);
         rail(&p, pos2(left - 22.0, top), right + 22.0, false);
         rail(&p, pos2(left - 22.0, bottom), right + 22.0, false);
@@ -634,6 +744,8 @@ impl MenuState {
         let row = &rows[self.focus];
         let help = if self.listening_bind.is_some() {
             tr(l, "Press the new key or mouse button. Esc keeps the old one.", "Pressione a nova tecla ou botão do mouse. Esc mantém a atual.")
+        } else if self.sure && matches!(row.kind, Kind::Action { act: Act::ResetAll, .. }) {
+            tr(l, "Press again to put every page back to its defaults, keys included.", "Pressione de novo para devolver todas as páginas ao padrão, inclusive as teclas.")
         } else {
             row.help
         };
@@ -642,7 +754,7 @@ impl MenuState {
 
         let foot = screen.bottom() - 40.0;
         if self.saved_at.is_some_and(|at| self.now - at < 2.5) {
-            text(&p, pos2(left, foot), Align2::LEFT_CENTER, tr(l, "Saved", "Salvo"), 18.0, FontFamily::Proportional, GOLD);
+            text(&p, pos2(left, foot), Align2::LEFT_CENTER, tr(l, self.said.0, self.said.1), 18.0, FontFamily::Proportional, GOLD);
         }
         let act = match row.kind {
             Kind::Action { verb, .. } => Some(verb),
@@ -651,7 +763,7 @@ impl MenuState {
         };
         self.prompts(&p, pos2(screen.right() - 40.0, foot), &[
             ("Esc", "B", Some(tr(l, "Back", "Voltar"))),
-            ("Q  E", "LB  RB", Some(tr(l, "Chapter", "Capítulo"))),
+            ("Q  E", "LB  RB", Some(tr(l, "Section", "Seção"))),
             ("Enter", "A", act),
         ]);
         changed
@@ -766,7 +878,29 @@ impl SettingsOverlay {
 
     /// The title's own entries are up, with nothing over them.
     pub fn on_title(&self) -> bool {
-        matches!(self.menu.screen, GameScreen::Title { .. }) && !self.menu.settings_open && !self.menu.asking_exit
+        matches!(self.menu.screen, GameScreen::Title { .. }) && !self.menu.settings_open && self.menu.asking.is_none()
+    }
+
+    /// The title's living picture is behind what the menu shows.
+    pub fn over_title(&self) -> bool {
+        self.menu.over_title()
+    }
+
+    /// One of the game's own pages has the keys.
+    pub fn on_game_page(&self) -> bool {
+        matches!(self.menu.screen, GameScreen::Page { .. } | GameScreen::Picture) && !self.menu.settings_open
+    }
+
+    pub fn set_page(&mut self, page: Option<GamePage>) {
+        self.menu.set_page(page);
+    }
+
+    pub fn set_loading(&mut self, part: f32) {
+        self.menu.loading = part;
+    }
+
+    pub fn take_page_input(&mut self) -> Vec<PageInput> {
+        std::mem::take(&mut self.menu.page_input)
     }
 
     pub fn is_listening(&self) -> bool {
@@ -825,12 +959,24 @@ impl SettingsOverlay {
         std::mem::take(&mut self.menu.reload_request)
     }
 
+    pub fn say_reloaded(&mut self, ok: bool) {
+        self.menu.said = match ok {
+            true => ("Reloaded", "Recarregado"),
+            false => ("The file has an error; nothing changed", "O arquivo tem um erro; nada mudou"),
+        };
+        self.menu.saved_at = Some(self.menu.now);
+    }
+
     pub fn take_quit_request(&mut self) -> bool {
         std::mem::take(&mut self.menu.quit_request)
     }
 
     pub fn handle_event(&mut self, window: &Window, event: &WindowEvent) -> bool {
+        let release = matches!(event, WindowEvent::MouseInput { state: winit::event::ElementState::Released, .. });
         if !self.menu.is_open() || self.menu.listening_bind.is_some() {
+            if release {
+                let _ = self.winit_state.on_window_event(window, event); // or a drag cut short would go on at the next menu
+            }
             return false;
         }
         self.winit_state.on_window_event(window, event).consumed
@@ -854,7 +1000,7 @@ impl SettingsOverlay {
     fn save(&mut self, settings: &Settings, path: &Path) {
         self.settings_dirty = true;
         match settings.save_to(path) {
-            Ok(()) => self.menu.saved_at = Some(self.menu.now),
+            Ok(()) => (self.menu.saved_at, self.menu.said) = (Some(self.menu.now), ("Saved", "Salvo")),
             Err(e) => eprintln!("[MENU] settings not saved to {}: {e}", path.display()),
         }
     }
@@ -881,11 +1027,11 @@ impl SettingsOverlay {
         config_path: &Path,
         boot_status: &str,
     ) {
-        if !self.menu.is_open() && !settings.fps_counter && !settings.show_prompts {
+        if !self.menu.is_open() && self.menu.screen != GameScreen::Loading && !settings.fps_counter && !settings.show_prompts {
             self.menu.was_open = false;
             return;
         }
-        self.ctx.set_zoom_factor(zoom(settings, height, window.scale_factor() as f32));
+        self.ctx.set_zoom_factor(zoom(settings, (width, height), window.scale_factor() as f32));
 
         let mut changed = self.menu.process_nav_queue(settings, height);
         let raw_input = self.winit_state.take_egui_input(window);
@@ -935,8 +1081,9 @@ pub fn cut_logo(rgba: &[u8], w: usize, h: usize, squeeze: f32) -> Option<ColorIm
 }
 
 /// egui's zoom that gives the layout its height, times the menu size setting.
-fn zoom(s: &Settings, height: u32, native: f32) -> f32 {
-    (height.max(1) as f32 / LAYOUT_HEIGHT * s.ui_scale.factor(height) / native).max(0.2)
+fn zoom(s: &Settings, (width, height): (u32, u32), native: f32) -> f32 {
+    let by_height = height.max(1) as f32 / LAYOUT_HEIGHT * s.ui_scale.factor(height);
+    (by_height.min(width as f32 / LAYOUT_WIDTH) / native).max(0.2)
 }
 
 fn paint(

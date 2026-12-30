@@ -25,13 +25,80 @@ fn back_resumes_a_paused_game_and_leaving_asks_first() {
     let mut m = MenuState::default();
     m.set_screen(GameScreen::Paused);
     nav(&mut m, &mut s, &[Up, Confirm]);
-    assert!(m.asking_exit && !m.quit_request);
+    assert!(m.asking.is_some() && !m.quit_request);
     nav(&mut m, &mut s, &[Back]);
-    assert!(!m.asking_exit && m.command.is_none());
+    assert!(m.asking.is_none() && m.command.is_none());
     nav(&mut m, &mut s, &[Back]);
     assert_eq!(m.command, Some(GameCommand::Resume));
     m.set_screen(GameScreen::Playing);
     assert!(!m.is_open());
+}
+
+fn line(text: &str, y: i32, style: &str) -> PageLine {
+    let has = |c| style.contains(c);
+    PageLine { text: text.into(), y, lettering: has('L'), small: has('s'), centred: has('c') }
+}
+
+#[test]
+fn restoring_everything_takes_two_presses_and_keeps_the_language() {
+    let mut s = Settings { ui_language: UiLanguage::PtBr, msaa: 4, ..Default::default() };
+    let page = Page::ALL.len() - 1;
+    let mut m = MenuState { page, settings_open: true, ..Default::default() };
+    let all = |r: &Row| matches!(r.kind, Kind::Action { act: Act::ResetAll, .. });
+    m.focus = m.rows(&s, 1080, "", Path::new("")).iter().position(all).unwrap();
+    assert!(!nav(&mut m, &mut s, &[Confirm]) && s.msaa == 4);
+    assert!(nav(&mut m, &mut s, &[Confirm]));
+    assert_eq!((s.msaa, s.ui_language), (0, UiLanguage::PtBr));
+}
+
+#[test]
+fn quitting_to_the_title_asks_in_the_hub_then_sends_one_command() {
+    let mut s = Settings::default();
+    let mut m = MenuState::default();
+    m.set_screen(GameScreen::Paused);
+    nav(&mut m, &mut s, &[Down, Down, Down, Confirm]);
+    assert_eq!((m.asking, m.command), (Some(Way::Title), None));
+    nav(&mut m, &mut s, &[Down, Confirm]);
+    assert_eq!(m.command, Some(GameCommand::QuitToTitle));
+}
+
+#[test]
+fn the_games_pages_are_read_from_the_lines_it_draws() {
+    let saves = [
+        line("New Game", 70, "L"),
+        line("Potter A", 158, ""),
+        line("( Empty )", 158, ""),
+        line("Potter B", 188, ""),
+        line("Day 2", 188, ""),
+        line("Nov 12", 188, ""),
+        line("Continue Without Saving", 248, ""),
+        line("Select", 350, "Ls"),
+        line("Exit", 390, "Ls"),
+    ];
+    let page = GamePage::read(&saves, 1, false).unwrap();
+    assert!(!page.asks());
+    let mut s = Settings::default();
+    let mut m = MenuState::default();
+    m.set_screen(GameScreen::Page { over_title: true });
+    m.set_page(Some(page));
+    nav(&mut m, &mut s, &[Down, Confirm, Back]);
+    let sent = [Down, Confirm, Back].map(PageInput::Press);
+    assert_eq!(std::mem::take(&mut m.page_input), sent);
+
+    // A question: the answers are rows, "No" first
+    let ask = [
+        line("New Game", 70, "L"),
+        line("YOU WILL BE UNABLE TO SAVE YOUR PROGRESS\n", 176, "c"),
+        line(" OR OPTIONS AT ANY POINT IN THE GAME\n", 195, "c"),
+        line("Yes", 350, "Ls"),
+        line("No", 390, "Ls"),
+    ];
+    m.set_page(GamePage::read(&ask, 0, false));
+    nav(&mut m, &mut s, &[Confirm, Down, Confirm]);
+    assert_eq!(m.page_input, [Back, Confirm].map(PageInput::Press));
+
+    // The flags of the languages have no text but the two buttons'
+    assert_eq!(GamePage::read(&ask[3..], 0, false), None);
 }
 
 #[test]
@@ -119,11 +186,11 @@ fn draw_menus() {
         let mut s = Settings { ui_language: lang, stochastic_tiling: true, fps_counter: true, ..Default::default() };
         let ctx = Context::default();
         configure_theme(&ctx);
-        ctx.set_zoom_factor(zoom(&s, h, 1.0));
+        ctx.set_zoom_factor(zoom(&s, (w, h), 1.0));
         let mut m = MenuState {
             screen,
             settings_open: page.is_some(),
-            asking_exit: asking,
+            asking: asking.then_some(Way::Desktop),
             page: page.map_or(0, |p| p.0),
             focus: page.map_or(0, |p| p.1),
             scroll_to_focus: true,
@@ -165,7 +232,7 @@ fn draw_menus() {
         // The first pass settles the layout, the last lands in the middle of the spark's run.
         let mut output = None;
         for time in [0.0, 0.3, 0.55] {
-            let size = vec2(w as f32, h as f32) / zoom(&s, h, 1.0);
+            let size = vec2(w as f32, h as f32) / zoom(&s, (w, h), 1.0);
             let raw = egui::RawInput {
                 time: Some(time),
                 screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),

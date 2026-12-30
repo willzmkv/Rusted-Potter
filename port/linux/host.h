@@ -16,6 +16,18 @@ enum { HP2_CMD_NEW_GAME = 1, HP2_CMD_CONTINUE, HP2_CMD_OPTIONS,
        HP2_CMD_PAUSE_RESUME, HP2_CMD_PAUSE_QUIT, HP2_CMD_PAUSE_OPTIONS };
 extern int hp2_menu_command(int title);
 
+/* one of the game's own menu pages, as it draws it: its lines of text (utf-16, up to n characters, 0 for all), then the
+ * row its cursor is on. The Rust menu draws the page in the game's place. */
+enum { HP2_PAGE_TITLE = 1, HP2_PAGE_PAUSE = 2 };
+enum { HP2_TEXT_LETTERING = 1, HP2_TEXT_SMALL = 2, HP2_TEXT_CENTRED = 4 };
+extern void hp2_page_begin(int kind);
+extern void hp2_page_text(int style, int y, const uint16_t *text, int n);
+extern void hp2_page_end(int row);
+/* the loading screen was drawn, its bar this full, 0 to 1 */
+extern void hp2_loading(float part);
+/* the row the mouse picked on that page, once; -1 none */
+extern int hp2_page_row(void);
+
 /* the mouse's turn of the camera since the last call, in radians; 0 when the mouse does not hold the camera */
 extern int hp2_mouse_look(float *yaw, float *pitch);
 

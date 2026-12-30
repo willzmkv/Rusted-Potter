@@ -4,7 +4,8 @@
  * The addresses and the way in are port/src/hle_frontend.c's, which draws the port's extra rows with the game's font.
  * Here the Rust menu is drawn over the title instead: the title's own rows are not drawn and get no presses, and what
  * the player picks comes back as a command that puts the game's cursor on the row and presses A for one frame, so New
- * Game, Continue and Options run the game's own code. RECOMP_NATIVE_MENU=0 leaves the title as it was.
+ * Game, Continue and Options run the game's own code. The pages those lead to (saves, options, questions) run as they
+ * are too, and hand the text they draw to the Rust menu, which shows it in their place. RECOMP_NATIVE_MENU=0 leaves the title as it was.
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -21,12 +22,17 @@ enum {
     kFlags = 0x547030, kHasSave = 0x10, kIdleFrames = 0x546E80, kPads = 0x51E0AC, kPadStride = 0x38,
     kBtnA = 0x40000, kMenuKeys = 0x000003 | 0x300000 | 0x40400 | 0x80800,
     kPausePage = 0x52FF40, kPauseSub = 0x52FF44, kPauseRow = 0x52FF48, kPauseOpts = 0x527F26,
+    kLettering = 0x5471F8,  /* the font of the titles; the rows' is 0x540128 */
+    kLoadBar = 0x52FF28, kLoadBarFull = 0x1851FC,  /* the green bar's width and its width when done */
 };
 
 extern void sub_000FFE60_gen(void);
 extern void sub_00033D40_gen(void);
 extern void sub_0004E540_gen(void);
 extern void sub_0004E9B0_gen(void);
+extern void sub_0004EC10_gen(void);
+extern void sub_0004EFA0_gen(void);
+extern void sub_0004B090_gen(void);
 uint32_t xbox_HeapAlloc(uint32_t size, uint32_t alignment);
 
 extern volatile int32_t g_nv2a_hide_hud;  /* src/kernel/nv2a_pb_exec.c */
@@ -47,6 +53,21 @@ void sub_00033D40(void)
     sub_00033D40_gen();
 }
 
+extern void sub_00033870_gen(void);
+static int g_reading;  /* a page of the game's is drawing itself for the Rust menu */
+
+/* a line of text (this = font; text, characters or 0 for all) at the font's pen: every text draw ends here */
+void sub_00033870(void)
+{
+    if (g_reading && ARG(0)) {
+        uint32_t font = g_ecx, n = ARG(1);
+        hp2_page_text((font == kLettering ? HP2_TEXT_LETTERING : 0) | (MEMF(font + 0x98) < 0.75f ? HP2_TEXT_SMALL : 0) |
+                          (n ? HP2_TEXT_CENTRED : 0),
+                      (int)MEMF(font + 0xA4), (const uint16_t *)XBOX_PTR(ARG(0)), (int)n);
+    }
+    sub_00033870_gen();
+}
+
 /* one frame of A on pad 0 as a new press, whatever the pad says; put back by the caller */
 static void press_a(uint32_t *now, uint32_t *was)
 {
@@ -60,7 +81,15 @@ void sub_000FFE60(void)
 {
     if (ARG(0) != kMsgFrame || MEM16(kFrontState) != 4 || MEM16(kScreen) != kTitleMenu ||
         !hp2_setting(HP2_SET_NATIVE_MENU)) {
+        int page = ARG(0) == kMsgFrame && MEM16(kFrontState) == 4 && (int16_t)MEM16(kScreen) > kTitleMenu &&
+                   hp2_setting(HP2_SET_NATIVE_MENU);
+        int row = page ? hp2_page_row() : -1;
+        if (row >= 0) MEM32(kRow) = (uint32_t)row;
+        if (page) hp2_page_begin(HP2_PAGE_TITLE);
+        g_reading = page;
         sub_000FFE60_gen();
+        g_reading = 0;
+        if (page) hp2_page_end((int)MEM32(kRow));
         return;
     }
     uint32_t now[4], was[4];
@@ -102,7 +131,16 @@ void sub_0004E540(void)
         level_select = e && *e == '1';
     }
     if (level_select) MEM16(kPauseOpts) |= 0x200;
+    static int quitting;
     int cmd = 0;
+    if (quitting && MEM32(kPausePage) == 0 && MEM32(kPauseSub) == 1) {  /* "Are you sure?": the Rust menu asked it */
+        uint32_t now, was;
+        quitting = 0;
+        press_a(&now, &was);
+        sub_0004E540_gen();
+        MEM32(kPads) = now, MEM32(kPads + 4) = was;
+        return;
+    }
     if (pause_rows_up()) {
         hp2_screen_seen(HP2_SCREEN_PAUSE);
         cmd = hp2_menu_command(0);
@@ -112,6 +150,7 @@ void sub_0004E540(void)
         return;
     }
     uint32_t now, was;
+    quitting = cmd == HP2_CMD_PAUSE_QUIT;
     MEM32(kPauseRow) = (uint32_t)(cmd - HP2_CMD_PAUSE_RESUME);
     press_a(&now, &was);
     fprintf(stderr, "[MENU] pause row %u chosen from the native menu\n", MEM32(kPauseRow));
@@ -128,4 +167,31 @@ void sub_0004E9B0(void)
         return;
     }
     sub_0004E9B0_gen();
+}
+
+static void pause_page(void (*draw)(void))
+{
+    if (!hp2_setting(HP2_SET_NATIVE_MENU)) {
+        draw();
+        return;
+    }
+    int row = hp2_page_row();
+    if (row >= 0) MEM32(kPauseRow) = (uint32_t)row;
+    g_nv2a_hide_hud = 3;
+    hp2_page_begin(HP2_PAGE_PAUSE);
+    g_reading = 1;
+    draw();
+    g_reading = 0;
+    hp2_page_end((int)MEM32(kPauseRow));
+}
+
+/* the pause menu's options, and the developers' level selector */
+void sub_0004EC10(void) { pause_page(sub_0004EC10_gen); }
+void sub_0004EFA0(void) { pause_page(sub_0004EFA0_gen); }
+
+/* the loading screen's drawing (what is left to load) */
+void sub_0004B090(void)
+{
+    sub_0004B090_gen();
+    if (hp2_setting(HP2_SET_NATIVE_MENU)) hp2_loading(MEMF(kLoadBar) / MEMF(kLoadBarFull));
 }

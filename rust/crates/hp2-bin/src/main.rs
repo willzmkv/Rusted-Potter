@@ -261,7 +261,7 @@ pub extern "C" fn hp2_audio_submit_samples(samples: *const i16, num_frames: i32)
 }
 use std::time::Instant;
 use winit::application::ApplicationHandler;
-use winit::dpi::LogicalSize;
+use winit::dpi::PhysicalSize;
 use winit::event::{DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
@@ -578,6 +578,11 @@ struct App {
     script: (bridge::NavScript, Instant),
     #[cfg(feature = "link-xboxrecomp")]
     art: MenuArt,
+    #[cfg(feature = "link-xboxrecomp")]
+    presses: bridge::Presses,
+    /// The game's picture has a new size since this many pictures.
+    #[cfg(feature = "link-xboxrecomp")]
+    new_output: Option<u64>,
 }
 
 /// The pad as the menus' arrows and buttons: a press counts once, and a held direction repeats.
@@ -796,6 +801,10 @@ impl App {
             ),
             #[cfg(feature = "link-xboxrecomp")]
             art: MenuArt { since: None, taken: false, next_logo: Instant::now(), last_logo: None, title: TitleArt::None },
+            #[cfg(feature = "link-xboxrecomp")]
+            presses: bridge::Presses::default(),
+            #[cfg(feature = "link-xboxrecomp")]
+            new_output: None,
         }
     }
 
@@ -821,6 +830,10 @@ impl App {
         let kbm = self.input.active_device == hp2_input::PromptDevice::KeyboardMouse;
         bridge::publish(&self.settings, kbm);
         let Some(overlay) = self.overlay.as_mut() else { return };
+        if matches!(screen, hp2_ui::GameScreen::Page { .. }) {
+            overlay.set_page(bridge::page());
+        }
+        overlay.set_loading(bridge::loading());
         overlay.set_screen(screen);
         if let Some(command) = overlay.take_command() {
             bridge::send(command);
@@ -848,7 +861,7 @@ impl ApplicationHandler for App {
         }
         let attrs = Window::default_attributes()
             .with_title("HP2-Recompiled (Linux / Rust + wgpu)")
-            .with_inner_size(LogicalSize::new(
+            .with_inner_size(PhysicalSize::new(
                 self.settings.width as f64,
                 self.settings.height as f64,
             ));
@@ -919,6 +932,9 @@ impl ApplicationHandler for App {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         if let (Some(window), Some(overlay)) = (self.window.as_ref(), self.overlay.as_mut()) {
+            if overlay.is_open() && matches!(event, WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. }) {
+                self.input.active_device = hp2_input::PromptDevice::KeyboardMouse;
+            }
             if overlay.handle_event(window, &event) {
                 return;
             }
@@ -933,6 +949,11 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::Resized(size) => {
+                #[cfg(feature = "link-xboxrecomp")]
+                {
+                    bridge::set_window((size.width, size.height));
+                    apply_guest_aspect(self.settings.aspect);
+                }
                 if let Some(renderer) = self.renderer.as_mut() {
                     renderer.resize(size.width, size.height);
                 }
@@ -984,6 +1005,7 @@ impl ApplicationHandler for App {
                         overlay.finish_rebind(&mut self.settings, vk, &self.config_path);
                     }
                 } else if down && open {
+                    self.input.active_device = hp2_input::PromptDevice::KeyboardMouse;
                     use MenuNavAction::*;
                     let (action, repeats) = match code {
                         KeyCode::ArrowUp | KeyCode::KeyW => (Up, true),
@@ -1023,6 +1045,22 @@ impl ApplicationHandler for App {
                     }
                 }
                 self.muted.apply(&mut pad.gamepad, overlay_open);
+                #[cfg(feature = "link-xboxrecomp")]
+                if let Some(overlay) = self.overlay.as_mut() {
+                    let ms = self.script.1.elapsed().as_millis();
+                    if !overlay.on_game_page() {
+                        self.presses.clear();
+                    }
+                    for input in overlay.take_page_input() {
+                        match input {
+                            hp2_ui::PageInput::Press(a) => self.presses.push(a, ms),
+                            hp2_ui::PageInput::Row(n) => bridge::set_page_row(n),
+                        }
+                    }
+                    if overlay.on_game_page() {
+                        pad.gamepad = self.presses.pad_at(ms);
+                    }
+                }
                 if let Some(overlay) = self.overlay.as_mut() {
                     overlay.set_active_device(self.input.active_device);
                     if overlay.take_quit_request() {
@@ -1030,10 +1068,19 @@ impl ApplicationHandler for App {
                         return;
                     }
                     if overlay.take_reload_request() {
-                        self.settings = Settings::load_from(&self.config_path);
-                        overlay.settings_dirty = true;
+                        match Settings::read_from(&self.config_path) {
+                            Ok(read) => {
+                                self.settings = read.unwrap_or_else(|| self.settings.clone());
+                                overlay.settings_dirty = true;
+                                overlay.say_reloaded(true);
+                            }
+                            Err(e) => {
+                                log::error!("[CONFIG] {}: {e}", self.config_path.display());
+                                overlay.say_reloaded(false);
+                            }
+                        }
                         if let Some(window) = self.window.as_ref() {
-                            let _ = window.request_inner_size(LogicalSize::new(
+                            let _ = window.request_inner_size(PhysicalSize::new(
                                 self.settings.width as f64,
                                 self.settings.height as f64,
                             ));
@@ -1041,7 +1088,7 @@ impl ApplicationHandler for App {
                     }
                     if let Some((rw, rh)) = overlay.take_resize_request() {
                         if let Some(window) = self.window.as_ref() {
-                            let _ = window.request_inner_size(LogicalSize::new(rw as f64, rh as f64));
+                            let _ = window.request_inner_size(PhysicalSize::new(rw as f64, rh as f64));
                         }
                     }
                     if overlay.settings_dirty {
@@ -1064,10 +1111,8 @@ impl ApplicationHandler for App {
                                 nv.set_msaa(self.settings.msaa);
                                 nv.set_stochastic(self.settings.stochastic_tiling, self.settings.stochastic_strength);
                                 if nv.set_scale(self.settings.internal_scale) {
-                                    if let Some(renderer) = self.renderer.as_mut() {
-                                        let (rw, rh) = nv.resolution();
-                                        renderer.set_nv2a_output_sized(&nv.output_view, rw, rh);
-                                    }
+                                    // The last picture stays until the game has drawn one at the new size
+                                    self.new_output = Some(NV2A_FLIPS.load(std::sync::atomic::Ordering::Relaxed));
                                 }
                             }
                         }
@@ -1110,6 +1155,13 @@ impl ApplicationHandler for App {
                             ) != 0
                         };
                         let nv_flips = NV2A_FLIPS.load(std::sync::atomic::Ordering::Relaxed);
+                        if self.new_output.is_some_and(|at| nv_flips > at) {
+                            if let Some(Ok(nv)) = SHARED_NV2A.get().map(|n| n.lock()) {
+                                let (rw, rh) = nv.resolution();
+                                renderer.set_nv2a_output_sized(&nv.output_view, rw, rh);
+                                self.new_output = None;
+                            }
+                        }
                         if ov_active {
                             renderer.upload_framebuffer(&self.fb_rgba, 640, 480);
                             if fc == 1 || fc % 60 == 0 {
@@ -1149,7 +1201,7 @@ impl ApplicationHandler for App {
                     let snapshot = settings.clone();
                     let result = renderer.render_frame_src(&snapshot, use_nv2a, |dev, q, enc, view, _fmt, w, h| {
                         #[cfg(feature = "link-xboxrecomp")]
-                        if overlay.on_title() {
+                        if overlay.over_title() {
                             if let Some(scene) = self.art.title.scene() {
                                 if scene.render(dev, q, enc, (w, h), dt) {
                                     overlay.set_title_view(dev, scene.view().unwrap());

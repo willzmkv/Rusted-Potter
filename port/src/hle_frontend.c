@@ -797,3 +797,14 @@ void sub_0004E9B0(void)
     sub_0004E9B0_gen();
     g_pause_draw = 0;
 }
+
+/* port/linux/frontend.c replaces these four. The Windows build runs the game's own bodies; they are defined here so
+ * that one recompile, which wraps every sub_X defined in the files it scans, serves both builds. */
+extern void sub_00033870_gen(void);
+extern void sub_0004B090_gen(void);
+extern void sub_0004EC10_gen(void);
+extern void sub_0004EFA0_gen(void);
+void sub_00033870(void) { sub_00033870_gen(); }  /* text draw */
+void sub_0004B090(void) { sub_0004B090_gen(); }  /* loading picture */
+void sub_0004EC10(void) { sub_0004EC10_gen(); }  /* pause menu: options */
+void sub_0004EFA0(void) { sub_0004EFA0_gen(); }  /* pause menu: level selector */

@@ -302,7 +302,7 @@ pub fn build(page: Page, s: &Settings, height: u32, status: &str, config: &str) 
                 |s, v| s.mouse_capture = v,
             );
             p.slider(("Mouse sensitivity", "Sensibilidade do mouse"), ("How far the camera turns.", "O quanto a câmera gira."), s.mouse_sensitivity, (1, 100, 5), "", |s, v| s.mouse_sensitivity = v);
-            p.toggle(("Invert mouse height", "Inverter mouse na vertical"), ("Up looks down, down looks up.", "Para cima olha para baixo, e vice-versa."), s.mouse_invert_y, |s, v| s.mouse_invert_y = v);
+            p.toggle(("Invert vertical look (mouse)", "Inverter câmera vertical (mouse)"), ("Up looks down, down looks up.", "Para cima olha para baixo, e vice-versa."), s.mouse_invert_y, |s, v| s.mouse_invert_y = v);
             p.section("Feel", "Resposta");
             p.toggle(("Button hints", "Dicas de botões"), ("Shows which key stands for each button while you play.", "Mostra a tecla de cada botão durante o jogo."), s.show_prompts, |s, v| s.show_prompts = v);
             p.toggle(("Follow the last device", "Seguir o último dispositivo"), ("Hints change between keys and pad as you use them.", "As dicas alternam entre teclas e controle conforme o uso."), s.prompt_auto_switch, |s, v| s.prompt_auto_switch = v);
@@ -372,13 +372,13 @@ pub fn build(page: Page, s: &Settings, height: u32, status: &str, config: &str) 
             );
             p.section("Settings file", "Arquivo de configurações");
             p.push(
-                t("Read again from disk", "Reler do disco"),
+                t("Reload file", "Recarregar arquivo"),
                 tr(l, "Takes in changes made to the file by hand.", "Aplica mudanças feitas no arquivo à mão."),
-                Kind::Action { verb: tr(l, "Read", "Reler"), act: Act::Reload },
+                Kind::Action { verb: tr(l, "Reload", "Recarregar"), act: Act::Reload },
             );
             p.push(
                 t("Restore everything", "Restaurar tudo"),
-                tr(l, "Puts the settings of every page back as they were.", "Devolve as opções de todas as páginas ao padrão."),
+                tr(l, "Puts every page back to its defaults. The menus keep their language.", "Devolve todas as páginas ao padrão. O idioma dos menus fica."),
                 Kind::Action { verb: tr(l, "Restore", "Restaurar"), act: Act::ResetAll },
             );
             p.info("File", "Arquivo", config);
