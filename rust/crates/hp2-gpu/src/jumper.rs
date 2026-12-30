@@ -383,19 +383,22 @@ fn fitted(v: &Vertex) -> ([f32; 3], [(u8, f32); 2]) {
     let [x, y, z] = v.pos;
     let out = smooth(0.13, 0.30, x.abs());
     let pos = [x * (1.04 - 0.01 * out), y + 0.018 * smooth(0.7, 1.05, y) * (1.0 - out) - 0.008 * out, z * 1.03];
-    let arm = |b: u8| match b {
-        47 => 55,
-        48 => 56,
-        // The forearm turns with the hand
-        49 if y < 0.77 => 58,
-        49 => 57,
-        52 => 58,
-        61 => 70,
-        62 => 71,
-        63 | 66 => 72,
+    // Shoulder, upper arm, elbow and forearm, which turns with the hand
+    let arm = if x > 0.0 { [55, 56, 57, 58] } else { [30, 70, 71, 72] };
+    let bone = |b: u8| match b {
+        47 | 61 => arm[0],
+        48 | 62 => arm[1],
+        49 | 63 => arm[2],
+        52 | 66 => arm[3],
         _ => CHEST,
     };
-    let [(a, p), (b, q)] = v.bones.map(|(b, w)| (arm(b), w));
+    let [(a, p), (b, q)] = v.bones.map(|(b, w)| (bone(b), w));
+    let below = |b: u8| b == arm[2] || b == arm[3];
+    if below(a) && (q <= 0.0 || below(b)) {
+        // Ron's forearm is one bone. Harry's robes go over from the one to the other along it, by as much as this
+        let turned = ((0.52 * pos[0].abs() - 0.85 * pos[1] + 0.505) / 0.11).clamp(0.0, 1.0);
+        return (pos, [(arm[2], 1.0 - turned), (arm[3], turned)]);
+    }
     (pos, if a == b || q <= 0.0 { [(a, 1.0), (a, 0.0)] } else { [(a, p), (b, q)] })
 }
 
@@ -535,6 +538,14 @@ mod tests {
             harry[p.at..p.at + p.new.len()].copy_from_slice(&p.new);
         }
         assert!(crate::geo::parse(&harry).is_some());
+        // Each arm hangs on its own bones, the shoulder on the first of them, as his robes did
+        let r = Reader(&harry);
+        let robes = mesh(&r, "CLOAK_6").unwrap();
+        let used = patches[0].new.len() / VERTEX;
+        for v in (0..used).map(|i| vertex(&r, &robes, i).unwrap()).filter(|v| v.pos[0].abs() > 0.16) {
+            let arm = if v.pos[0] > 0.0 { [55, 56, 57, 58] } else { [30, 70, 71, 72] };
+            assert!(v.bones.iter().all(|(b, w)| *w == 0.0 || arm.contains(b) || *b == 14), "{v:?}");
+        }
         if let Ok(to) = std::env::var("DRESSED") {
             std::fs::write(to, harry).unwrap();
         }
