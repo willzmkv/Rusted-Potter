@@ -2,7 +2,7 @@
 
 use crate::{key_bind_label, tr, RES_PRESETS};
 use hp2_config::{
-    AaMode, AspectMode, ColorBlindMode, DisplayMode, MoveMode, Page, Settings, UiLanguage, UiScale, KEY_BINDS,
+    AaMode, AspectMode, ColorBlindMode, DisplayMode, GameText, MoveMode, Page, Settings, UiLanguage, UiScale, KEY_BINDS,
     UpscalerMode, PAD_INPUT_NAMES,
 };
 use hp2_input::vk_name;
@@ -424,10 +424,24 @@ pub fn build(page: Page, s: &Settings, height: u32, status: &str, config: &str) 
             p.section("Language", "Idioma");
             p.choice(
                 ("Menu language", "Idioma do menu"),
-                ("For these menus. The game itself speaks its disc's language.", "Vale para estes menus. O jogo continua no idioma do disco."),
+                ("For these menus.", "Vale para estes menus."),
                 s.ui_language,
                 vec![(UiLanguage::En, "English".into()), (UiLanguage::PtBr, "Português (Brasil)".into())],
                 |s, v| s.ui_language = v,
+            );
+            p.choice(
+                ("Game texts", "Textos do jogo"),
+                (
+                    "Subtitles and the game's own pages; the voices stay as they are. Yours come from textos.toml.",
+                    "Legendas e páginas do próprio jogo; as vozes não mudam. Os seus vêm do arquivo textos.toml.",
+                ),
+                s.game_text,
+                vec![
+                    (GameText::Disc, t("As on the disc", "Como no disco")),
+                    (GameText::PtBr, "Português (Brasil)".into()),
+                    (GameText::Own, t("Yours", "Os seus")),
+                ],
+                |s, v| s.game_text = v,
             );
             p.section("Settings file", "Arquivo de configurações");
             p.push(
@@ -437,7 +451,7 @@ pub fn build(page: Page, s: &Settings, height: u32, status: &str, config: &str) 
             );
             p.push(
                 t("Restore everything", "Restaurar tudo"),
-                tr(l, "Puts every page back to its defaults. The menus keep their language.", "Devolve todas as páginas ao padrão. O idioma dos menus fica."),
+                tr(l, "Puts every page back to its defaults. The languages stay.", "Devolve todas as páginas ao padrão. Os idiomas ficam."),
                 Kind::Action { verb: tr(l, "Restore", "Restaurar"), act: Act::ResetAll },
             );
             p.info("File", "Arquivo", config);

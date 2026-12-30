@@ -18,5 +18,7 @@ hp2-input.workspace = true
 hp2-ui.workspace = true
 libc.workspace = true
 log.workspace = true
+serde.workspace = true
+toml.workspace = true
 wgpu.workspace = true
 winit.workspace = true

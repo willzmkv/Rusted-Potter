@@ -76,7 +76,9 @@ fn the_games_pages_are_read_from_the_lines_it_draws() {
         line("Exit", 390, "Ls"),
     ];
     let page = GamePage::read(&saves, 1, false).unwrap();
-    assert!(!page.asks());
+    assert!(!page.asks() && page.has_saves());
+    let volumes = [line("Options", 70, "L"), line("Music", 158, ""), line("8", 158, ""), line("Sound", 188, ""), line("8", 188, "")];
+    assert!(!GamePage::read(&volumes, 0, false).unwrap().has_saves());
     let mut s = Settings::default();
     let mut m = MenuState::default();
     m.set_screen(GameScreen::Page { over_title: true });

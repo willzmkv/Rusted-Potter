@@ -162,6 +162,17 @@ impl UiLanguage {
     pub const ALL: [UiLanguage; 2] = [UiLanguage::En, UiLanguage::PtBr];
 }
 
+/// Whose words the game shows. What is said stays in the disc's language.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum GameText {
+    #[default]
+    Disc,
+    PtBr,
+    /// The player's own (`textos.toml`), and Portuguese where that has none.
+    Own,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -221,6 +232,7 @@ pub struct Settings {
     pub spell_keys: [u32; SPELL_KEYS],
     pub ui_scale: UiScale,
     pub ui_language: UiLanguage,
+    pub game_text: GameText,
 }
 
 impl Default for Settings {
@@ -282,6 +294,7 @@ impl Default for Settings {
             spell_keys: DEFAULT_SPELL_KEYS,
             ui_scale: UiScale::Standard,
             ui_language: UiLanguage::En,
+            game_text: GameText::Disc,
         }
     }
 }

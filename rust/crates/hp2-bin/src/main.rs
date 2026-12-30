@@ -5,6 +5,7 @@ mod crash;
 mod drawer;
 #[cfg(feature = "link-xboxrecomp")]
 mod scene;
+mod texts;
 
 use hp2_audio::AudioOutput;
 use hp2_config::Settings;
@@ -808,6 +809,7 @@ impl App {
         let screen = bridge::screen();
         let kbm = self.input.active_device == hp2_input::PromptDevice::KeyboardMouse;
         bridge::publish(&self.settings, kbm);
+        texts::keep_up(self.settings.game_text, &self.config_path);
         let Some(overlay) = self.overlay.as_mut() else { return };
         if matches!(screen, hp2_ui::GameScreen::Page { .. }) {
             overlay.set_page(bridge::page());
@@ -897,6 +899,7 @@ impl ApplicationHandler for App {
             if let Some(xbe) = self.xbe_data.take() {
                 bridge::set_native_menu(true);
                 bridge::publish(&self.settings, true);
+                texts::keep_up(self.settings.game_text, &self.config_path);
                 spawn_guest_thread(xbe, Arc::clone(&self.boot_status));
             }
         }
@@ -1335,6 +1338,7 @@ fn main() {
             let scripted = !nav.is_empty();
             bridge::set_native_menu(nav.uses_menu());
             bridge::publish(&settings, false);
+            texts::keep_up(settings.game_text, &config_path());
             let status = Arc::new(Mutex::new(String::new()));
             if let Some(xbe) = preloaded_xbe {
                 spawn_guest_thread(xbe, Arc::clone(&status));

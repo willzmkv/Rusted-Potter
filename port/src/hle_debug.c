@@ -530,7 +530,7 @@ void sub_0003BAC0(void)
 {
     static int on = -1;
     if (on < 0) on = getenv("RECOMP_TEXT_TRACE") && *getenv("RECOMP_TEXT_TRACE") != '0';
-    uint32_t id = on ? MEM32(g_esp + 4) : 0, ret = on ? MEM32(g_esp) : 0, up = 0;
+    uint32_t id = MEM32(g_esp + 4), ret = on ? MEM32(g_esp) : 0, up = 0;
     if (on) {  /* the next of the title's return addresses above, a call before it: who asked the asker */
         for (uint32_t i = 2; i < 64 && !up; i++) {
             uint32_t v = MEM32(g_esp + 4 * i);
@@ -538,6 +538,11 @@ void sub_0003BAC0(void)
         }
     }
     sub_0003BAC0_gen();
+#ifdef __linux__  /* the Rust host's words, when the player chose another language than the disc's */
+    extern uint32_t hp2_text(uint32_t id);
+    uint32_t other = g_eax != 0x1E15F0u ? hp2_text(id) : 0;
+    if (other) g_eax = other;
+#endif
     if (!on) return;
     enum { kSeen = 64 };
     static uint32_t seen_id[kSeen];

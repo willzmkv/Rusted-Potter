@@ -15,12 +15,13 @@
 #define ARG(i) MEM32(g_esp + 4 + 4 * (i))
 
 enum {
-    kColour = 0x78, kReady = 0x7C, kDesc = 0x80, kGlyphs = 0x84, kUpper = 0x88, kTilt = 0x9C,
+    kColour = 0x78, kReady = 0x7C, kUpper = 0x88, kTilt = 0x9C,
     kShadow = 0xB8, kShadowColour = 0xC4, kOutline = 0xC8, kOutlineColour = 0xCC,
-    kLettering = 0x5471F8, kGlyphBytes = 12,
+    kLettering = 0x5471F8,
     kPoolBytes = 0x70, kVertexBytes = 0x1C, kVertexColour = 0x10,
 };
 
+extern void sub_00033060_gen(void);
 extern void sub_00033870_gen(void);
 int hp2_reading_page(void);  /* frontend.c: the line is a menu page's, and was handed over */
 int hp2_text_hidden(void);
@@ -55,13 +56,29 @@ int hp2_sprite_taken(uint32_t sprite, int what)
     return 1;
 }
 
+/* A letter of the font (this = font; the character): its glyph, or 0. The disc's font may be without the accents of the
+ * language chosen; such a letter is as wide as the plain one, and the Rust host draws it as it is written. */
+void sub_00033060(void)
+{
+    static const char plain[] = "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYTsaaaaaaaceeeeiiiidnooooo/ouuuuyty";
+    uint32_t font = g_ecx, c = ARG(0), sp = g_esp;
+    sub_00033060_gen();
+    if (g_eax || c < 0xC0 || c > 0xFF) return;
+    c = (uint8_t)plain[c - 0xC0];
+    if (MEM8(font + kUpper) && c >= 'a' && c <= 'z') c -= 0x20;
+    g_esp = sp, g_ecx = font, ARG(0) = c;
+    sub_00033060_gen();
+}
+
 static int has_glyph(uint32_t font, uint16_t c)
 {
-    uint32_t desc = MEM32(font + kDesc), g = MEM32(font + kGlyphs);
     if (MEM8(font + kUpper) && c >= 'a' && c <= 'z') c -= 0x20;
-    for (int n = desc && g ? MEM16(desc + 0xA) : 0; n > 0; n--, g += kGlyphBytes)
-        if (MEM16(g) == c) return 1;
-    return 0;
+    uint32_t a = g_eax, cx = g_ecx, d = g_edx;
+    g_esp -= 8, MEM32(g_esp) = 0, ARG(0) = c, g_ecx = font;
+    sub_00033060();
+    int has = g_eax != 0;
+    g_eax = a, g_ecx = cx, g_edx = d;
+    return has;
 }
 
 /* a line of text (this = font; text, characters or 0 for all) at the font's pen */

@@ -96,6 +96,12 @@ impl GamePage {
         whole.then_some(page)
     }
 
+    /// Its rows are saved games: "Potter A" and "Potter B", whatever the language calls them.
+    pub(crate) fn has_saves(&self) -> bool {
+        let but_last = |i: usize| self.rows.get(i).and_then(|(name, value)| (!value.is_empty()).then(|| name.char_indices().last().map(|(at, _)| &name[..at]))?);
+        but_last(0).is_some_and(|name| !name.is_empty() && but_last(1) == Some(name))
+    }
+
     /// A question or a notice: no rows to go through.
     pub(super) fn asks(&self) -> bool {
         !self.message.is_empty()
@@ -222,7 +228,7 @@ impl MenuState {
         }
         text(&p, mark.center(), Align2::CENTER_CENTER, from, 20.0, display(), GOLD_LIGHT);
 
-        let saves = page.rows.iter().any(|(name, _)| name.starts_with("Potter "));
+        let saves = page.has_saves();
         let (left, right) = (column.right() + 64.0, (screen.right() - 48.0).min(column.right() + 64.0 + 860.0));
         let step = if saves { 84.0 } else { 52.0 };
         let galley = page.asks().then(|| {

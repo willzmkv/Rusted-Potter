@@ -372,7 +372,7 @@ impl MenuState {
                 Act::ResetVideo => rows::reset_video(s),
                 Act::ResetKeys => rows::reset_keys(s),
                 Act::ResetAll if self.sure => {
-                    *s = Settings { ui_language: s.ui_language, ..Default::default() };
+                    *s = Settings { ui_language: s.ui_language, game_text: s.game_text, ..Default::default() };
                     self.sure = false;
                 }
                 Act::ResetAll => self.sure = true,
