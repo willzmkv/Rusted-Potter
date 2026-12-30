@@ -550,11 +550,6 @@ mod tests {
             });
         });
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
 
     #[test]
     fn lines_shrink_about_the_side_they_are_set_against() {
