@@ -468,7 +468,7 @@ impl MenuState {
         let mid = pos2(c.center().x, c.top() + 150.0);
         glow(p, mid, vec2(260.0, 130.0), fade(MIST, 0.32));
         if let Some(logo) = &self.logo {
-            let w = if self.settings_open { 340.0 } else { 392.0 };
+            let w = 340.0; // one size on every page: wider, it would run into the settings page in 4:3
             let r = Rect::from_center_size(mid, vec2(w, w / LOGO_ASPECT));
             let shown = ((self.now - self.logo_at) / 0.7) as f32;
             let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
