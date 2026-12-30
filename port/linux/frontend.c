@@ -22,6 +22,7 @@ enum {
     kFlags = 0x547030, kHasSave = 0x10, kIdleFrames = 0x546E80, kPads = 0x51E0AC, kPadStride = 0x38,
     kBtnA = 0x40000, kMenuKeys = 0x000003 | 0x300000 | 0x40400 | 0x80800,
     kPausePage = 0x52FF40, kPauseSub = 0x52FF44, kPauseRow = 0x52FF48, kPauseOpts = 0x527F26,
+    kLanguages = 0xA, kLangRows = 0x546F38, kLangCount = 0x546F80, kLangTable = 0x20F348,  /* the screen of the flags */
     kLettering = 0x5471F8,  /* the font of the titles; the rows' is 0x540128 */
     /* the green bar: started, all there is to load, the width it goes to, its width and its width when done */
     kLoadStarted = 0x52FF1C, kLoadTotal = 0x52FF20, kLoadTarget = 0x52FF24, kLoadBar = 0x52FF28,
@@ -79,6 +80,8 @@ static void press_a(uint32_t *now, uint32_t *was)
     MEM32(kPads + 4) = 0;
 }
 
+static void read_flags(void);
+
 /* the front end's message handler */
 void sub_000FFE60(void)
 {
@@ -92,7 +95,7 @@ void sub_000FFE60(void)
         g_reading = page;
         sub_000FFE60_gen();
         g_reading = 0;
-        if (page) hp2_page_end((int)MEM32(kRow));
+        if (page) read_flags(), hp2_page_end((int)MEM32(kRow));
         return;
     }
     uint32_t now[4], was[4];
@@ -118,6 +121,15 @@ void sub_000FFE60(void)
         uint32_t p = kPads + kPadStride * (uint32_t)i;
         MEM32(p) = now[i], MEM32(p + 4) = was[i];
     }
+}
+
+/* the languages the flags on the screen stand for, in their order */
+static void read_flags(void)
+{
+    uint32_t languages[6], n = MEM32(kLangCount);
+    if (MEM16(kScreen) != kLanguages || !n || n > 6) return;
+    for (uint32_t i = 0; i < n; i++) languages[i] = MEM32(kLangTable + 12 * MEM32(kLangRows + 4 * i));
+    hp2_page_flags(languages, (int)n);
 }
 
 static int pause_rows_up(void)

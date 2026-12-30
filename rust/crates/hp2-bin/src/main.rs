@@ -1262,6 +1262,9 @@ impl ApplicationHandler for App {
                                 log::debug!("[MENU] thunder {s:?} engine {:?} volume {}", heard.0, heard.1);
                                 p.thunder(s.n, if s.seen { 0.15 } else { 0.8 }, s.side);
                             }
+                            if let Some(cue) = overlay.take_cue() {
+                                p.cue(cue as usize, bridge::effects_volume());
+                            }
                         });
                         overlay.render(dev, q, enc, view, window, w, h, settings, cfg_path, &status_str);
                     });

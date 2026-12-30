@@ -123,7 +123,7 @@ impl Signs {
         }
         let texture = self.0.entry((sign.as_ptr(), px)).or_insert_with(|| {
             let size = [px as usize; 2];
-            let image = rasterize(sign, px).map_or(ColorImage::new(size, Color32::TRANSPARENT), |rgba| ColorImage {
+            let image = rasterize(sign, px, px).map_or(ColorImage::new(size, Color32::TRANSPARENT), |rgba| ColorImage {
                 size,
                 pixels: rgba.chunks_exact(4).map(|c| Color32::from_rgba_premultiplied(c[0], c[1], c[2], c[3])).collect(),
             });
@@ -151,10 +151,10 @@ impl Signs {
 }
 
 /// RGBA, premultiplied.
-fn rasterize(svg: &str, px: u32) -> Option<Vec<u8>> {
+pub(super) fn rasterize(svg: &str, w: u32, h: u32) -> Option<Vec<u8>> {
     let tree = usvg::Tree::from_str(svg, &usvg::Options::default()).ok()?;
-    let mut out = tiny_skia::Pixmap::new(px, px)?;
-    let k = px as f32 / tree.size().width();
+    let mut out = tiny_skia::Pixmap::new(w, h)?;
+    let k = w as f32 / tree.size().width();
     resvg::render(&tree, tiny_skia::Transform::from_scale(k, k), &mut out.as_mut());
     Some(out.take())
 }
@@ -474,7 +474,7 @@ mod tests {
     fn every_sign_is_drawn() {
         let of_ids = [0x1004, 0x1C, 0x13].map(|id| sign_of(id, false).unwrap());
         for sign in THINGS.iter().map(|t| t.sign).chain(of_ids).chain([FRAME, sign_of(0x1004, true).unwrap()]) {
-            let rgba = rasterize(sign, 64).expect("a drawing that can be read");
+            let rgba = rasterize(sign, 64, 64).expect("a drawing that can be read");
             assert!(rgba.chunks_exact(4).filter(|c| c[3] > 200).count() > 400, "{}", &sign[..120]);
         }
     }

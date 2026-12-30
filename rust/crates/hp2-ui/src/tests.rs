@@ -34,6 +34,28 @@ fn back_resumes_a_paused_game_and_leaving_asks_first() {
     assert!(!m.is_open());
 }
 
+#[test]
+fn what_the_game_does_not_sound_the_menu_does() {
+    let mut s = Settings::default();
+    let mut m = MenuState::default();
+    m.set_screen(GameScreen::Title { has_save: false });
+    let mut heard = |m: &mut MenuState, a: MenuNavAction| {
+        nav(m, &mut s, &[a]);
+        m.cue.take()
+    };
+    assert_eq!(heard(&mut m, Down), Some(Cue::Move));
+    assert_eq!(heard(&mut m, Down), Some(Cue::Move));
+    assert_eq!(heard(&mut m, Confirm), Some(Cue::Accept));
+    assert!(m.settings_open);
+    for a in [Down, Up, NextTab, PrevTab, Right] {
+        assert_eq!(heard(&mut m, a), Some(Cue::Move), "{a:?}");
+    }
+    assert_eq!(heard(&mut m, Back), Some(Cue::Back));
+    m.focus_hub(0);
+    m.cue = None;
+    assert_eq!(heard(&mut m, Confirm), None, "New Game is the game's own row");
+}
+
 fn line(text: &str, y: i32, style: &str) -> PageLine {
     let has = |c| style.contains(c);
     PageLine { text: text.into(), y, lettering: has('L'), small: has('s'), centred: has('c') }

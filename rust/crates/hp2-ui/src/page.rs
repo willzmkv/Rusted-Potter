@@ -26,6 +26,8 @@ pub struct GamePage {
     /// What A and B do.
     accept: String,
     back: String,
+    /// The languages to choose from, by the game's numbers: the page is their flags, and `at` one of these.
+    languages: Vec<usize>,
 }
 
 /// What the menu sends to the page the game has up.
@@ -94,6 +96,11 @@ impl GamePage {
         page.at = row.min(page.rows.len().saturating_sub(1));
         let whole = !page.title.is_empty() && (!page.rows.is_empty() || !page.message.is_empty());
         whole.then_some(page)
+    }
+
+    /// The page of the languages, which the game draws as a picture.
+    pub fn flags(languages: Vec<usize>, at: usize) -> Self {
+        Self { title: "Language Selection".into(), at: at.min(languages.len().saturating_sub(1)), languages, ..Default::default() }
     }
 
     /// Its rows are saved games: "Potter A" and "Potter B", whatever the language calls them.
@@ -180,6 +187,7 @@ impl MenuState {
             let one_answer = self.game_page.as_ref().is_some_and(|p| p.back.is_empty());
             match action {
                 Up | Down | Left | Right if !one_answer => {
+                    self.sound(Cue::Move);
                     self.answer_yes = !self.answer_yes;
                     self.focused_at = self.now;
                 }
@@ -216,6 +224,46 @@ impl MenuState {
         self.game_page = page;
     }
 
+    fn flags_view(&mut self, ui: &mut Ui, screen: Rect, column: Rect, page: &GamePage, l: UiLanguage) {
+        let p = ui.painter().clone();
+        let (left, right) = (column.right() + 42.0, screen.right() - 26.0);
+        let (top, bottom) = (screen.top() + 150.0, screen.bottom() - 210.0);
+        p.rect_filled(Rect::from_min_max(pos2(left, top - 76.0), pos2(right, bottom + 116.0)), 0.0, alpha(INK, 150));
+        text(&p, pos2(left + 22.0, top - 22.0), Align2::LEFT_BOTTOM, word(&page.title, l), 38.0, display(), GOLD);
+        for y in [top, bottom + 112.0] {
+            rail(&p, pos2(left, y), right, false);
+            for x in [left, right] {
+                star(&p, pos2(x, y + 2.0), 11.0, GOLD_LIGHT);
+            }
+        }
+        let area = Rect::from_min_max(pos2(left + 40.0, top + 40.0), pos2(right - 40.0, bottom));
+        if let Some(i) = self.flags.ring(ui, area, &page.languages, page.at, self.now) {
+            if i == page.at {
+                self.page_input.push(PageInput::Press(MenuNavAction::Confirm));
+            } else {
+                self.page_input.push(PageInput::Row(i));
+                self.sound(Cue::Move);
+            }
+        }
+
+        let (name, country) = flags::name(page.languages[page.at]);
+        let mid = pos2(area.center().x, bottom + if country.is_empty() { 56.0 } else { 42.0 });
+        let shown = text(&p, mid, Align2::CENTER_CENTER, name, 36.0, display(), GOLD_LIGHT);
+        text(&p, mid + vec2(0.0, 36.0), Align2::CENTER_CENTER, country, 21.0, FontFamily::Proportional, PARCHMENT);
+        for (x, dir, press) in [(shown.right() + 44.0, 1.0, MenuNavAction::Right), (shown.left() - 44.0, -1.0, MenuNavAction::Left)] {
+            let hit = ui.interact(Rect::from_center_size(pos2(x, mid.y), vec2(48.0, 48.0)), ui.id().with(("turn", press == MenuNavAction::Right)), Sense::CLICK);
+            let pts = [pos2(x - 5.0 * dir, mid.y - 10.0), pos2(x + 5.0 * dir, mid.y), pos2(x - 5.0 * dir, mid.y + 10.0)];
+            p.add(egui::Shape::line(pts.to_vec(), egui::Stroke::new(3.0_f32, if hit.hovered() { GOLD_LIGHT } else { GOLD })));
+            if hit.clicked() {
+                self.page_input.push(PageInput::Press(press));
+            }
+        }
+        self.prompts(&p, pos2(screen.right() - 40.0, screen.bottom() - 40.0), &[
+            ("Esc", "B", Some(tr(l, "Back", "Voltar"))),
+            ("Enter", "A", Some(tr(l, "Select", "Selecionar"))),
+        ]);
+    }
+
     /// The page beside the column, as the settings have it.
     pub(super) fn page_view(&mut self, ui: &mut Ui, screen: Rect, column: Rect, l: UiLanguage) {
         let Some(page) = self.game_page.clone() else { return };
@@ -228,6 +276,10 @@ impl MenuState {
         }
         text(&p, mark.center(), Align2::CENTER_CENTER, from, 20.0, display(), GOLD_LIGHT);
 
+        if !page.languages.is_empty() {
+            self.flags_view(ui, screen, column, &page, l);
+            return;
+        }
         let saves = page.has_saves();
         let (left, right) = (column.right() + 64.0, (screen.right() - 48.0).min(column.right() + 64.0 + 860.0));
         let step = if saves { 84.0 } else { 52.0 };
@@ -270,6 +322,9 @@ impl MenuState {
                 let hit = ui.interact(r, ui.id().with(("answer", *is_yes)), Sense::CLICK);
                 if hit.clicked() || (hit.hovered() && moving) {
                     self.focused_at = if self.answer_yes == *is_yes { self.focused_at } else { self.now };
+                    if self.answer_yes != *is_yes {
+                        self.sound(Cue::Move);
+                    }
                     self.answer_yes = *is_yes;
                 }
                 if hit.clicked() {
@@ -296,6 +351,7 @@ impl MenuState {
             let on = page.at == i;
             if !on && (hit.clicked() || (hit.hovered() && moving)) {
                 self.page_input.push(PageInput::Row(i));
+                self.sound(Cue::Move);
             }
             if on {
                 gilt_frame(&p, r, strength, spark);

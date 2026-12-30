@@ -2,6 +2,7 @@
 //!
 //! The hub's entries are the game's own rows (`GameCommand`) plus the port's; see port/linux/frontend.c.
 
+mod flags;
 mod hud;
 mod page;
 mod rows;
@@ -178,6 +179,14 @@ fn entry_label(e: Entry, l: UiLanguage) -> &'static str {
     }
 }
 
+/// What the menu wants heard. The game sounds its own rows and pages itself; the later ones win over the earlier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Cue {
+    Move,
+    Accept,
+    Back,
+}
+
 /// Pure UI state & layout builder decoupled from winit so offscreen GPU tests render directly.
 #[derive(Default)]
 struct MenuState {
@@ -219,6 +228,8 @@ struct MenuState {
     game_page: Option<GamePage>,
     came_from: Option<GameCommand>,
     page_input: Vec<PageInput>,
+    flags: flags::Flags,
+    cue: Option<Cue>,
     answer_yes: bool,
     /// How full the game's loading bar is, and how full ours is on its way there.
     loading: f32,
@@ -293,9 +304,18 @@ impl MenuState {
         }
     }
 
+    fn sound(&mut self, cue: Cue) {
+        self.cue = self.cue.max(Some(cue));
+    }
+
     fn choose(&mut self, e: Entry) {
         if self.sent.is_some() {
             return;
+        }
+        match e {
+            Entry::Game(_) => {}
+            Entry::No => self.sound(Cue::Back),
+            _ => self.sound(Cue::Accept),
         }
         match e {
             Entry::Game(c) => {
@@ -322,12 +342,16 @@ impl MenuState {
     }
 
     fn focus_hub(&mut self, i: usize) {
+        if i != self.hub_focus {
+            self.sound(Cue::Move);
+        }
         self.hub_focus = i;
         self.focused_at = self.now;
     }
 
     fn focus_row(&mut self, i: usize) {
         if i != self.focus {
+            self.sound(Cue::Move);
             self.sure = false;
             self.focused_at = self.now;
         }
@@ -341,12 +365,14 @@ impl MenuState {
     }
 
     fn close_settings(&mut self) {
+        self.sound(Cue::Back);
         self.settings_open = false;
         self.listening_bind = None;
         self.focused_at = self.now;
     }
 
     fn turn_page(&mut self, dir: i32) {
+        self.sound(Cue::Move);
         self.page = step_index(self.page, Page::ALL.len(), dir);
         self.focus = 0;
         self.sure = false;
@@ -382,6 +408,12 @@ impl MenuState {
         }
         if (s.width, s.height) != (before.width, before.height) {
             self.resize_request = Some((s.width, s.height));
+        }
+        let acts = matches!(row.kind, Kind::Bind { .. } | Kind::Action { .. }) && confirm;
+        if acts {
+            self.sound(Cue::Accept);
+        } else if *s != before {
+            self.sound(Cue::Move);
         }
         *s != before
     }
@@ -831,6 +863,7 @@ impl MenuState {
                 text(&p, pos2(right, mid), Align2::RIGHT_CENTER, shown, 20.0, strong(), if waiting { GOLD_LIGHT } else { value });
                 if hit.clicked() {
                     self.listening_bind = Some(*slot);
+                    self.sound(Cue::Accept);
                 }
             }
             Kind::Info(shown) => {
@@ -1003,10 +1036,15 @@ impl SettingsOverlay {
         }
     }
 
+    pub fn take_cue(&mut self) -> Option<Cue> {
+        self.menu.cue.take()
+    }
+
     pub fn toggle_settings(&mut self) {
         if self.menu.settings_open {
             self.menu.close_settings();
         } else {
+            self.menu.sound(Cue::Accept);
             self.menu.open_settings();
         }
     }

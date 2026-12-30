@@ -1,4 +1,4 @@
-//! The sounds of the title's picture: the car's engine and the storm. All of them are the game's own, read from the
+//! The sounds of the title's picture, the car's engine and the storm, and of the menus. All of them are the game's own, read from the
 //! player's copy, and mixed over whatever the game itself is playing.
 
 use crate::bank;
@@ -10,6 +10,9 @@ pub struct Sounds {
     engine: Vec<f32>,
     thunder: Vec<Vec<f32>>,
     rate: f32,
+    /// The menus' own: moving on, taking and going back, with their rate. The banks' maker calls them GUI_CURSOR,
+    /// GUI_EQUIP and GUI_NO.
+    cues: [(Vec<f32>, f32); 3],
 }
 
 impl Sounds {
@@ -21,7 +24,9 @@ impl Sounds {
         let engine = leaving.get(part(5.9)..part(14.6))?.to_vec();
         let storm = read("Lev_Whomping_Willow.sdt")?;
         let thunder: Vec<_> = (0..5).filter_map(|n| bank::sample(&storm, n)).map(|s| s.0).collect();
-        (!thunder.is_empty()).then_some(Self { engine: level(&engine, part(0.15)), thunder, rate: rate as f32 })
+        let generic = read("Harry_Generic.sdt")?;
+        let cues = [55, 57, 60].map(|n| bank::sample(&generic, n).map_or((vec![], 1.0), |(s, rate)| (s, rate as f32)));
+        (!thunder.is_empty()).then_some(Self { engine: level(&engine, part(0.15)), thunder, rate: rate as f32, cues })
     }
 }
 
@@ -127,6 +132,8 @@ pub struct Player {
     volume: f32,
     engine: Engine,
     claps: Vec<Clap>,
+    /// The menu's sound going out: which, how far, how loud.
+    cue: Option<(usize, f32, f32)>,
 }
 
 impl Player {
@@ -154,8 +161,27 @@ impl Player {
         });
     }
 
+    /// One of the menus' sounds, in place of the last.
+    pub fn cue(&mut self, which: usize, volume: f32) {
+        self.cue = Some((which, 0.0, volume.clamp(0.0, 1.0)));
+    }
+
     /// The next moment of it all, left and right, `rate` of them in a second.
     pub fn next(&mut self, rate: f32) -> [f32; 2] {
+        let mut cue = 0.0;
+        if let (Some(sounds), Some((which, at, volume))) = (&self.sounds, &mut self.cue) {
+            let (s, own) = &sounds.cues[*which % 3];
+            if *at + 1.0 < s.len() as f32 {
+                cue = between(s, *at) * *volume;
+                *at += own / rate;
+            } else {
+                self.cue = None;
+            }
+        }
+        self.picture(rate).map(|v| v + cue)
+    }
+
+    fn picture(&mut self, rate: f32) -> [f32; 2] {
         let Some(sounds) = &self.sounds else { return [0.0; 2] };
         if self.volume == 0.0 && self.level < 1e-4 {
             self.claps.clear();
@@ -193,7 +219,7 @@ mod tests {
     use super::*;
 
     fn player() -> Player {
-        let sounds = Sounds { engine: vec![0.5; 100], thunder: vec![vec![1.0; 200]], rate: 1000.0 };
+        let sounds = Sounds { engine: vec![0.5; 100], thunder: vec![vec![1.0; 200]], rate: 1000.0, cues: [0.2, 0.4, 0.6].map(|v| (vec![v; 50], 500.0)) };
         Player { sounds: Some(Arc::new(sounds)), ..Default::default() }
     }
 
@@ -206,6 +232,25 @@ mod tests {
         p.hear(Heard::default(), 0.0);
         let gone = (0..6000).map(|_| p.next(1000.0)).last().unwrap();
         assert_eq!(gone, [0.0; 2]);
+    }
+
+    #[test]
+    #[ignore = "needs the game; HP2_GAME_DIR=<dir>"]
+    fn the_games_own_menu_sounds_are_found() {
+        let sounds = Sounds::load(Path::new(&std::env::var("HP2_GAME_DIR").unwrap())).unwrap();
+        for (s, rate) in &sounds.cues {
+            let (long, peak) = (s.len() as f32 / rate, s.iter().fold(0.0f32, |a, v| a.max(v.abs())));
+            println!("{long:.2} s, peak {peak:.2}");
+            assert!((0.02..2.0).contains(&long) && peak > 0.05);
+        }
+    }
+
+    #[test]
+    fn a_menu_is_heard_without_the_picture_and_once() {
+        let mut p = player();
+        p.cue(1, 0.5);
+        let heard: Vec<f32> = (0..200).map(|_| p.next(1000.0)[0]).collect();
+        assert!((heard[0] - 0.2).abs() < 1e-6 && (heard[90] - 0.2).abs() < 1e-6 && heard[110] == 0.0);
     }
 
     #[test]

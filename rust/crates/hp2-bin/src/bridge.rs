@@ -121,6 +121,8 @@ pub fn set_native_menu(on: bool) {
 /// The page the game is drawing, line by line, and the last whole one.
 static PAGE_LINES: Mutex<(i32, Vec<hp2_ui::PageLine>)> = Mutex::new((0, Vec::new()));
 static PAGE: Mutex<Option<hp2_ui::GamePage>> = Mutex::new(None);
+/// The languages whose flags the page is, when it is that one.
+static PAGE_FLAGS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 static BLANK_FRAMES: AtomicU32 = AtomicU32::new(0);
 static PAGE_ROW: AtomicI32 = AtomicI32::new(-1);
 const SCREEN_PAGE: u32 = 16;
@@ -264,11 +266,24 @@ pub unsafe extern "C" fn hp2_page_text(style: i32, y: i32, text: *const u16, n: 
     PAGE_LINES.lock().unwrap_or_else(|e| e.into_inner()).1.push(line);
 }
 
+/// # Safety
+/// `languages` has `n` of them.
+#[no_mangle]
+pub unsafe extern "C" fn hp2_page_flags(languages: *const u32, n: i32) {
+    let all = (0..n.max(0) as usize).map(|i| unsafe { *languages.add(i) } as usize).collect();
+    *PAGE_FLAGS.lock().unwrap_or_else(|e| e.into_inner()) = all;
+}
+
 #[no_mangle]
 pub extern "C" fn hp2_page_end(row: i32) {
     let lines = PAGE_LINES.lock().unwrap_or_else(|e| e.into_inner());
     let over_title = lines.0 == 1;
-    let page = hp2_ui::GamePage::read(&lines.1, row.max(0) as usize, !over_title);
+    let row = row.max(0) as usize;
+    let flags = std::mem::take(&mut *PAGE_FLAGS.lock().unwrap_or_else(|e| e.into_inner()));
+    let page = match flags.is_empty() {
+        true => hp2_ui::GamePage::read(&lines.1, row, !over_title),
+        false => Some(hp2_ui::GamePage::flags(flags, row)),
+    };
     // A page comes up without its words at first: what was up before stays until then.
     let blank = if page.is_some() { 0 } else { BLANK_FRAMES.load(Relaxed).saturating_add(1) };
     BLANK_FRAMES.store(blank, Relaxed);

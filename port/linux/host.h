@@ -23,6 +23,8 @@ enum { HP2_TEXT_LETTERING = 1, HP2_TEXT_SMALL = 2, HP2_TEXT_CENTRED = 4, HP2_TEX
 extern void hp2_page_begin(int kind);
 extern void hp2_page_text(int style, int y, const uint16_t *text, int n);
 extern void hp2_page_end(int row);
+/* that page is the flags of the languages: which, by the game's numbers for them; in place of its text */
+extern void hp2_page_flags(const uint32_t *languages, int n);
 /* the loading screen was drawn, its bar this full, 0 to 1 */
 extern void hp2_loading(float part);
 /* the row the mouse picked on that page, once; -1 none */
