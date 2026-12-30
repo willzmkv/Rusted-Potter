@@ -115,6 +115,23 @@ void sub_00053710(void)
     sub_00053710_gen();
 }
 
+/* A gnome in Harry's hands spins from a fresh press of A with Harry at a stand, and nothing says so but "hold A": held
+ * since the gnome was taken, or with a movement key down, it did nothing until the gnome bit and got loose. Here holding
+ * it is enough: Harry stops, and the press is made anew */
+static void spin_while_held(XBOX_GAMEPAD *g)
+{
+    enum { kState = 0x530298, kCarried = 0x5302E4, kPickingUp = 0x39, kSpinning = 0x3A };
+    uint32_t it = MEM32(kCarried), type = it ? MEM32(it + 0xC4) : 0;
+    int state = MEM16(kState);
+    static int asked;
+    if ((type != 0x500000C5u && type != 0x500001D1u) || state == kPickingUp || g->bAnalogButtons[0] <= 30) {
+        asked = 0;
+        return;
+    }
+    g->sThumbLX = g->sThumbLY = 0;
+    if (state != kSpinning && ++asked % 8 == 1) g->bAnalogButtons[0] = 0;
+}
+
 /* what the game reads from port 0, after the host's mapping: hle_input.c's fixes, and the hold that skips a cutscene */
 extern void hpcos_SkipPad(const XBOX_GAMEPAD *g);
 extern int hpcos_FastForward(void);
@@ -124,6 +141,7 @@ void hp2_pad_fixups(void *gamepad)
     XBOX_GAMEPAD *g = gamepad;
     static int casting, held_at_start;
     hp2_spell_keys(g);
+    spin_while_held(g);
     hpcos_SkipPad(g);
     InterlockedExchange(&g_xbox_host_speed, hpcos_FastForward());
 
