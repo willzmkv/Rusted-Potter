@@ -1,5 +1,6 @@
-//! The game's words in another language: the Portuguese its disc has beside the English, or the player's own from
-//! `textos.toml`, next to the settings file. `tools/texts/edit.py` writes that one; it is read again when it changes.
+//! The game's words in another language: the Portuguese its disc has beside the English, with ours where that is
+//! missing (`assets/ptbr.toml`), or the player's own from `textos.toml`, next to the settings file. `tools/texts/edit.py`
+//! writes that one; it is read again when it changes.
 
 use hp2_config::GameText;
 use std::collections::HashMap;
@@ -16,6 +17,9 @@ struct Texts {
     /// Where in the guest's memory a text has been put. The game keeps such addresses, so they stay.
     placed: HashMap<String, u32>,
 }
+
+/// The disc's Portuguese leaves a good part of its pages and prompts in English: those are ours.
+const OURS: &str = include_str!("../assets/ptbr.toml");
 
 static TEXTS: Mutex<Option<Texts>> = Mutex::new(None);
 
@@ -52,6 +56,9 @@ pub fn keep_up(which: GameText, config: &Path) {
         GameText::Disc => HashMap::new(),
         GameText::PtBr | GameText::Own => portuguese(&crate::find_game_dir()),
     };
+    if !t.by_id.is_empty() {
+        t.by_id.extend(self::players(OURS).unwrap_or_default());
+    }
     t.by_id.extend(players.unwrap_or_default());
     log::info!("[TEXT] {which:?}: {} texts", t.by_id.len());
 }
@@ -124,6 +131,14 @@ pub extern "C" fn hp2_text(id: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn our_own_portuguese_is_read_whole() {
+        let ours = players(OURS).unwrap();
+        assert_eq!(ours.len(), OURS.lines().filter(|l| l.contains(" = ")).count());
+        assert_eq!(ours[&4188], "\u{1701} Sim");
+        assert!(ours.values().all(|t| t.encode_utf16().count() < LONGEST));
+    }
 
     #[test]
     fn a_table_of_the_games_is_read() {
