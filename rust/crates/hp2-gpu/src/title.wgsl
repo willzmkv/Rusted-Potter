@@ -98,8 +98,15 @@ fn misted(color: vec3<f32>, world: vec3<f32>, glows: bool, pixel: vec2<f32>) -> 
     if (glows) { return color * open * (0.12 + 0.88 * clear); }
     let hazed = mix(air, color, open);
     let bank = vec3<f32>(0.18, 0.215, 0.3) * (0.75 + 0.5 * pow(max(dot(dir, g.moon.xyz), 0.0), 2.0))
-        + vec3<f32>(0.17, 0.2, 0.27) * g.right.w;
+        + vec3<f32>(0.12, 0.14, 0.19) * g.right.w;
     return mix(bank, hazed, clear);
+}
+
+// Deeper darks, brighter lights and fuller colour, for the whole picture alike.
+fn graded(c: vec3<f32>) -> vec3<f32> {
+    let grey = max(dot(c, vec3<f32>(0.3, 0.55, 0.15)), 0.0001);
+    let full = max(mix(vec3<f32>(grey), c, 1.45), vec3<f32>(0.0));
+    return full * clamp(pow(grey / 0.13, 0.5), 0.45, 1.75);
 }
 
 struct Varying {
@@ -154,7 +161,7 @@ fn lit(i: Varying, base: vec3<f32>) -> vec3<f32> {
 fn solid(i: Varying) -> @location(0) vec4<f32> {
     let t = textureSample(tex, smp, i.uv);
     if (t.a < 0.4) { discard; }
-    return vec4<f32>(misted(lit(i, t.rgb), i.world, false, i.clip.xy), 1.0);
+    return vec4<f32>(graded(misted(lit(i, t.rgb), i.world, false, i.clip.xy)), 1.0);
 }
 
 @fragment
@@ -162,7 +169,7 @@ fn blend(i: Varying) -> @location(0) vec4<f32> {
     let t = textureSample(tex, smp, i.uv);
     let a = t.a * i.color.a;
     if (a < 0.04) { discard; }
-    return vec4<f32>(misted(lit(i, t.rgb), i.world, false, i.clip.xy), a);
+    return vec4<f32>(graded(misted(lit(i, t.rgb), i.world, false, i.clip.xy)), a);
 }
 
 // Light added to the picture: the windows, the moon, the car's lamps.
@@ -174,7 +181,7 @@ fn glow(i: Varying) -> @location(0) vec4<f32> {
     let reach = select(1.0, 1.0 - smoothstep(2.0, 9.0, distance(i.world, g.car.xyz)), m.kind.x > 0.5);
     // Not every candle burns alike
     let room = select(0.55 + 0.75 * hash(floor(i.world.xz * 0.35) + floor(i.world.y * 0.3)), 1.0, m.kind.x > 0.5);
-    return vec4<f32>(misted(t.rgb * room * reach * i.color.rgb * select(4.4, 0.8, m.kind.x > 0.5) * m.kind.y * flicker, i.world, true, i.clip.xy), 0.0);
+    return vec4<f32>(misted(t.rgb * room * reach * i.color.rgb * select(5.2, 0.8, m.kind.x > 0.5) * m.kind.y * flicker, i.world, true, i.clip.xy), 0.0);
 }
 
 struct SkyVarying { @builtin(position) clip: vec4<f32>, @location(0) at: vec2<f32> };
@@ -240,5 +247,5 @@ fn sky(i: SkyVarying) -> @location(0) vec4<f32> {
     }
     // The bank of mist goes on to the horizon
     let far = select(900.0, min(900.0, (g.eye.y - 20.0) / max(-dir.y, 0.001)), dir.y < 0.0);
-    return vec4<f32>(misted(c, g.eye.xyz + dir * far, false, i.clip.xy), 1.0);
+    return vec4<f32>(graded(misted(c, g.eye.xyz + dir * far, false, i.clip.xy)), 1.0);
 }
