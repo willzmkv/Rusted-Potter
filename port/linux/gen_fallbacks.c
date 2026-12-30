@@ -108,8 +108,6 @@ void sub_00018D40(void) {
     }
     sub_00018D40_gen();
 }
-extern void sub_0001A360_gen(void);
-void sub_0001A360(void) { sub_0001A360_gen(); }
 extern void sub_000AE1F0_gen(void);
 void sub_000AE1F0(void) { sub_000AE1F0_gen(); }
 extern void sub_00130640_gen(void);

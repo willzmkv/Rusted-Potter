@@ -5,7 +5,7 @@ set(REPO "${CMAKE_CURRENT_SOURCE_DIR}/../..")
 file(GLOB GEN_SRCS "${REPO}/port/src/recomp/gen/*.c")
 # The port's hand-written overrides that need no D3D12 renderer or DirectSound HLE; host.c answers for the rest.
 set(HLE_SRCS)
-foreach(h crc gringotts fade switch rain shots skip debug)
+foreach(h crc gringotts fade switch rain shots skip debug hud)
     list(APPEND HLE_SRCS "${REPO}/port/src/hle_${h}.c")
 endforeach()
 add_library(hp2_gen STATIC ${GEN_SRCS} ${HLE_SRCS} gen_fallbacks.c host.c frontend.c)

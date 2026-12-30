@@ -53,7 +53,14 @@ static int call_chain(uint32_t sp, uint32_t *out, int n)
 /* HUD elements by the title's code that draws them (a return address in the chain above AddSprite) */
 enum { CENTRE, LEFT, RIGHT, BY_HALF, WIDE, BACKDROP, FRONT, COUNTER, BY_HEIGHT, QUIDDITCH_RIGHT, QUIDDITCH_MIDDLE };
 /* out to a 16:9 side: 80 / 0.75 = 106.67 rounded to whole pixels (the squeeze leaves it 0.25 px past the side) */
+#ifdef __linux__  /* the Rust host's picture can be wider still: the same for its aspect */
+extern float hp2_aspect(void);
+#define SQUEEZE (4.0f / 3.0f / hp2_aspect())
+#define SIDE_SHIFT roundf(320.0f / SQUEEZE - 320.0f)
+#else
+#define SQUEEZE 0.75f
 #define SIDE_SHIFT 107.0f
+#endif
 /* QUIDDITCH_RIGHT: the right team's crest ends at x 550, 90 from the 4:3 side, the left one's starts 29.5 from its
  * side; this much further out mirrors them (whole pixels) */
 #define QUIDDITCH_MIRROR 61.0f
@@ -213,7 +220,7 @@ static void widen(uint32_t s)
         /* the screen's own sides go a little past it: the flush moves every sprite half a pixel on */
         if (x <= 0.0f) x -= 4.0f;
         if (x >= 640.0f) x += 4.0f;
-        MEMF(s + v * VERTEX_BYTES) = (x - 320.0f) / 0.75f + 320.0f;
+        MEMF(s + v * VERTEX_BYTES) = (x - 320.0f) / SQUEEZE + 320.0f;
     }
 }
 
@@ -264,7 +271,7 @@ static void split_backdrop(uint32_t sp, uint32_t s)
             MEMF(c + v * VERTEX_BYTES + 0x18) = vsplit;
         }
         if (x == x0 && x0 <= 0.0f) {  /* reach back to the left side, the texture's own black wrapping round */
-            float nx = -80.0f / 0.75f - 4.0f;
+            float nx = 320.0f - 320.0f / SQUEEZE - 4.0f;
             MEMF(c + v * VERTEX_BYTES + 0x14) = uleft - (x0 + shift - nx) / (x1 - x0) * (uright - uleft);
             MEMF(c + v * VERTEX_BYTES) = nx;
         } else {

@@ -2285,114 +2285,62 @@ static int ws_enabled(void)
     return s_ws;
 }
 
-/* The squeeze anchor for a 2D batch, or negative to leave it as is.
- * Corner HUD clusters anchor to their nearest edge (left/right) so 16:9, 21:9
- * and 32:9 keep the console HUD at the screen edges instead of a 4:3 centre box;
- * centred menus/options stay anchored to the middle so label/value columns stay paired. */
-/* Track which 10px vertical bands held any centred 2D quad (x in [0.40w..0.60w])
- * on the previous frame (modal dialogs, tutorial text, Title copyright, subtitles,
- * Options rows). Rows with centred content stay anchored to centre so multi-draw
- * text never splits across screen edges, while corner HUD rows pin to left/right. */
-#define WS_ROW_BINS 48
-static uint8_t s_ws_row_mid_prev[WS_ROW_BINS];
-static uint8_t s_ws_row_mid_cur[WS_ROW_BINS];
-/* When a frame draws HP2's tiled 4:3 backdrop strips (Title, Legal, Loading,
- * New Game, Options), keep the whole screen's 2D layout inside the centred 4:3 box. */
-static int s_ws_menu_prev;
-static int s_ws_menu_cur;
-
-static int ws_row_is_centred(float lo_y, float hi_y, float y0, float h)
-{
-    int r0, r1, r;
-    if (h <= 0.0f) return 0;
-    r0 = (int)((lo_y - y0) * WS_ROW_BINS / h);
-    r1 = (int)((hi_y - y0) * WS_ROW_BINS / h);
-    if (r0 < 0) r0 = 0;
-    if (r1 >= WS_ROW_BINS) r1 = WS_ROW_BINS - 1;
-    for (r = r0; r <= r1; r++)
-        if (s_ws_row_mid_prev[r]) return 1;
-    return 0;
-}
-
-static void ws_mark_centred_rows(float lo_y, float hi_y, float y0, float h)
-{
-    int r0, r1, r;
-    if (h <= 0.0f) return;
-    r0 = (int)((lo_y - y0) * WS_ROW_BINS / h);
-    r1 = (int)((hi_y - y0) * WS_ROW_BINS / h);
-    if (r0 < 0) r0 = 0;
-    if (r1 >= WS_ROW_BINS) r1 = WS_ROW_BINS - 1;
-    for (r = r0; r <= r1; r++)
-        s_ws_row_mid_cur[r] = 1;
-}
-
-extern volatile LONG g_xbox_host_speed;  /* kernel_bridge.c */
-
-static float ws_anchor(float lo_x, float hi_x, float lo_y, float hi_y)
+/* The squeeze anchor for 2D that covers lo_x to hi_x, or negative to leave it as is. It is always the middle: which
+ * side a HUD element belongs to is not guessed here from where it lies (a subtitle's halves went to opposite sides of
+ * the screen on some frames), the title's side moves its sprites before they are drawn (port/src/hle_hud.c). */
+static float ws_centre(float lo_x, float hi_x)
 {
     float x0 = (float)s_gpu.clip_x, w = (float)s_gpu.clip_w;
-    float y0 = (float)s_gpu.clip_y, h = (float)s_gpu.clip_h;
 
     if (!ws_enabled() || s_gpu.clip_w < 512 || s_gpu.clip_w * 3 != s_gpu.clip_h * 4)
         return -1.0f;
     if (lo_x <= x0 + 1.0f && hi_x >= x0 + w - 1.0f)
         return -1.0f;
-    /* A fast-forwarded cutscene has subtitles and no HUD, and draws too few frames to learn a row's layout from. */
-    if (g_xbox_host_speed > 1)
-        return x0 + w * 0.5f;
-    /* Squeeze HP2's tiled full-screen backdrop strips (0..256, 256..512, 512..640)
-     * as one centred 4:3 frame so Title logo, Legal, Loading and Options artwork
-     * keep their exact original proportions instead of stretching to 16:9/21:9. */
-    if ((lo_x <= x0 + 1.0f && hi_x >= x0 + 255.0f && hi_x <= x0 + 258.0f) ||
-        (lo_x >= x0 + 255.0f && lo_x <= x0 + 258.0f && hi_x >= x0 + 511.0f && hi_x <= x0 + 514.0f) ||
-        (lo_x >= x0 + 511.0f && lo_x <= x0 + 514.0f && hi_x >= x0 + w - 1.0f)) {
-        s_ws_menu_cur = 1;
-        return x0 + w * 0.5f;
-    }
-    if (s_ws_menu_prev)
-        return x0 + w * 0.5f;
-    if (lo_x < x0 + w * 0.60f && hi_x > x0 + w * 0.40f)
-        ws_mark_centred_rows(lo_y, hi_y, y0, h);
-    if ((hi_y <= y0 + h * 0.42f || lo_y >= y0 + h * 0.72f) && !ws_row_is_centred(lo_y, hi_y, y0, h)) {
-        if (lo_x >= x0 + w * 0.58f && hi_x <= x0 + w + 4.0f)
-            return x0 + w;
-        if (lo_x >= x0 - 4.0f && hi_x <= x0 + w * 0.42f)
-            return x0;
-    }
     return x0 + w * 0.5f;
-}
-
-static float ws_centre(float lo_x, float hi_x)
-{
-    return ws_anchor(lo_x, hi_x, (float)s_gpu.clip_y + (float)s_gpu.clip_h * 0.5f,
-                     (float)s_gpu.clip_y + (float)s_gpu.clip_h * 0.5f);
 }
 
 #define WS_SQUEEZE(x, c) ((c) + ((x) - (c)) * s_ws_scale)
 
 static Nv2aVshOutput s_xf[NV_MAX_INDICES];
 
-/* The 2D squeeze for a program batch: every w is 1 (no perspective). */
-static void ws_squeeze_xf(uint32_t n)
-{
-    float lo, hi, loy, hiy, c;
-    uint32_t i;
-    int flat = 1;
+extern volatile LONG g_xbox_host_speed;  /* kernel_bridge.c */
 
-    if (!ws_enabled() || !n)
-        return;
-    lo = hi = s_xf[0].pos[0];
-    loy = hiy = s_xf[0].pos[1];
-    for (i = 0; i < n; i++) {
-        if (s_xf[i].pos[0] < lo) lo = s_xf[i].pos[0];
-        if (s_xf[i].pos[0] > hi) hi = s_xf[i].pos[0];
-        if (s_xf[i].pos[1] < loy) loy = s_xf[i].pos[1];
-        if (s_xf[i].pos[1] > hiy) hiy = s_xf[i].pos[1];
-        if (fabsf(s_xf[i].pos[3] - 1.0f) > 1e-4f) flat = 0;
+/* Frames for which the 2D that does not span the screen is left out (the HUD, under a menu of the host's);
+ * the title's side sets it again every frame it wants that. */
+volatile LONG g_nv2a_hide_hud;
+
+/* The 2D of a batch (every w is 1), sprite by sprite, as one batch holds the HUD of both sides: those that do not span
+ * the screen are squeezed for a wide picture. Returns 0 when the batch is all HUD and HUD is hidden. remap: vertex of each index, NULL when they are the same. */
+static int ws_batch_2d(float *pos, size_t stride, uint32_t nv, const uint32_t *remap, uint32_t n)
+{
+    static uint32_t s_done[NV_MAX_INDICES], s_mark;
+    uint32_t group = s_gpu.prim == NV_PRIM_QUADS && n % 4 == 0 ? 4
+                   : s_gpu.prim == NV_PRIM_TRIANGLES && n % 6 == 0 ? 6 : n;
+#define POS(v) ((float *)((char *)pos + (v) * stride))
+    int spans = 0, ws = ws_enabled();
+
+    if (!ws && g_nv2a_hide_hud <= 0) return 1;
+    for (uint32_t i = 0; i < nv; i++)
+        if (fabsf(POS(i)[3] - 1.0f) > 1e-4f) return 1;
+    if (!++s_mark) { memset(s_done, 0, sizeof s_done); s_mark = 1; }
+    for (uint32_t q = 0; q < n; q += group) {
+        float lo = POS(remap ? remap[q] : q)[0], hi = lo, c;
+        for (uint32_t i = q; i < q + group; i++) {
+            float x = POS(remap ? remap[i] : i)[0];
+            if (x < lo) lo = x;
+            if (x > hi) hi = x;
+        }
+        if (lo <= (float)s_gpu.clip_x + 1.0f && hi >= (float)(s_gpu.clip_x + s_gpu.clip_w) - 1.0f) spans = 1;
+        if ((c = ws_centre(lo, hi)) < 0.0f) continue;
+        for (uint32_t i = q; i < q + group; i++) {
+            uint32_t v = remap ? remap[i] : i;
+            if (s_done[v] == s_mark) continue;
+            s_done[v] = s_mark;
+            POS(v)[0] = WS_SQUEEZE(POS(v)[0], c);
+        }
     }
-    if (flat && (c = ws_anchor(lo, hi, loy, hiy)) >= 0.0f)
-        for (i = 0; i < n; i++)
-            s_xf[i].pos[0] = WS_SQUEEZE(s_xf[i].pos[0], c);
+    return spans || g_nv2a_hide_hud <= 0;
+#undef POS
 }
 
 static int transform_vertex(uint32_t index, Nv2aVshOutput *out)
@@ -2418,7 +2366,8 @@ static void raster_batch_program(void)
     for (i = 0; i < n; i++)
         if (!transform_vertex(s_gpu.idx[i], &s_xf[i]))
             return;                                    /* no program loaded */
-    ws_squeeze_xf(n);
+    if (!ws_batch_2d(s_xf[0].pos, sizeof s_xf[0], n, NULL, n))
+        return;
     s_gpu.batches_program++;
     s_gpu.verts_program += n;
     if (s_gpu.blend_enable) {
@@ -2617,21 +2566,6 @@ static double prof_now_us(void) {
     return ts.tv_sec * 1e6 + ts.tv_nsec * 1e-3;
 }
 
-/* Frames for which the 2D that does not span the screen is left out (the HUD, under a menu of the host's);
- * the title's side sets it again every frame it wants that. */
-volatile LONG g_nv2a_hide_hud;
-
-static int xf_is_hud(uint32_t n)
-{
-    float lo = s_xf[0].pos[0], hi = lo;
-    for (uint32_t i = 0; i < n; i++) {
-        if (fabsf(s_xf[i].pos[3] - 1.0f) > 1e-4f) return 0;
-        if (s_xf[i].pos[0] < lo) lo = s_xf[i].pos[0];
-        if (s_xf[i].pos[0] > hi) hi = s_xf[i].pos[0];
-    }
-    return lo > (float)s_gpu.clip_x + 1.0f || hi < (float)(s_gpu.clip_x + s_gpu.clip_w) - 1.0f;
-}
-
 static void gpu_batch(void)
 {
     static int no_vsh = -1, cprof = -1;
@@ -2647,7 +2581,6 @@ static void gpu_batch(void)
         return;
     if (cprof) t0 = prof_now_us();
     if ((s_gpu.xf_mode & 3) == 2 && !no_vsh) {
-        int use_ws = ws_enabled();
         s_gen++;
         if (s_gen == 0) { memset(s_ht_gen, 0, sizeof s_ht_gen); s_gen = 1; }
         for (i = 0; i < n; i++) {
@@ -2667,8 +2600,6 @@ static void gpu_batch(void)
         if (cprof) { t1 = prof_now_us(); s_prof_vsh_us += (uint64_t)(t1 - t0); s_prof_verts += nv; s_prof_batches++; }
         s_gpu.batches_program++;
         s_gpu.verts_program += nv;
-        if (g_nv2a_hide_hud > 0 && xf_is_hud(nv)) return;
-        if (use_ws) ws_squeeze_xf(nv);
         for (i = 0; i < nv; i++) {
             Nv2aGpuVertex *o = &s_gv[i];
             memcpy(o->pos, s_xf[i].pos, sizeof(o->pos));
@@ -2679,7 +2610,7 @@ static void gpu_batch(void)
         }
     } else {
         float zmax = ((s_gpu.format >> 4) & 0xF) == 1 ? 65535.0f : 16777215.0f;
-        float lo = 0, hi = 0, loy = 0, hiy = 0, c = -1.0f, p[4];
+        float p[4];
         if (!batch_is_screen_space()) {
             s_gpu.batches_untransformed++;
             return;
@@ -2689,10 +2620,6 @@ static void gpu_batch(void)
             uint32_t st;
             s_remap[i] = i;
             fetch_attr(&s_gpu.attr[0], s_gpu.idx[i], p);
-            if (!i || p[0] < lo) lo = p[0];
-            if (!i || p[0] > hi) hi = p[0];
-            if (!i || p[1] < loy) loy = p[1];
-            if (!i || p[1] > hiy) hiy = p[1];
             o->pos[0] = p[0];
             o->pos[1] = p[1];
             o->pos[2] = p[2] <= 1.0f ? p[2] * zmax : p[2];
@@ -2706,73 +2633,10 @@ static void gpu_batch(void)
             o->fog = 1.0f;
         }
         nv = n;
-        if (g_nv2a_hide_hud > 0 && (lo > (float)s_gpu.clip_x + 1.0f || hi < (float)(s_gpu.clip_x + s_gpu.clip_w) - 1.0f))
-            return;
-        if (ws_enabled()) {
-            /* Cluster nearby quads so corner HUD groups pin to their nearest edge
-             * without splitting centred text sentences (e.g. title copyright) across edges. */
-            uint32_t group = (s_gpu.prim == NV_PRIM_QUADS && (nv % 4) == 0) ? 4
-                           : (s_gpu.prim == NV_PRIM_TRIANGLES && (nv % 6) == 0) ? 6 : 0;
-            uint32_t nq = group ? (nv / group) : 0;
-            int full_w = (lo <= (float)s_gpu.clip_x + 1.0f && hi >= (float)(s_gpu.clip_x + s_gpu.clip_w) - 1.0f);
-            if (group && nq > 1 && nq <= 256 && !full_w) {
-                float qlo[256], qhi[256], qloy[256], qhiy[256];
-                uint16_t par[256];
-                uint32_t q, b;
-                for (q = 0; q < nq; q++) {
-                    uint32_t base = q * group;
-                    float x0 = s_gv[base].pos[0], x1 = x0;
-                    float y0 = s_gv[base].pos[1], y1 = y0;
-                    for (i = 1; i < group; i++) {
-                        float qx = s_gv[base + i].pos[0], qy = s_gv[base + i].pos[1];
-                        if (qx < x0) x0 = qx;
-                        if (qx > x1) x1 = qx;
-                        if (qy < y0) y0 = qy;
-                        if (qy > y1) y1 = qy;
-                    }
-                    qlo[q] = x0; qhi[q] = x1; qloy[q] = y0; qhiy[q] = y1;
-                    par[q] = (uint16_t)q;
-                }
-                for (q = 0; q < nq; q++) {
-                    for (b = q + 1; b < nq; b++) {
-                        if (qlo[q] - 48.0f <= qhi[b] && qhi[q] + 48.0f >= qlo[b] &&
-                            qloy[q] - 28.0f <= qhiy[b] && qhiy[q] + 28.0f >= qloy[b]) {
-                            uint16_t rq = q, rb = b;
-                            while (par[rq] != rq) rq = par[rq];
-                            while (par[rb] != rb) rb = par[rb];
-                            if (rq != rb) par[rb] = rq;
-                        }
-                    }
-                }
-                for (q = 0; q < nq; q++) {
-                    uint16_t rq = (uint16_t)q;
-                    while (par[rq] != rq) rq = par[rq];
-                    if (rq != q) {
-                        if (qlo[q] < qlo[rq]) qlo[rq] = qlo[q];
-                        if (qhi[q] > qhi[rq]) qhi[rq] = qhi[q];
-                        if (qloy[q] < qloy[rq]) qloy[rq] = qloy[q];
-                        if (qhiy[q] > qhiy[rq]) qhiy[rq] = qhiy[q];
-                    }
-                }
-                for (q = 0; q < nq; q++) {
-                    uint16_t rq = (uint16_t)q;
-                    while (par[rq] != rq) rq = par[rq];
-                    c = ws_anchor(qlo[rq], qhi[rq], qloy[rq], qhiy[rq]);
-                    if (c >= 0.0f) {
-                        uint32_t base = q * group;
-                        for (i = 0; i < group; i++)
-                            s_gv[base + i].pos[0] = WS_SQUEEZE(s_gv[base + i].pos[0], c);
-                    }
-                }
-            } else {
-                c = ws_anchor(lo, hi, loy, hiy);
-                if (c >= 0.0f)
-                    for (i = 0; i < nv; i++)
-                        s_gv[i].pos[0] = WS_SQUEEZE(s_gv[i].pos[0], c);
-            }
-        }
         if (cprof) { t1 = prof_now_us(); s_prof_fetch_us += (uint64_t)(t1 - t0); }
     }
+    if (!ws_batch_2d(s_gv[0].pos, sizeof s_gv[0], nv, s_remap, n))
+        return;
     nidx = gpu_triangles_remapped(n, s_remap);
     if (!nidx)
         return;
@@ -3686,12 +3550,6 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
                     QueryPerformanceCounter(&now);
                 }
                 next.QuadPart += period;
-            }
-            if (!s_frame_skipped) {  /* a skipped frame drew nothing to learn the layout from */
-                memcpy(s_ws_row_mid_prev, s_ws_row_mid_cur, sizeof(s_ws_row_mid_prev));
-                memset(s_ws_row_mid_cur, 0, sizeof(s_ws_row_mid_cur));
-                s_ws_menu_prev = s_ws_menu_cur;
-                s_ws_menu_cur = 0;
             }
             if (done && !s_frame_skipped)
                 nv2a_gpu_flip(dma_resolve(done));

@@ -35,6 +35,7 @@ uint32_t hpcos_FovPercent(void) { return (uint32_t)hp2_setting(HP2_SET_FOV); }
 /* debug capture (F8/F12 in the Windows renderer) */
 volatile uint32_t hpcos_draw_seq;
 void hpcos_RequestCapture(void) {}
+int hpcos_HudTracing(void) { return 0; }
 void hpcos_GeoOpened(const char *name) { (void)name; }
 
 /* tools/patch_gen.py's calls into hle_trainer.c, as they answer with the path warps on */
