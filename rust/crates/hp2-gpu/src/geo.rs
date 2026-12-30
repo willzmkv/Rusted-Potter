@@ -187,7 +187,7 @@ fn texture(r: &Reader, at: usize) -> Option<Texture> {
         _ => None,
     };
     if let Some(pixels) = pixels {
-        t.has_alpha = pixels.chunks_exact(4).any(|p| p[3] < 250);
+        t.has_alpha = pixels.iter().skip(3).step_by(4).any(|&a| a < 250);
         (t.width, t.height, t.pixels) = (width, height, pixels);
     }
     Some(t)
