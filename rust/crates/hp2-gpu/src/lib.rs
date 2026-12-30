@@ -555,7 +555,7 @@ pub fn present_viewport(win_w: u32, win_h: u32, aspect: AspectMode, use_nv2a: bo
     match aspect {
         AspectMode::Standard => compute_viewport(win_w, win_h, 4.0 / 3.0),
         AspectMode::Wide => compute_viewport(win_w, win_h, 16.0 / 9.0),
-        AspectMode::Ultrawide => compute_viewport(win_w, win_h, 21.0 / 9.0),
+        AspectMode::Ultrawide => compute_viewport(win_w, win_h, aspect.ratio(win_w, win_h)),
         AspectMode::SuperWide => compute_viewport(win_w, win_h, 32.0 / 9.0),
         AspectMode::Stretch => (0, 0, win_w, win_h),
     }
@@ -589,7 +589,7 @@ mod tests {
         assert_eq!(x, 240);
         // Opening XMV movies (!use_nv2a) pillarbox to 4:3 even in Ultrawide mode.
         assert_eq!(present_viewport(2560, 1080, AspectMode::Ultrawide, false), (560, 0, 1440, 1080));
-        assert_eq!(present_viewport(2560, 1080, AspectMode::Ultrawide, true), (20, 0, 2520, 1080));
+        assert_eq!(present_viewport(2560, 1080, AspectMode::Ultrawide, true), (0, 0, 2560, 1080));
     }
 
     #[test]

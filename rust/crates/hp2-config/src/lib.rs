@@ -72,7 +72,11 @@ impl AspectMode {
         match self {
             AspectMode::Standard => 4.0 / 3.0,
             AspectMode::Wide => 16.0 / 9.0,
-            AspectMode::Ultrawide => 21.0 / 9.0,
+            // Sold as 21:9, but 2560x1080 and 3440x1440 are a little wider: fill the screens that come close.
+            AspectMode::Ultrawide => match window_w as f32 / window_h.max(1) as f32 {
+                near if (2.25..2.45).contains(&near) => near,
+                _ => 21.0 / 9.0,
+            },
             AspectMode::SuperWide => 32.0 / 9.0,
             AspectMode::Stretch => {
                 if window_h == 0 {
@@ -291,13 +295,31 @@ impl Default for Settings {
 
 impl Settings {
     pub fn load_from(path: &Path) -> Self {
-        let mut s = fs::read_to_string(path)
-            .ok()
-            .and_then(|txt| toml::from_str::<Settings>(&txt).ok())
-            .unwrap_or_default();
+        let read = Self::read_from(path).unwrap_or_else(|e| {
+            // The next save would write over a file that may only have a slip in it.
+            let bad = path.with_extension("toml.bad");
+            let kept = fs::copy(path, &bad).map_or_else(|e| e.to_string(), |_| bad.display().to_string());
+            eprintln!("[CONFIG] {} cannot be read, starting with the defaults (a copy: {kept}): {e}", path.display());
+            None
+        });
+        read.unwrap_or_else(|| {
+            let mut s = Settings::default();
+            s.apply_env_overrides(|k| env::var(k).ok());
+            s.clamp();
+            s
+        })
+    }
+
+    /// The file's settings; None when there is no file, an error when there is one that cannot be read.
+    pub fn read_from(path: &Path) -> io::Result<Option<Self>> {
+        let text = match fs::read_to_string(path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            text => text?,
+        };
+        let mut s: Settings = toml::from_str(&text).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         s.apply_env_overrides(|k| env::var(k).ok());
         s.clamp();
-        s
+        Ok(Some(s))
     }
 
     pub fn save_to(&self, path: &Path) -> io::Result<()> {
@@ -310,7 +332,10 @@ impl Settings {
                 fs::create_dir_all(parent)?;
             }
         }
-        fs::write(path, text)
+        // Whole or not at all: a crash halfway must not leave half a file.
+        let part = path.with_extension("toml.part");
+        fs::write(&part, text)?;
+        fs::rename(part, path)
     }
 
     pub fn apply_env_overrides<F: Fn(&str) -> Option<String>>(&mut self, get: F) {
@@ -535,5 +560,26 @@ mod tests {
         assert!(UiScale::smaller_available(1080));
         assert!((UiScale::Smaller.factor(1440) - 0.875).abs() < 1e-4);
         assert!((UiScale::Larger.factor(720) - 1.25).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_file_with_a_slip_is_kept_and_not_taken_for_an_empty_one() {
+        let dir = std::env::temp_dir().join(format!("hp2-config-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("hpcos.toml");
+        assert!(Settings::read_from(&path).unwrap().is_none());
+        fs::write(&path, "width = ").unwrap();
+        assert!(Settings::read_from(&path).is_err());
+        assert_eq!(Settings::load_from(&path).width, Settings::default().width);
+        assert_eq!(fs::read_to_string(dir.join("hpcos.toml.bad")).unwrap(), "width = ");
+        Settings::default().save_to(&path).unwrap();
+        assert!(Settings::read_from(&path).unwrap().is_some());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn ultrawide_fills_the_screens_sold_as_such() {
+        assert_eq!(AspectMode::Ultrawide.ratio(3440, 1440), 3440.0 / 1440.0);
+        assert_eq!(AspectMode::Ultrawide.ratio(1920, 1080), 21.0 / 9.0);
     }
 }
