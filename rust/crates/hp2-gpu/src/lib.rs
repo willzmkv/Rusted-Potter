@@ -1,4 +1,6 @@
+pub mod geo;
 pub mod nv2a;
+pub mod title;
 
 use bytemuck::{Pod, Zeroable};
 use hp2_config::{AaMode, AspectMode, ColorBlindMode, Settings, UpscalerMode};

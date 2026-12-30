@@ -178,6 +178,8 @@ struct MenuState {
     logo_at: f64,
     /// The last place played and the shape it was seen in; the frame itself is always 4:3.
     scene: Option<(TextureHandle, f32)>,
+    /// The title's living picture, drawn by the host at the window's size.
+    view: Option<egui::TextureId>,
 }
 
 impl MenuState {
@@ -424,7 +426,9 @@ impl MenuState {
         let t = self.now as f32;
         let title = matches!(self.screen, GameScreen::Title { .. });
         if title {
-            if let Some((scene, aspect)) = &self.scene {
+            if let Some(view) = self.view {
+                p.image(view, r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            } else if let Some((scene, aspect)) = &self.scene {
                 // The last place played, filling the screen, with a slow breath of movement.
                 let size = vec2(*aspect, 1.0);
                 let zoom = 1.05 + 0.02 * (t * 0.05).sin();
@@ -786,6 +790,15 @@ impl SettingsOverlay {
     /// The last place played, shown behind the title: a 4:3 frame of what was seen at `aspect`.
     pub fn set_scene(&mut self, image: ColorImage, aspect: f32) {
         self.menu.scene = Some((self.ctx.load_texture("scene", image, egui::TextureOptions::LINEAR), aspect));
+    }
+
+    /// The title's background: a picture the host keeps drawing into. Call it again when that picture is a new one.
+    pub fn set_title_view(&mut self, device: &Device, view: &TextureView) {
+        let linear = egui_wgpu::wgpu::FilterMode::Linear;
+        match self.menu.view {
+            Some(id) => self.renderer.update_egui_texture_from_wgpu_texture(device, view, linear, id),
+            None => self.menu.view = Some(self.renderer.register_native_texture(device, view, linear)),
+        }
     }
 
     pub fn take_command(&mut self) -> Option<GameCommand> {

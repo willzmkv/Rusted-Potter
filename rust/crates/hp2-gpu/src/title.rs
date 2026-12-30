@@ -1,0 +1,809 @@
+//! The title's picture: the game's own Ford Anglia over the game's own Hogwarts at night, on a flight that never ends.
+//!
+//! Both come from the player's copy of the game (`FordAng.geo`, `Hogwarts_Night.geo`); nothing of them is kept here.
+
+use crate::geo::{self, Geo, Model};
+use bytemuck::{Pod, Zeroable};
+use std::collections::BTreeMap;
+use std::path::Path;
+use wgpu::util::DeviceExt;
+
+const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+const SAMPLES: u32 = 4;
+
+type V3 = [f32; 3];
+type Mat = [[f32; 4]; 4];
+
+fn add(a: V3, b: V3) -> V3 {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+fn sub(a: V3, b: V3) -> V3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn mul(a: V3, k: f32) -> V3 {
+    a.map(|v| v * k)
+}
+fn dot(a: V3, b: V3) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn cross(a: V3, b: V3) -> V3 {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+fn unit(a: V3) -> V3 {
+    mul(a, 1.0 / dot(a, a).sqrt().max(1e-6))
+}
+
+/// Columns, as WGSL wants them.
+fn frame(right: V3, up: V3, forward: V3, at: V3) -> Mat {
+    let col = |v: V3, w: f32| [v[0], v[1], v[2], w];
+    [col(right, 0.0), col(up, 0.0), col(forward, 0.0), col(at, 1.0)]
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Globals {
+    view_proj: Mat,
+    right: [f32; 4],
+    up: [f32; 4],
+    forward: [f32; 4],
+    eye: [f32; 4],
+    moon: [f32; 4],
+    car: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct ModelUniform {
+    turn: Mat,
+    kind: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Vertex {
+    pos: V3,
+    normal: V3,
+    uv: [f32; 2],
+    color: [u8; 4],
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Ink {
+    Solid,
+    Blend,
+    Glow,
+}
+
+struct Draw {
+    ink: Ink,
+    texture: usize,
+    range: std::ops::Range<u32>,
+}
+
+/// One set of models with its textures: the grounds, or the car.
+struct Set {
+    vertices: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    draws: Vec<Draw>,
+    textures: Vec<wgpu::BindGroup>,
+    model: wgpu::Buffer,
+    model_group: wgpu::BindGroup,
+}
+
+struct Target {
+    size: (u32, u32),
+    msaa: wgpu::TextureView,
+    depth: wgpu::TextureView,
+    out: wgpu::TextureView,
+    /// The same, read as sRGB, which is what the menus take.
+    shown: wgpu::TextureView,
+    #[cfg(test)]
+    picture: wgpu::Texture,
+}
+
+pub struct TitleScene {
+    grounds: Set,
+    car: Set,
+    globals: wgpu::Buffer,
+    globals_group: wgpu::BindGroup,
+    sky: wgpu::RenderPipeline,
+    solid: wgpu::RenderPipeline,
+    blend: wgpu::RenderPipeline,
+    glow: wgpu::RenderPipeline,
+    target: Option<Target>,
+    flight: Flight,
+}
+
+/// What a level keeps for the game and not for the eye, and what only its own code can place or move.
+fn unseen(name: &str) -> bool {
+    ["COLLISION", "ENVIRO", "STONEMARKER", "LENSFLARE", "EFX_LEAF", "EFX_SMOKE", "EFX_FLAME", "EFX_EMBER", "NIGHTSKY", "WWA_MOON"]
+        .iter()
+        .any(|n| name.contains(n))
+}
+
+/// The light in the castle's windows.
+const CANDLES: [u8; 4] = [150, 96, 40, 255];
+
+struct Builder {
+    vertices: Vec<Vertex>,
+    indices: BTreeMap<(Ink, usize), Vec<u32>>,
+}
+
+impl Builder {
+    /// Texture 0 is plain white; the file's own follow.
+    fn add(&mut self, geo: &Geo, model: &Model, place: impl Fn(V3) -> V3, turn: impl Fn(V3) -> V3) {
+        let base = self.vertices.len() as u32;
+        self.vertices.extend(model.vertices.iter().map(|v| Vertex {
+            pos: place(v.pos),
+            normal: turn(v.normal),
+            uv: v.uv,
+            color: if model.name.contains("_LIT") || model.name.contains("LITWINDOW") { CANDLES } else { v.color },
+        }));
+        for s in &model.strips {
+            let texture = s.texture.filter(|t| *t < geo.textures.len());
+            let alpha = texture.is_some_and(|t| geo.textures[t].has_alpha);
+            let ink = match s.flags {
+                f if f & 0x30000 != 0 => Ink::Glow,
+                // The darkening the game lays over some corners; it needs a blend of its own and is not missed.
+                f if f & 0x40000 != 0 => continue,
+                f if f & 0xA00000 != 0 && alpha => Ink::Blend,
+                _ => Ink::Solid,
+            };
+            let ink = if model.name.contains("GLASS") { Ink::Blend } else { ink };
+            let list = self.indices.entry((ink, texture.map_or(0, |t| t + 1))).or_default();
+            list.extend(s.triangles.iter().flatten().map(|i| i + base));
+        }
+    }
+
+    /// New normals from the faces, meeting smoothly where they bend little. The car's own turn round at the edges of its
+    /// doors and wings, which shows as a seam in moonlight.
+    fn smooth(&mut self) {
+        let key = |v: V3| v.map(|x| (x * 500.0).round() as i32);
+        let mut faces: BTreeMap<[i32; 3], Vec<V3>> = BTreeMap::new();
+        let old = std::mem::take(&mut self.vertices);
+        let face = |t: &[u32]| {
+            let [a, b, c] = [0, 1, 2].map(|i| old[t[i] as usize].pos);
+            cross(sub(b, a), sub(c, a))
+        };
+        for t in self.indices.values().flat_map(|l| l.chunks_exact(3)) {
+            for i in t {
+                faces.entry(key(old[*i as usize].pos)).or_default().push(face(t));
+            }
+        }
+        for list in self.indices.values_mut() {
+            for t in list.chunks_exact_mut(3) {
+                let own = unit(face(t));
+                for i in t {
+                    let mut v = old[*i as usize];
+                    let near = faces[&key(v.pos)].iter().filter(|f| dot(unit(**f), own) > 0.7);
+                    v.normal = unit(near.fold(mul(own, 1e-6), |sum, f| add(sum, *f)));
+                    *i = self.vertices.len() as u32;
+                    self.vertices.push(v);
+                }
+            }
+        }
+    }
+
+    fn build(self, gpu: &Gpu, geo: &Geo, kind: [f32; 4]) -> Set {
+        let device = gpu.device;
+        let (mut indices, mut draws) = (Vec::new(), Vec::new());
+        for ((ink, texture), list) in self.indices {
+            let from = indices.len() as u32;
+            indices.extend(list);
+            draws.push(Draw { ink, texture, range: from..indices.len() as u32 });
+        }
+        let buffer = |label, contents: &[u8], usage| {
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents, usage })
+        };
+        let still = ModelUniform { turn: frame([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0; 3]), kind };
+        let model = buffer(
+            "hp2-title-model",
+            bytemuck::bytes_of(&still),
+            wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        );
+        let white = geo::Texture { name: String::new(), width: 1, height: 1, pixels: vec![255; 4], has_alpha: false };
+        Set {
+            vertices: buffer("hp2-title-vertices", bytemuck::cast_slice(&self.vertices), wgpu::BufferUsages::VERTEX),
+            indices: buffer("hp2-title-indices", bytemuck::cast_slice(&indices), wgpu::BufferUsages::INDEX),
+            draws,
+            textures: std::iter::once(&white).chain(&geo.textures).map(|t| gpu.texture(t)).collect(),
+            model_group: gpu.uniform_group(&model),
+            model,
+        }
+    }
+}
+
+struct Gpu<'a> {
+    device: &'a wgpu::Device,
+    queue: &'a wgpu::Queue,
+    uniform: wgpu::BindGroupLayout,
+    textured: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+}
+
+impl<'a> Gpu<'a> {
+    fn new(device: &'a wgpu::Device, queue: &'a wgpu::Queue) -> Self {
+        let layout = |entries: &[wgpu::BindGroupLayoutEntry]| {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("hp2-title"), entries })
+        };
+        let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry { binding, visibility, ty, count: None };
+        let uniform = layout(&[entry(
+            0,
+            wgpu::ShaderStages::VERTEX_FRAGMENT,
+            wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+        )]);
+        let textured = layout(&[
+            entry(
+                0,
+                wgpu::ShaderStages::FRAGMENT,
+                wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+            ),
+            entry(1, wgpu::ShaderStages::FRAGMENT, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
+        ]);
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Linear,
+            anisotropy_clamp: 8,
+            ..Default::default()
+        });
+        Self { device, queue, uniform, textured, sampler }
+    }
+
+    fn uniform_group(&self, buffer: &wgpu::Buffer) -> wgpu::BindGroup {
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("hp2-title"),
+            layout: &self.uniform,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() }],
+        })
+    }
+
+    fn texture(&self, t: &geo::Texture) -> wgpu::BindGroup {
+        let mips = t.width.max(t.height).ilog2() + 1;
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("hp2-title-texture"),
+            size: wgpu::Extent3d { width: t.width, height: t.height, depth_or_array_layers: 1 },
+            mip_level_count: mips,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: COLOR,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let (mut w, mut h, mut pixels) = (t.width, t.height, t.pixels.clone());
+        for mip_level in 0..mips {
+            self.queue.write_texture(
+                wgpu::TexelCopyTextureInfo { mip_level, ..texture.as_image_copy() },
+                &pixels,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: None },
+                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            );
+            let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
+            let at = |x: u32, y: u32, c: u32| pixels[((y.min(h - 1) * w + x.min(w - 1)) * 4 + c) as usize] as u32;
+            let mut half = Vec::with_capacity((nw * nh * 4) as usize);
+            for (y, x) in (0..nh).flat_map(|y| (0..nw).map(move |x| (y * 2, x * 2))) {
+                half.extend((0..4).map(|c| ((at(x, y, c) + at(x + 1, y, c) + at(x, y + 1, c) + at(x + 1, y + 1, c)) / 4) as u8));
+            }
+            (w, h, pixels) = (nw, nh, half);
+        }
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("hp2-title-texture"),
+            layout: &self.textured,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&texture.create_view(&Default::default())),
+                },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+            ],
+        })
+    }
+
+    fn pipeline(&self, shader: &wgpu::ShaderModule, entry: &str, ink: Option<Ink>) -> wgpu::RenderPipeline {
+        let layout = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("hp2-title"),
+            bind_group_layouts: &[&self.uniform, &self.uniform, &self.textured],
+            push_constant_ranges: &[],
+        });
+        let attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Unorm8x4];
+        let buffers = [wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<Vertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &attributes,
+        }];
+        self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("hp2-title"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: shader,
+                entry_point: Some(if ink.is_some() { "vs" } else { "sky_vs" }),
+                compilation_options: Default::default(),
+                buffers: if ink.is_some() { &buffers } else { &[] },
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: shader,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: COLOR,
+                    blend: match ink {
+                        Some(Ink::Blend) => Some(wgpu::BlendState::ALPHA_BLENDING),
+                        Some(Ink::Glow) => Some(wgpu::BlendState {
+                            color: wgpu::BlendComponent {
+                                src_factor: wgpu::BlendFactor::One,
+                                dst_factor: wgpu::BlendFactor::One,
+                                operation: wgpu::BlendOperation::Add,
+                            },
+                            alpha: wgpu::BlendComponent {
+                                src_factor: wgpu::BlendFactor::Zero,
+                                dst_factor: wgpu::BlendFactor::One,
+                                operation: wgpu::BlendOperation::Add,
+                            },
+                        }),
+                        _ => None,
+                    },
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: Default::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: matches!(ink, Some(Ink::Solid | Ink::Blend)),
+                depth_compare: wgpu::CompareFunction::LessEqual,
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState { count: SAMPLES, ..Default::default() },
+            multiview: None,
+            cache: None,
+        })
+    }
+}
+
+impl TitleScene {
+    /// Reads the two files and hands them to the card; takes a moment, so not on the window's thread.
+    pub fn load(device: &wgpu::Device, queue: &wgpu::Queue, game: &Path) -> Option<Self> {
+        let read = |name: &str| std::fs::read(game.join(name)).ok().and_then(|d| geo::parse(&d));
+        let (night, anglia) = (read("Hogwarts_Night.geo")?, read("FordAng.geo")?);
+        if night.placements.is_empty() || anglia.models.is_empty() {
+            return None;
+        }
+        let gpu = Gpu::new(device, queue);
+
+        let mut grounds = Builder { vertices: vec![], indices: BTreeMap::new() };
+        for p in &night.placements {
+            let model = &night.models[p.model];
+            if unseen(&model.name) {
+                continue;
+            }
+            let [x, y, z, w] = p.turn;
+            let turn = |v: V3| {
+                let t = mul(cross([x, y, z], v), 2.0);
+                add(add(v, mul(t, w)), cross([x, y, z], t))
+            };
+            let place = |v: V3| add(turn([v[0] * p.scale[0], v[1] * p.scale[1], v[2] * p.scale[2]]), p.pos);
+            grounds.add(&night, model, place, turn);
+        }
+        let mut car = Builder { vertices: vec![], indices: BTreeMap::new() };
+        for model in &anglia.models {
+            car.add(&anglia, model, |v| v, |v| v);
+        }
+        car.smooth();
+
+        let shader = device.create_shader_module(wgpu::include_wgsl!("title.wgsl"));
+        let globals = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("hp2-title-globals"),
+            size: std::mem::size_of::<Globals>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Some(Self {
+            grounds: grounds.build(&gpu, &night, [0.0, 1.0, 0.0, 0.0]),
+            car: car.build(&gpu, &anglia, [1.0, 0.4, 0.0, 0.0]),
+            globals_group: gpu.uniform_group(&globals),
+            globals,
+            sky: gpu.pipeline(&shader, "sky", None),
+            solid: gpu.pipeline(&shader, "solid", Some(Ink::Solid)),
+            blend: gpu.pipeline(&shader, "blend", Some(Ink::Blend)),
+            glow: gpu.pipeline(&shader, "glow", Some(Ink::Glow)),
+            target: None,
+            flight: Flight::default(),
+        })
+    }
+
+    /// The picture as last drawn.
+    pub fn view(&self) -> Option<&wgpu::TextureView> {
+        self.target.as_ref().map(|t| &t.shown)
+    }
+
+    /// Draws the picture `dt` seconds on. True when `view` is a new one, for the size changed.
+    pub fn render(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        size: (u32, u32),
+        dt: f32,
+    ) -> bool {
+        let size = (size.0.max(1), size.1.max(1));
+        let resized = self.target.as_ref().is_none_or(|t| t.size != size);
+        if resized {
+            self.target = Some(Target::new(device, size));
+        }
+        let Some(target) = &self.target else { return false };
+        self.flight.step(dt.clamp(0.0, 0.1));
+
+        let aspect = size.0 as f32 / size.1 as f32;
+        let camera = Camera::at(self.flight.time, aspect);
+        queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&camera.globals(aspect, &self.flight)));
+        let car = ModelUniform { turn: self.flight.pose(), kind: [1.0, 0.4, 0.0, 0.0] };
+        queue.write_buffer(&self.car.model, 0, bytemuck::bytes_of(&car));
+
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("hp2-title"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &target.msaa,
+                resolve_target: Some(&target.out),
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Discard },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &target.depth,
+                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        pass.set_bind_group(0, &self.globals_group, &[]);
+        pass.set_bind_group(1, &self.grounds.model_group, &[]);
+        pass.set_bind_group(2, &self.grounds.textures[0], &[]);
+        pass.set_pipeline(&self.sky);
+        pass.draw(0..3, 0..1);
+        for (ink, pipeline) in [(Ink::Solid, &self.solid), (Ink::Blend, &self.blend), (Ink::Glow, &self.glow)] {
+            pass.set_pipeline(pipeline);
+            for set in [&self.grounds, &self.car] {
+                pass.set_bind_group(1, &set.model_group, &[]);
+                pass.set_vertex_buffer(0, set.vertices.slice(..));
+                pass.set_index_buffer(set.indices.slice(..), wgpu::IndexFormat::Uint32);
+                for d in set.draws.iter().filter(|d| d.ink == ink) {
+                    pass.set_bind_group(2, &set.textures[d.texture], &[]);
+                    pass.draw_indexed(d.range.clone(), 0, 0..1);
+                }
+            }
+        }
+        resized
+    }
+}
+
+impl Target {
+    fn new(device: &wgpu::Device, size: (u32, u32)) -> Self {
+        let texture = |format, sample_count, usage| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("hp2-title-target"),
+                size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | usage,
+                view_formats: if format == COLOR { &[wgpu::TextureFormat::Rgba8UnormSrgb] } else { &[] },
+            })
+        };
+        let view = |t: &wgpu::Texture| t.create_view(&Default::default());
+        let picture = texture(COLOR, 1, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC);
+        Self {
+            size,
+            msaa: view(&texture(COLOR, SAMPLES, wgpu::TextureUsages::empty())),
+            depth: view(&texture(DEPTH, SAMPLES, wgpu::TextureUsages::empty())),
+            out: view(&picture),
+            shown: picture.create_view(&wgpu::TextureViewDescriptor {
+                format: Some(wgpu::TextureFormat::Rgba8UnormSrgb),
+                usage: Some(wgpu::TextureUsages::TEXTURE_BINDING),
+                ..Default::default()
+            }),
+            #[cfg(test)]
+            picture,
+        }
+    }
+}
+
+struct Camera {
+    eye: V3,
+    look: V3,
+}
+
+/// Half the field of view's height, as a slope.
+const VIEW: f32 = 0.42;
+/// Over the lake, west of the castle: hills and pines to the left, the castle on its cliff to the right.
+const EYE: V3 = [-262.0, 60.0, 112.0];
+const LOOK: V3 = [0.0, 77.0, 72.0];
+
+/// Right, up and forward of the view from `EYE`, for the car's way.
+fn axes(eye: V3, look: V3) -> [V3; 3] {
+    let forward = unit(sub(look, eye));
+    let right = unit(cross([0.0, 1.0, 0.0], forward));
+    [right, cross(forward, right), forward]
+}
+
+impl Camera {
+    fn at(time: f32, aspect: f32) -> Self {
+        #[cfg(test)]
+        if let Some(c) = tests::camera() {
+            return c;
+        }
+        let sway = |rate: f32, by: f32| (time * rate).sin() * by;
+        // A narrow window has no room for the hills: turn to the castle.
+        let narrow = (16.0 / 9.0 - aspect).clamp(0.0, 0.5) * -46.0;
+        Self {
+            eye: add(EYE, [0.0, sway(0.23, 0.35), sway(0.11, 1.2)]),
+            look: add(LOOK, [0.0, sway(0.17, 0.8), narrow + sway(0.07, 3.0)]),
+        }
+    }
+
+    fn globals(&self, aspect: f32, flight: &Flight) -> Globals {
+        const NEAR: f32 = 0.5;
+        const FAR: f32 = 3000.0;
+        let [right, up, forward] = axes(self.eye, self.look);
+        // A wide window sees more to the sides; a narrow one keeps the width of 4:3.
+        let tall = VIEW * (4.0 / 3.0 / aspect).max(1.0);
+        let wide = tall * aspect;
+        let depth = FAR / (FAR - NEAR);
+        let mut view_proj = [[0.0; 4]; 4];
+        for i in 0..3 {
+            view_proj[i] = [right[i] / wide, up[i] / tall, forward[i] * depth, forward[i]];
+        }
+        let shift = |axis: V3| -dot(axis, self.eye);
+        view_proj[3] = [shift(right) / wide, shift(up) / tall, shift(forward) * depth - NEAR * depth, shift(forward)];
+        let pad = |v: V3, w: f32| [v[0], v[1], v[2], w];
+        Globals {
+            view_proj,
+            right: pad(mul(right, wide), 0.0),
+            up: pad(mul(up, tall), 0.0),
+            forward: pad(forward, 0.0),
+            eye: pad(self.eye, flight.time),
+            moon: pad(unit([-0.05, 0.42, -0.9]), 0.0),
+            car: pad(flight.at(), 1.0),
+        }
+    }
+}
+
+/// The car's way: a curve through points that go on being made, lap after lap, no two laps the same.
+#[derive(Default)]
+struct Flight {
+    time: f32,
+    /// How far along: the whole part counts points.
+    along: f32,
+    speed: f32,
+    bank: f32,
+}
+
+const POINTS: usize = 10;
+
+/// The laps to choose from, in metres from the eye: ahead, to the right, up. Each comes in low past the camera's left
+/// and leaves by the right, as the next one needs.
+const LAPS: [[V3; POINTS]; 4] = [
+    // Out over the lake, back along the castle's wall, off to the hills
+    [
+        [14.0, -20.0, -3.6],
+        [12.0, -5.0, -2.7],
+        [13.0, 8.0, -2.0],
+        [24.0, 24.0, 0.0],
+        [60.0, 48.0, 6.0],
+        [105.0, 50.0, 14.0],
+        [130.0, 5.0, 18.0],
+        [125.0, -50.0, 24.0],
+        [90.0, -75.0, 16.0],
+        [36.0, -42.0, 2.0],
+    ],
+    // Round behind the towers
+    [
+        [14.0, -19.0, -3.2],
+        [11.5, -5.0, -2.2],
+        [14.0, 8.0, -0.6],
+        [24.0, 24.0, 4.0],
+        [80.0, 60.0, 26.0],
+        [190.0, 118.0, 62.0],
+        [330.0, 100.0, 95.0],
+        [330.0, 0.0, 92.0],
+        [210.0, -95.0, 56.0],
+        [60.0, -60.0, 8.0],
+    ],
+    // From the hills straight at the camera and past it
+    [
+        [16.0, -24.0, -3.4],
+        [15.0, -6.0, -3.6],
+        [17.0, 10.0, -3.0],
+        [28.0, 28.0, 1.0],
+        [70.0, 52.0, 10.0],
+        [128.0, 42.0, 28.0],
+        [135.0, -30.0, 30.0],
+        [90.0, -22.0, 13.0],
+        [38.0, -5.0, 3.4],
+        [-16.0, -13.0, 3.0],
+    ],
+    // Down to the water, then up over the pines
+    [
+        [14.0, -21.0, -2.6],
+        [12.5, -6.0, -3.0],
+        [14.0, 9.0, -3.6],
+        [24.0, 24.0, -6.0],
+        [55.0, 40.0, -14.0],
+        [95.0, 40.0, -17.0],
+        [120.0, 0.0, -13.0],
+        [130.0, -52.0, 10.0],
+        [118.0, -84.0, 34.0],
+        [40.0, -46.0, 5.0],
+    ],
+];
+
+/// The same number for the same `n`, 0 to 1.
+fn chance(n: usize) -> f32 {
+    let x = (n as u32).wrapping_mul(0x9E37_79B9) ^ 0x5BD1_E995;
+    let x = (x ^ (x >> 15)).wrapping_mul(0x85EB_CA6B);
+    ((x ^ (x >> 13)) & 0xFFFF) as f32 / 65535.0
+}
+
+impl Flight {
+    /// The curve's points, without end: one lap after another, each a little off its plan.
+    fn point(n: usize) -> V3 {
+        let (lap, i) = (n / POINTS, n % POINTS);
+        // Never the same one twice running
+        let pick = |lap: usize| (lap + (chance(lap / 2) * 2.0) as usize * 2) % LAPS.len();
+        let off = |k: usize| (chance(n * 3 + k) - 0.5) * 2.0;
+        let [ahead, side, high] = LAPS[pick(lap)][i];
+        let loose = if (3..9).contains(&i) { ahead.abs() * 0.05 } else { 0.4 };
+        let [right, _, forward] = axes(EYE, [LOOK[0], EYE[1], LOOK[2]]);
+        let flat = add(mul(forward, ahead + off(0) * loose), mul(right, side + off(1) * loose));
+        add(add(EYE, flat), [0.0, high + off(2) * loose * 0.4, 0.0])
+    }
+
+    /// Slow by the camera, where it is to be seen, and fast where it is small or out of the picture.
+    fn speed(at: V3) -> f32 {
+        let from = sub(at, EYE);
+        let [right, _, forward] = axes(EYE, [LOOK[0], EYE[1], LOOK[2]]);
+        let (ahead, side) = (dot(from, forward), dot(from, right).abs());
+        let seen = (4.0 + ahead.max(0.0) * 0.17).min(34.0);
+        let out = ((side - ahead.max(0.0) * 0.78 - 2.0) / 10.0).clamp(0.0, 1.0);
+        seen + out * 48.0
+    }
+
+    /// Where the curve is at `along`, and which way it goes there.
+    fn curve(along: f32) -> (V3, V3) {
+        let n = along as usize;
+        let t = along - n as f32;
+        let p = [0, 1, 2, 3].map(|i| Self::point(n + i));
+        let (mut at, mut way) = ([0.0; 3], [0.0; 3]);
+        for i in 0..3 {
+            let [a, b, c, d] = p.map(|v| v[i]);
+            let (k1, k2, k3) = ((c - a) * 0.5, a - 2.5 * b + 2.0 * c - 0.5 * d, 1.5 * (b - c) + 0.5 * (d - a));
+            at[i] = b + t * (k1 + t * (k2 + t * k3));
+            way[i] = k1 + t * (2.0 * k2 + t * 3.0 * k3);
+        }
+        (at, way)
+    }
+
+    fn step(&mut self, dt: f32) {
+        self.time += dt;
+        let (at, way) = Self::curve(self.along);
+        let pace = dot(way, way).sqrt().max(1.0);
+        self.speed += (Self::speed(at) - self.speed) * (1.0 - (-dt * 2.2).exp());
+        self.along += self.speed * dt / pace;
+        // Leaning into the turn ahead
+        let (now, next) = (unit(way), unit(Self::curve(self.along + 14.0 / pace).1));
+        let turning = now[2] * next[0] - now[0] * next[2];
+        self.bank += ((turning * 1.6).clamp(-0.7, 0.7) - self.bank) * (1.0 - (-dt * 2.0).exp());
+    }
+
+    fn at(&self) -> V3 {
+        let bob = (self.time * 1.3).sin() * 0.25 + (self.time * 2.1).sin() * 0.1;
+        add(Self::curve(self.along).0, [0.0, bob, 0.0])
+    }
+
+    /// The model's nose points down its -z.
+    fn pose(&self) -> Mat {
+        let ahead = unit(Self::curve(self.along).1);
+        let back = mul(ahead, -1.0);
+        let level = unit(cross([0.0, 1.0, 0.0], back));
+        let up = cross(back, level);
+        let (s, c) = self.bank.sin_cos();
+        let right = add(mul(level, c), mul(up, s));
+        frame(right, cross(back, right), back, self.at())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn numbers(var: &str) -> Option<Vec<f32>> {
+        std::env::var(var).ok().map(|v| v.split(',').filter_map(|n| n.trim().parse().ok()).collect())
+    }
+
+    #[test]
+    fn the_flight_goes_on_and_stays_clear_of_the_castle() {
+        let mut f = Flight::default();
+        let (mut near, mut far) = (f32::MAX, 0.0f32);
+        let (mut gone, mut longest, mut gaps) = (0.0f32, 0.0f32, Vec::new());
+        let [right, _, forward] = axes(EYE, LOOK);
+        for _ in 0..60 * 600 {
+            f.step(1.0 / 60.0);
+            let at = f.at();
+            assert!(at.iter().chain(f.pose().iter().flatten()).all(|v| v.is_finite()));
+            let from = sub(at, EYE);
+            near = near.min(dot(from, from).sqrt());
+            far = far.max(dot(from, from).sqrt());
+            let seen = dot(from, forward) > 1.0 && dot(from, right).abs() < dot(from, forward) * VIEW * 16.0 / 9.0;
+            if seen && gone > 0.0 {
+                gaps.push((f.time - gone, gone, f.along));
+            }
+            gone = if seen { 0.0 } else { gone + 1.0 / 60.0 };
+            longest = longest.max(gone);
+            // The walls and towers, as a box and a taller one round the great tower
+            assert!(!((-100.0..110.0).contains(&at[0]) && (-110.0..70.0).contains(&at[2]) && at[1] < 100.0), "{at:?}");
+        }
+        println!("{gaps:.1?}");
+        assert!(longest < 7.0, "out of the picture for {longest} s");
+        assert!(f.along > 40.0 && near > 2.0 && far > 300.0, "{} {near} {far}", f.along);
+    }
+
+    /// `HP2_TITLE_CAMERA=x,y,z,x,y,z`: another eye and point looked at, to find a view.
+    pub fn camera() -> Option<Camera> {
+        let n = numbers("HP2_TITLE_CAMERA").filter(|n| n.len() == 6)?;
+        Some(Camera { eye: [n[0], n[1], n[2]], look: [n[3], n[4], n[5]] })
+    }
+
+    /// Draws the title to `HP2_TITLE_SHOTS`/`HP2_TITLE_NAME`_N.ppm, one for each second in `HP2_TITLE_AT`, at
+    /// `HP2_TITLE_SIZE`.
+    #[test]
+    #[ignore = "needs a graphics card and the game's files"]
+    fn draw_title() {
+        let Ok(dir) = std::env::var("HP2_TITLE_SHOTS") else { return };
+        let name = std::env::var("HP2_TITLE_NAME").unwrap_or("title".into());
+        let size = numbers("HP2_TITLE_SIZE").map_or((1920, 1080), |n| (n[0] as u32, n[1] as u32));
+        let instance = wgpu::Instance::default();
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default(), None)).unwrap();
+        let game = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../game");
+        let mut scene = TitleScene::load(&device, &queue, &game).unwrap();
+        let stride = (size.0 * 4).div_ceil(256) * 256;
+        for (i, at) in numbers("HP2_TITLE_AT").unwrap_or(vec![0.0]).into_iter().enumerate() {
+            while scene.flight.time + 0.05 < at {
+                scene.flight.step(0.05);
+            }
+            let mut encoder = device.create_command_encoder(&Default::default());
+            scene.render(&device, &queue, &mut encoder, size, 0.02);
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: (stride * size.1) as u64,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            encoder.copy_texture_to_buffer(
+                scene.target.as_ref().unwrap().picture.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buffer,
+                    layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(stride), rows_per_image: None },
+                },
+                wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+            );
+            queue.submit([encoder.finish()]);
+            buffer.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
+            device.poll(wgpu::Maintain::Wait);
+            let mut ppm = format!("P6\n{} {}\n255\n", size.0, size.1).into_bytes();
+            for row in buffer.slice(..).get_mapped_range().chunks(stride as usize) {
+                ppm.extend(row[..size.0 as usize * 4].chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]));
+            }
+            std::fs::write(Path::new(&dir).join(format!("{name}_{i:02}.ppm")), ppm).unwrap();
+        }
+    }
+}

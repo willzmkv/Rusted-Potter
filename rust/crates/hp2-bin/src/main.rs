@@ -632,6 +632,45 @@ struct MenuArt {
     taken: bool,
     next_logo: Instant,
     last_logo: Option<hp2_ui::ColorImage>,
+    title: TitleArt,
+}
+
+/// The title's background, read from the game's files while the logos play.
+#[cfg(feature = "link-xboxrecomp")]
+enum TitleArt {
+    Reading(std::sync::mpsc::Receiver<Option<hp2_gpu::title::TitleScene>>),
+    Ready(Box<hp2_gpu::title::TitleScene>),
+    None,
+}
+
+#[cfg(feature = "link-xboxrecomp")]
+impl TitleArt {
+    fn read(device: &wgpu::Device, queue: &wgpu::Queue, game: PathBuf) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (device, queue) = (device.clone(), queue.clone());
+        std::thread::spawn(move || {
+            let begun = Instant::now();
+            let scene = hp2_gpu::title::TitleScene::load(&device, &queue, &game);
+            log::info!("[MENU] title scene: {} in {:.1?}", if scene.is_some() { "ready" } else { "not to be had" }, begun.elapsed());
+            let _ = tx.send(scene);
+        });
+        Self::Reading(rx)
+    }
+
+    fn scene(&mut self) -> Option<&mut hp2_gpu::title::TitleScene> {
+        if let Self::Reading(rx) = self {
+            use std::sync::mpsc::TryRecvError;
+            match rx.try_recv() {
+                Ok(Some(scene)) => *self = Self::Ready(Box::new(scene)),
+                Ok(None) | Err(TryRecvError::Disconnected) => *self = Self::None,
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        match self {
+            Self::Ready(scene) => Some(scene),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(feature = "link-xboxrecomp")]
@@ -729,7 +768,7 @@ impl App {
                 Instant::now(),
             ),
             #[cfg(feature = "link-xboxrecomp")]
-            art: MenuArt { since: None, taken: false, next_logo: Instant::now(), last_logo: None },
+            art: MenuArt { since: None, taken: false, next_logo: Instant::now(), last_logo: None, title: TitleArt::None },
         }
     }
 
@@ -814,8 +853,11 @@ impl ApplicationHandler for App {
         #[cfg_attr(not(feature = "link-xboxrecomp"), allow(unused_mut))]
         let mut overlay = SettingsOverlay::new(&renderer.device, renderer.config.format, &window);
         #[cfg(feature = "link-xboxrecomp")]
-        if let Some((image, aspect)) = scene::last() {
-            overlay.set_scene(image, aspect);
+        {
+            if let Some((image, aspect)) = scene::last() {
+                overlay.set_scene(image, aspect);
+            }
+            self.art.title = TitleArt::read(&renderer.device, &renderer.queue, find_game_dir());
         }
 
         self.window = Some(window);
@@ -1079,6 +1121,14 @@ impl ApplicationHandler for App {
                     let settings = &mut self.settings;
                     let snapshot = settings.clone();
                     let result = renderer.render_frame_src(&snapshot, use_nv2a, |dev, q, enc, view, _fmt, w, h| {
+                        #[cfg(feature = "link-xboxrecomp")]
+                        if overlay.on_title() {
+                            if let Some(scene) = self.art.title.scene() {
+                                if scene.render(dev, q, enc, (w, h), dt) {
+                                    overlay.set_title_view(dev, scene.view().unwrap());
+                                }
+                            }
+                        }
                         overlay.render(dev, q, enc, view, window, w, h, settings, cfg_path, &status_str);
                     });
                     match result {
