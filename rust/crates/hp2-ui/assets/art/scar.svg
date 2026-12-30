@@ -1,9 +1,14 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="512" viewBox="0 0 256 512">
-<defs><linearGradient id="d1" gradientUnits="userSpaceOnUse" x1="0" y1="50" x2="0" y2="440"><stop offset="0" stop-color="#8a4a08"/><stop offset="0.35" stop-color="#c9801c"/><stop offset="0.7" stop-color="#f2bd54"/><stop offset="1" stop-color="#ffe9ae"/></linearGradient></defs>
-<path d="M52.8 32L168 32L174.4 104L179.2 144L193.6 144L193.6 192L174.4 200L179.2 248L193.6 248L193.6 304L177.6 312L185.6 384L195.2 491.2L160 440L107.2 344L68.8 288L56 251.2L92.8 248L80 192L57.6 147.2L96 140.8L75.2 88Z" fill="none" stroke="#0a0705" stroke-width="11" stroke-linecap="round" stroke-linejoin="round" />
-<path d="M52.8 32L168 32L174.4 104L179.2 144L193.6 144L193.6 192L174.4 200L179.2 248L193.6 248L193.6 304L177.6 312L185.6 384L195.2 491.2L160 440L107.2 344L68.8 288L56 251.2L92.8 248L80 192L57.6 147.2L96 140.8L75.2 88Z" fill="#fffaf0" />
-<path d="M80 52.8L150.4 52.8L160 156.8L174.4 163.2L174.4 179.2L153.6 188.8L164.8 264L174.4 268.8L172.8 288L158.4 297.6L168 376L176 435.2L128 352L91.2 288L86.4 268.8L115.2 267.2L99.2 180.8L88 163.2L116.8 155.2Z" fill="url(#d1)" />
-<path d="M80 52.8L150.4 52.8L160 156.8L174.4 163.2L174.4 179.2L153.6 188.8L164.8 264L174.4 268.8L172.8 288L158.4 297.6L168 376L176 435.2L128 352L91.2 288L86.4 268.8L115.2 267.2L99.2 180.8L88 163.2L116.8 155.2Z" fill="none" stroke="#5e3004" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" opacity=".7"/>
-<path d="M96 66L118 158L108 164L130 176L142 262L112 276L160 372" fill="none" stroke="#ffe9a8" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" opacity=".75"/>
-<path d="M140 60L152 168M154 196L160 270M162 300L172 400" fill="none" stroke="#6a3804" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" opacity=".45"/>
+<defs><linearGradient id="d1" gradientUnits="userSpaceOnUse" x1="60" y1="0" x2="200" y2="0"><stop offset="0" stop-color="#ffffff"/><stop offset="0.6" stop-color="#fdf6f1"/><stop offset="1" stop-color="#efdcd0"/></linearGradient><linearGradient id="d2" gradientUnits="userSpaceOnUse" x1="0" y1="44" x2="0" y2="448"><stop offset="0" stop-color="#4a1a00"/><stop offset="0.05" stop-color="#6e3204"/><stop offset="0.09" stop-color="#b5741c"/><stop offset="0.24" stop-color="#b46a12"/><stop offset="0.36" stop-color="#a65a04"/><stop offset="0.46" stop-color="#c98d3e"/><stop offset="0.68" stop-color="#dd9f34"/><stop offset="0.84" stop-color="#ecbb62"/><stop offset="1" stop-color="#fff0d2"/></linearGradient></defs>
+<path d="M53.6 28.8L168 28.8L176 96L192.8 184.8L171.2 192L177.6 232L192.8 296L172 304L179.2 384L192 483.2L185.6 491.2L176 481.6L112 364.8L53.6 256.8L100 251.2L53.6 148L100 142.4Z" fill="none" stroke="#0a0705" stroke-width="16" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M53.6 28.8L168 28.8L176 96L192.8 184.8L171.2 192L177.6 232L192.8 296L172 304L179.2 384L192 483.2L185.6 491.2L176 481.6L112 364.8L53.6 256.8L100 251.2L53.6 148L100 142.4Z" fill="url(#d1)" />
+<path d="M75.2 44.8L155.2 44.8L163.2 107.2L176 169.6L155.2 177.6L162.4 227.2L176 280.8L155.2 289.6L162.4 360L176 448L77.6 272.8L121.6 267.2L77.6 164.8L121.6 158.4Z" fill="url(#d2)" />
+<path d="M96 64L112 64L140.8 171.2L121.6 158.4Z" fill="#dba24a" opacity=".55"/>
+<path d="M97.6 171.2L132.8 168L150.4 275.2L121.6 267.2Z" fill="#e2b878" opacity=".6"/>
+<path d="M97.6 284.8L134.4 278.4L171.2 432Z" fill="#fbe6b4" opacity=".75"/>
+<path d="M139.2 59.2L155.2 59.2L176 169.6L155.2 177.6Z" fill="#7c3c02" opacity=".45"/>
+<path d="M142.4 184L155.2 177.6L176 280.8L152 291.2Z" fill="#a8620c" opacity=".4"/>
+<path d="M144 296L155.2 289.6L171.2 416Z" fill="#c07a16" opacity=".5"/>
+<path d="M75.2 44.8L155.2 44.8L163.2 107.2L176 169.6L155.2 177.6L162.4 227.2L176 280.8L155.2 289.6L162.4 360L176 448L77.6 272.8L121.6 267.2L77.6 164.8L121.6 158.4Z" fill="none" stroke="#7c3c02" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" opacity=".7"/>
+<path d="M80 47H154" fill="none" stroke="#3e1400" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".7"/>
 </svg>
