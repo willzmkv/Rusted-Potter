@@ -122,7 +122,8 @@ repeat steps 2 and 3.
 - Up to 4K and ultrawide, with MSAA, SMAA, FSR 1.0 and anisotropic filtering.
 - Bloom, vignette, grain, warmth and other colour controls, all optional.
 - **Natural textures** hides the repeating pattern of grass and stone.
-- The game keeps its sixty frames a second: it moves one step a frame, so below sixty it would be in slow motion.
+- Made to hold sixty frames a second. The game moves one step a frame, so a PC that cannot keep up shows it in slow
+  motion.
 
 </td>
 <td width="50%" valign="top">
@@ -151,7 +152,8 @@ Portuguese of your own files above the box for yours. Search them, pick one spea
 missing.
 
 What you type is saved to `textos.toml`, beside the settings. Set **Settings → System → Game texts** to **Yours**,
-and the game follows the file while it runs. A text left blank stays in Portuguese. The voices do not change.
+and the game follows the file while it runs. A text left blank stays in Portuguese, or in English where
+your files have none. The voices do not change.
 
 Most speakers come from the names of the game's voice files. Some are guesses, marked as such, and can be corrected in
 the page.

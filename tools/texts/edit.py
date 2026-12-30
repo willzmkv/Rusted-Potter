@@ -23,6 +23,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 FONTS = ROOT / "rust/crates/hp2-ui/assets/fonts"
+HEAD = "# The player's own texts, by the game's numbers; tools/texts/edit.py writes this file."
 # The game draws the pad's buttons as letters of its own.
 GLYPHS = {"\u1701": "[A]", "\u1702": "[X]", "\u1703": "[B]", "\u1704": "[Y]", "\u1705": "[L]", "\u1706": "[R]", "\u1707": "[BACK]", "\u1710": "[HAND]"}
 # English, Portuguese
@@ -96,7 +97,7 @@ def quoted(s: str) -> str:
 
 def write(path: Path, own: dict[int, str], who: dict[int, str]) -> None:
     """All at once, so that neither the game nor a crash ever meets half a file."""
-    lines = ["# The player's own texts, by the game's numbers; tools/texts/edit.py writes this file.", "[texts]"]
+    lines = [HEAD, "[texts]"]
     lines += [f"{n} = {quoted(for_game(s))}" for n, s in sorted(own.items()) if s.strip()]
     lines += ["", "[speakers]"] + [f"{n} = {quoted(s.strip())}" for n, s in sorted(who.items()) if s.strip()]
     data = "\n".join(lines) + "\n"
@@ -121,11 +122,19 @@ def read(path: Path) -> tuple[dict[int, str], dict[int, str], str]:
     return mine[0], mine[1], str(path.stat().st_mtime_ns)
 
 
+def keep(path: Path, shown_here, own: dict[int, str], who: dict[int, str]) -> None:
+    """What the page does not show is kept: other numbers as they are, a file written by hand as a copy beside this one."""
+    if not path.exists():
+        return
+    if not path.read_text("utf-8").startswith(HEAD):
+        path.with_name(path.name + ".bak").write_bytes(path.read_bytes())
+    for mine, sent in zip(read(path), (own, who)):
+        sent.update((n, s) for n, s in mine.items() if n not in shown_here)
+
+
 def default_file() -> Path:
-    """Next to the settings the game last used, or where a build would put them."""
-    built = ROOT / "rust/target/release"
-    used = [p for p in (Path.cwd() / "hpcos.toml", ROOT / "hpcos.toml", built / "hpcos.toml") if p.is_file()]
-    return (max(used, key=lambda p: p.stat().st_mtime).parent if used else built) / "textos.toml"
+    """Next to the settings, where the game started from this folder looks for them."""
+    return (Path.cwd() if Path("hpcos.toml").is_file() else ROOT / "rust/target/release") / "textos.toml"
 
 
 class Page(BaseHTTPRequestHandler):
@@ -182,6 +191,7 @@ class Page(BaseHTTPRequestHandler):
             with self.lock:
                 if read(self.file)[2] != sent["stamp"]:
                     return self.reply(409, b"{}")  # something else has written it since the page read it
+                keep(self.file, texts(self.game, ("_USA", "_UK")).keys(), own, who)
                 write(self.file, own, who)
                 stamp = read(self.file)[2]
             self.reply(200, json.dumps({"stamp": stamp}).encode())

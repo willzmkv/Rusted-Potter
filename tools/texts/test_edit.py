@@ -60,6 +60,14 @@ class Texts(unittest.TestCase):
         self.assertEqual([p.name for p in self.dir.iterdir() if p.is_file()], ["textos.toml"])
         self.assertTrue(saved["stamp"])
 
+    def test_a_file_written_by_hand_is_not_lost(self):
+        by_hand = '# mine\n[texts]\n99999 = "x"\n[notes]\na = 1\n'
+        edit.Page.file.write_text(by_hand)
+        body = {"texts": {"13": "y"}, "speakers": {}, "stamp": self.ask("/texts")[1]["stamp"]}
+        self.assertEqual(self.ask("/save", body)[0], 200)
+        self.assertEqual(edit.read(edit.Page.file)[0], {13: "y", 99999: "x"})
+        self.assertEqual((self.dir / "textos.toml.bak").read_text(), by_hand)
+
     def test_other_sites_are_turned_away(self):
         body = {"texts": {"13": "x"}, "speakers": {}, "stamp": ""}
         self.assertEqual(self.ask("/save", body, Origin="http://evil.example")[0], 403)

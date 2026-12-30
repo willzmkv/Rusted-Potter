@@ -58,7 +58,12 @@ pub fn keep_up(which: GameText, config: &Path) {
 
 fn portuguese(game: &Path) -> HashMap<u32, String> {
     let files = std::fs::read_dir(game.join("_BRA")).into_iter().flatten().flatten().map(|f| f.path());
-    files.filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("bin"))).filter_map(|p| std::fs::read(p).ok()).flat_map(|d| table(&d)).collect()
+    files.filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("bin"))).filter_map(|p| std::fs::read(p).ok()).flat_map(|d| spoken(table(&d))).collect()
+}
+
+/// Some of the Portuguese is blank where the English is not: those stay as the disc has them.
+fn spoken(texts: Vec<(u32, String)>) -> impl Iterator<Item = (u32, String)> {
+    texts.into_iter().filter(|(_, t)| !t.trim().is_empty())
 }
 
 /// A `text*.bin`: version 1, how many, then for each its number and where its UTF-16 text begins.
@@ -127,6 +132,7 @@ mod tests {
             d.extend(c.to_le_bytes());
         }
         assert_eq!(table(&d), [(7, "Oi".into()), (9, "Não".into())]);
+        assert_eq!(spoken(vec![(7, "".into()), (9, "Não".into())]).collect::<Vec<_>>(), [(9, "Não".into())]);
         assert!(table(&d[..19]).len() < 2 && table(&[]).is_empty());
     }
 
