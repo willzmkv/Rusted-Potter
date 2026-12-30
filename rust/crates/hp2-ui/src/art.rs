@@ -107,6 +107,41 @@ const ART: &[(u64, &str)] = art! {
     "seeker-slytherin" 0x3966ddc885675ca6
 };
 
+/// Those with someone from the game in them. The drawing is what is behind; the likeness comes from the game's model.
+const LIVING: &[(u64, &str, Within)] = &[
+    (0xd74f825b1b9e062b, "aragog", Within::Frame(false)),
+    (0x26fe5792691e0c00, "gargoyle", Within::Frame(false)),
+    (0xf48f86a1ad152097, "gnome", Within::Frame(false)),
+    (0x57ec1ad9c07d3e84, "washer", Within::Frame(false)),
+    (0x419d91f3cf759b2f, "basilisk", Within::Frame(false)),
+    (0xa945c412fc52bbae, "bookcase", Within::Frame(true)),
+    (0x08246433d7b87e20, "gytrash", Within::Frame(false)),
+    (0x2853f307e4090780, "bowtruckle", Within::Frame(false)),
+    (0xa1ce2c3fed014a8b, "willow", Within::Frame(true)),
+    (0x1cf31f952250acab, "dumbledore", Within::Hoop(0.484, 0.48, 0.322)),
+    (0xab2a12e3e4c7586a, "hooch", Within::Hoop(0.484, 0.48, 0.322)),
+    (0xa2c65ba7f3a8ee5f, "seeker", Within::Hoop(0.5, 0.492, 0.236)),
+    (0x651b751dc0104c58, "seeker", Within::Hoop(0.5, 0.5, 0.364)),
+    (0xad94306c66ee6f1b, "harry", Within::Nothing([0.0; 3])),
+    (0x473f8e0f7b280785, "wizard", Within::Nothing([244.0, 236.0, 52.0])),
+];
+
+/// Where in the picture the likeness is, in parts of its side.
+#[derive(Clone, Copy)]
+enum Within {
+    /// All over what the drawing covers, and what may stand out of it: at the right and below, or on every side.
+    Frame(bool),
+    /// In a circle: its middle and radius.
+    Hoop(f32, f32, f32),
+    /// No frame, but an edge of this colour.
+    Nothing([f32; 3]),
+}
+
+/// Draws one of the game's own by name at a size: all of it, and what of it may stand out of a frame.
+pub type Likeness = Box<dyn Fn(&str, usize) -> Option<[Vec<u8>; 2]> + Send + Sync>;
+
+static LIKENESS: OnceLock<Likeness> = OnceLock::new();
+
 /// Width, height and every level down to one pixel, RGBA with straight alpha.
 type Drawing = (u32, u32, Vec<Vec<u8>>);
 
@@ -119,7 +154,11 @@ fn drawn(i: usize) -> Option<&'static Drawing> {
             let size = resvg::usvg::Tree::from_str(svg, &Default::default()).ok()?.size().to_int_size();
             // Drawn eight times as large as the game's; half of that is sharp up to 4K
             let (w, h) = (size.width() / 2, size.height() / 2);
-            Some((w, h, levels(crate::hud::rasterize(svg, w, h)?, w as usize, h as usize)))
+            let mut picture = crate::hud::rasterize(svg, w, h)?;
+            if let Some((_, name, within)) = LIVING.iter().find(|l| l.0 == ART[i].0) {
+                picture = peopled(picture, w as usize, name, *within)?;
+            }
+            Some((w, h, levels(picture, w as usize, h as usize)))
         })
         .as_ref()
 }
@@ -130,8 +169,100 @@ pub fn redraw(hash: u64) -> Option<(u32, u32, &'static [Vec<u8>])> {
 }
 
 /// Draws them all on a thread of their own, or the first sight of each would hold a frame up.
-pub fn redraw_ahead() {
+pub fn redraw_ahead(likeness: Likeness) {
+    _ = LIKENESS.set(likeness);
     std::thread::spawn(|| (0..ART.len()).for_each(|i| _ = drawn(i)));
+}
+
+/// `a` over `b`, both premultiplied, `a` only so much.
+fn over(b: &mut [u8], a: [f32; 4], much: f32) {
+    let clear = 1.0 - a[3] / 255.0 * much;
+    b.iter_mut().zip(a).for_each(|(b, a)| *b = (a * much + *b as f32 * clear).round().min(255.0) as u8);
+}
+
+/// Puts someone into a drawing; `None` when the game's files have no such model.
+fn peopled(mut picture: Vec<u8>, side: usize, name: &str, within: Within) -> Option<Vec<u8>> {
+    let k = side as f32;
+    let (left, top, wide) = match within {
+        Within::Hoop(x, y, r) => (((x - r) * k).round(), ((y - r) * k).round(), (2.0 * r * k).round() as usize),
+        _ => (0.0, 0.0, side),
+    };
+    let [all, out] = LIKENESS.get()?(name, wide)?;
+    // Its shadow on what is behind it, down and to the right
+    let shadow = blurred(&all, wide, 2.0 / 64.0);
+    let drop = (2.5 / 64.0 * wide as f32) as usize;
+    let behind: Vec<u8> = picture.chunks_exact(4).map(|p| p[3]).collect();
+    let first = |line: &dyn Fn(usize, usize) -> usize| (0..side).find(|a| (0..side).any(|b| behind[line(*a, b)] > 127)).unwrap_or(0);
+    let corner = (first(&|x, y| y * side + x), first(&|y, x| y * side + x));
+    for (i, (all, out)) in all.chunks_exact(4).zip(out.chunks_exact(4)).enumerate() {
+        let (px, py) = (i % wide, i / wide);
+        let (x, y) = (left as usize + px, top as usize + py);
+        let at = y * side + x;
+        let Some(under) = picture.get_mut(at * 4..at * 4 + 4) else { continue };
+        let much = match within {
+            Within::Hoop(cx, cy, r) => (r * k - (x as f32 + 0.5 - cx * k).hypot(y as f32 + 0.5 - cy * k) + 0.5).clamp(0.0, 1.0),
+            Within::Nothing(_) => 1.0,
+            // The outline needs room at the picture's edge
+            Within::Frame(open) => {
+                let edge = (4.5 / 64.0 * k) as usize;
+                let from = if open { (edge, edge) } else { corner };
+                (x >= from.0 && y >= from.1 && x.max(y) < side - edge) as u8 as f32
+            }
+        };
+        if px >= drop && py >= drop && under[3] > 0 {
+            let dark = 1.0 - 0.6 * much * shadow[(py - drop) * wide + px - drop] / 255.0;
+            under[..3].iter_mut().for_each(|c| *c = (*c as f32 * dark) as u8);
+        }
+        let inside = if let Within::Hoop(..) = within { 1.0 } else { behind[at] as f32 / 255.0 };
+        over(under, std::array::from_fn(|c| out[c] as f32 + (all[c] as f32 - out[c] as f32) * inside), much);
+    }
+    let finished = match within {
+        Within::Hoop(..) => return Some(picture),
+        Within::Frame(_) => edged(&edged(&edged(&picture, side, 0.7 / 64.0, [0.0; 3]), side, 1.3 / 64.0, [255.0; 3]), side, 1.0 / 64.0, [0.0; 3]),
+        Within::Nothing(color) => edged(&picture, side, 1.6 / 64.0, color),
+    };
+    // And a soft shadow round it all
+    let mut whole = Vec::with_capacity(finished.len());
+    for (p, dark) in finished.chunks_exact(4).zip(blurred(&finished, side, 2.0 / 64.0)) {
+        let mut to = [0, 0, 0, (dark * 0.85) as u8];
+        over(&mut to, std::array::from_fn(|c| p[c] as f32), 1.0);
+        whole.extend(to);
+    }
+    Some(whole)
+}
+
+/// A picture's alpha, blurred this wide.
+fn blurred(picture: &[u8], side: usize, wide: f32) -> Vec<f32> {
+    let r = (wide * side as f32) as usize;
+    let mut a: Vec<f32> = picture.chunks_exact(4).map(|p| p[3] as f32).collect();
+    // Along the rows and turned over, twice each way
+    for _ in 0..4 {
+        a = (0..side * side)
+            .map(|i| {
+                let (x, y) = (i / side, i % side);
+                (x.saturating_sub(r)..(x + r + 1).min(side)).map(|x| a[y * side + x]).sum::<f32>() / (2 * r + 1) as f32
+            })
+            .collect();
+    }
+    a
+}
+
+/// The picture on its own shape made this much wider, in a colour.
+fn edged(picture: &[u8], side: usize, width: f32, color: [f32; 3]) -> Vec<u8> {
+    let r = width * side as f32;
+    let n = r.ceil() as isize;
+    let near: Vec<_> = (-n..=n).flat_map(|y| (-n..=n).map(move |x| (x, y, (r + 0.5 - (x as f32).hypot(y as f32)).min(1.0)))).filter(|p| p.2 > 0.0).collect();
+    let mut wider = vec![0; picture.len()];
+    for (i, to) in wider.chunks_exact_mut(4).enumerate() {
+        let (x, y) = ((i % side) as isize, (i / side) as isize);
+        let inside = |v: isize| (0..side as isize).contains(&v);
+        let shape = near.iter().filter(|(dx, dy, _)| inside(x + dx) && inside(y + dy));
+        let alpha = shape.map(|(dx, dy, k)| picture[((y + dy) as usize * side + (x + dx) as usize) * 4 + 3] as f32 * k).fold(0.0, f32::max);
+        let [r, g, b] = color.map(|c| c * alpha / 255.0);
+        over(to, [r, g, b, alpha], 1.0);
+        over(to, std::array::from_fn(|c| picture[i * 4 + c] as f32), 1.0);
+    }
+    wider
 }
 
 /// From premultiplied pixels. Clear ones take the colour beside them (that of the next smaller level), or the
@@ -180,6 +311,9 @@ mod tests {
 
     #[test]
     fn every_drawing_draws_and_stands_for_one_picture() {
+        // A grey square for each of the game's people
+        _ = LIKENESS.set(Box::new(|_, side| Some([vec![128; side * side * 4], vec![128; side * side * 4]])));
+        assert!(LIVING.iter().all(|l| ART.iter().any(|a| a.0 == l.0)));
         let mut seen = std::collections::HashSet::new();
         for (hash, svg) in ART {
             assert!(seen.insert(hash), "{hash:#x} twice");
@@ -200,5 +334,23 @@ mod tests {
         assert_eq!(l.len(), 3);
         assert_eq!(l[0][..8], [255, 0, 0, 128, 255, 0, 0, 0]);
         assert_eq!(l[1][3], 32);
+    }
+
+    /// Writes to `HP2_LIVING` the pictures with someone in them, `hash.rgba`.
+    #[test]
+    #[ignore = "needs the game's files"]
+    fn draw_the_living() {
+        let Ok(dir) = std::env::var("HP2_LIVING") else { return };
+        let game = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../game");
+        _ = LIKENESS.set(Box::new(move |name, side| hp2_gpu::figure::draw(&game, name, side)));
+        std::thread::scope(|s| {
+            for (hash, name, _) in LIVING {
+                let dir = &dir;
+                s.spawn(move || {
+                    let (_, _, levels) = redraw(*hash).unwrap_or_else(|| panic!("no {name}"));
+                    std::fs::write(format!("{dir}/{hash:016x}.rgba"), &levels[0]).unwrap();
+                });
+            }
+        });
     }
 }

@@ -1,3 +1,4 @@
+pub mod figure;
 pub mod geo;
 pub mod jumper;
 pub mod nv2a;

@@ -1169,6 +1169,7 @@ dependencies = [
  "egui-wgpu",
  "egui-winit",
  "hp2-config",
+ "hp2-gpu",
  "hp2-input",
  "pollster",
  "resvg",

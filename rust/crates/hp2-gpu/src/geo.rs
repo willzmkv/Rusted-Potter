@@ -27,6 +27,8 @@ pub struct Vertex {
     pub uv: [f32; 2],
     /// RGBA, 127 for "as it is".
     pub color: [u8; 4],
+    /// A skinned model's: bones of the skeleton and their weights.
+    pub bones: [(u8, f32); 2],
 }
 
 pub struct Strip {
@@ -128,6 +130,8 @@ fn model(r: &Reader, at: usize) -> Option<Model> {
     let palette = r.pointer(at + 0xC4).filter(|p| *p > verts && p + 4 * shades <= indices);
     let entries = r.pointer(at + 0xCC).filter(|p| *p > verts && p + 4 * nv <= indices);
     let painted = |i: usize| Some(palette? + 4 * r.count(entries? + 4 * i).filter(|e| *e < shades)?);
+    let bones = r.pointer(at + 0xC0).filter(|_| skinned);
+    let bone = |v: usize, i: usize| Some((r.bytes::<1>(bones? + slot(r.bytes::<1>(v + 20 + i)?[0]))?[0], r.f32s::<1>(v + 12 + 4 * i)?[0]));
     let mut vertices = Vec::with_capacity(nv);
     for i in 0..nv {
         let v = verts + i * if skinned { 40 } else { 24 };
@@ -140,6 +144,7 @@ fn model(r: &Reader, at: usize) -> Option<Model> {
             normal: unpack_normal(r.u32(normal)?),
             uv: r.f32s(uv)?,
             color: [red, g, b, a],
+            bones: [0, 1].map(|i| bone(v, i).filter(|b| b.1 > 0.0).unwrap_or_default()),
         });
     }
     let index = |i: usize| r.bytes(indices + 2 * i).map(|b| u16::from_le_bytes(b) as u32).filter(|v| (*v as usize) < nv);
@@ -161,6 +166,12 @@ fn model(r: &Reader, at: usize) -> Option<Model> {
         first += count + 2;
     }
     Some(Model { name, vertices, strips: out })
+}
+
+/// A vertex names a bone by its place in the shader's constants: three to a bone, with a gap after the 31st.
+pub(crate) fn slot(b: u8) -> usize {
+    let n = b as usize / 3;
+    if n >= 32 { n - 14 } else { n }
 }
 
 /// 11, 11 and 10 signed bits.

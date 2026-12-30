@@ -15,4 +15,5 @@ resvg.workspace = true
 winit.workspace = true
 
 [dev-dependencies]
+hp2-gpu.workspace = true
 pollster.workspace = true
