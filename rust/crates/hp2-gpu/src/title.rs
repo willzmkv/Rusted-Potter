@@ -567,14 +567,24 @@ impl Camera {
         let pad = |v: V3, w: f32| [v[0], v[1], v[2], w];
         Globals {
             view_proj,
-            right: pad(mul(right, wide), 0.0),
-            up: pad(mul(up, tall), 0.0),
+            right: pad(mul(right, wide), lightning(flight.time).0),
+            up: pad(mul(up, tall), lightning(flight.time).1),
             forward: pad(forward, 0.0),
             eye: pad(self.eye, flight.time),
             moon: pad(unit([-0.05, 0.42, -0.9]), 0.0),
             car: pad(flight.at(), 1.0),
         }
     }
+}
+
+/// The storm: how bright its lightning is, 0 to 1, and which stroke it is. One flickers and dies away every ten seconds
+/// or so; two flickers at most, for the eyes' sake.
+fn lightning(time: f32) -> (f32, f32) {
+    const EVERY: f32 = 10.0;
+    let n = (time / EVERY) as usize;
+    let since = time - n as f32 * EVERY - 2.0 - 6.0 * chance(n * 2 + 11);
+    let pulse = |at: f32, high: f32, fade: f32| if since < at { 0.0 } else { high * (-(since - at) * fade).exp() };
+    (pulse(0.0, 0.7, 9.0).max(pulse(0.36, 1.0, 4.0)), (n % 97) as f32)
 }
 
 /// The car's way: a curve through points that go on being made, lap after lap, no two laps the same.
@@ -727,6 +737,14 @@ mod tests {
 
     fn numbers(var: &str) -> Option<Vec<f32>> {
         std::env::var(var).ok().map(|v| v.split(',').filter_map(|n| n.trim().parse().ok()).collect())
+    }
+
+    #[test]
+    fn the_lightning_comes_and_goes() {
+        let bright: Vec<bool> = (0..6000).map(|i| lightning(i as f32 / 100.0).0 > 0.3).collect();
+        let strokes = bright.windows(2).filter(|w| !w[0] && w[1]).count();
+        assert!((6..=12).contains(&strokes), "{strokes} in a minute");
+        assert!(bright.iter().filter(|b| **b).count() < 600);
     }
 
     #[test]

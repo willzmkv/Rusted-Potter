@@ -254,12 +254,12 @@ impl MenuState {
         let from_page = matches!(self.screen, GameScreen::Page { .. } | GameScreen::Picture);
         if std::mem::discriminant(&screen) != std::mem::discriminant(&self.screen) {
             self.screen = screen;
+            if screen == GameScreen::Loading {
+                (self.loading_shown, self.loading_since) = (0.0, self.now);
+            }
             // Back from a page to the entry that led there
             let back = self.came_from.filter(|_| from_page);
             self.hub_focus = self.entries().iter().position(|e| back.is_some_and(|c| *e == Entry::Game(c))).unwrap_or(0);
-        }
-        if screen == GameScreen::Loading && self.screen != screen {
-            (self.loading_shown, self.loading_since) = (0.0, self.now);
         }
         self.screen = screen;
     }
@@ -549,9 +549,8 @@ impl MenuState {
         }
         shade_down(p, r.with_min_y(r.bottom() - r.height() * 0.45), Color32::TRANSPARENT, alpha(INK, 215));
         if self.settings_open {
-            p.rect_filled(r, 0.0, alpha(INK, 190));
-        }
-        if self.settings_open {
+            // The night behind the title is dark already; the running game may be anything
+            p.rect_filled(r, 0.0, alpha(INK, if title { 135 } else { 190 }));
             return;
         }
         dust(p, r, t, if title { 70 } else { 36 }, 1.0);
