@@ -2330,6 +2330,33 @@ mod tests {
 
     #[test]
     #[ignore = "requires live Vulkan GPU adapter"]
+    fn a_fade_reaches_the_sides_and_near_things_stay_in_front() {
+        let mut nv = Nv2aBackend::new_headless(1).expect("headless nv2a");
+        assert!(nv.set_lines(1920));
+        let mut st = base_state();
+        let mut quad = |st: &Nv2aGpuState, nv: &mut Nv2aBackend, [x0, x1]: [f32; 2], z: f32, w: f32, d0: [f32; 4]| {
+            let v = |x, y| Nv2aGpuVertex { pos: [x, y, z * 16_777_215.0, w], d0, d1: [0.0; 4], tex: [[0.0; 4]; 4], fog: 1.0 };
+            nv.draw(st, &[v(x0, 0.0), v(x1, 0.0), v(x1, 480.0), v(x0, 480.0)], &[0, 1, 2, 0, 2, 3], dummy_decode);
+        };
+        nv.clear(&st, 0xF1, 0xFF_FF_FF_FF, 0xFFFF_FF00);
+        quad(&st, &mut nv, [0.0, 640.0], 0.0, 1.0, [0.0, 0.0, 0.0, 1.0]);
+        nv.flip(st.color_base);
+        let (_, _, rgba) = nv.read_output_rgba();
+        assert!(rgba.chunks_exact(4).all(|p| p[..3] == [0, 0, 0]), "the scene shows beside a black fade");
+
+        // Seen through a near plane at 0.1: one thing 1.2 away on the left, one 3 away over the whole picture
+        (st.depth_test, st.depth_mask, st.depth_func) = (1, 1, 0x203);
+        nv.clear(&st, 0xF1, 0xFF_00_00_00, 0xFFFF_FF00);
+        quad(&st, &mut nv, [0.0, 320.0], 1.0 - 0.1 / 1.2, 1.2, [1.0, 0.0, 0.0, 1.0]);
+        quad(&st, &mut nv, [0.0, 640.0], 1.0 - 0.1 / 3.0, 3.0, [0.0, 1.0, 0.0, 1.0]);
+        nv.flip(st.color_base);
+        let (w, _, rgba) = nv.read_output_rgba();
+        let at = |x: u32| rgba[((960 * w + x) * 4) as usize..][..2].to_vec();
+        assert_eq!((at(600), at(2000)), (vec![255, 0], vec![0, 255]));
+    }
+
+    #[test]
+    #[ignore = "requires live Vulkan GPU adapter"]
     fn nv2a_supports_all_msaa_aniso_scale_combos() {
         let mut nv = Nv2aBackend::new_headless(1).expect("headless nv2a");
         nv.set_aniso(16);
