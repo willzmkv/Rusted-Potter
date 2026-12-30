@@ -246,8 +246,6 @@ extern void sub_00133CD0_gen(void);
 void sub_00133CD0(void) { sub_00133CD0_gen(); }
 extern void sub_00134270_gen(void);
 void sub_00134270(void) { sub_00134270_gen(); }
-extern void sub_00134D70_gen(void);
-void sub_00134D70(void) { sub_00134D70_gen(); }
 extern void sub_00135050_gen(void);
 void sub_00135050(void) { sub_00135050_gen(); }
 extern void sub_00135760_gen(void);

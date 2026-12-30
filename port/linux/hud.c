@@ -134,7 +134,16 @@ void sub_00033870(void)
     }
 }
 
-/* what is on the buttons, for the HUD; called as a picture is shown */
+/* D3DDevice_Swap: the game has made its picture. The words that go over it are closed here, on the game's own thread:
+ * the commands are read by another, which may only come to this picture while the game writes over the next. */
+extern void sub_00134D70_gen(void);
+void sub_00134D70(void)
+{
+    hp2_frame_written();
+    sub_00134D70_gen();
+}
+
+/* what is on the buttons, for the HUD; called as a picture is finished */
 void hp2_hud_state(Hp2Hud *out)
 {
     memset(out, 0, sizeof(*out));

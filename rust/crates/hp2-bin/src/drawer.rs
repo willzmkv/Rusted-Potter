@@ -14,7 +14,7 @@ enum Step {
     Clear { st: Nv2aGpuState, param: u32, color: u32, zs: u32 },
     Draw { st: Nv2aGpuState, verts: usize, indices: usize },
     /// And what the game wrote over that picture.
-    Flip(u32, hp2_ui::Overlay2d),
+    Flip(u32, Option<hp2_ui::Overlay2d>),
     Then(unsafe extern "C" fn(u32), u32),
 }
 
@@ -63,7 +63,9 @@ fn run(work: Receiver<Work>, give: Sender<Work>) {
                 }
                 Step::Flip(base, play) => {
                     flip(base);
-                    crate::bridge::show_play(play);
+                    if let Some(play) = play {
+                        crate::bridge::show_play(play);
+                    }
                 }
                 // SAFETY: a function of the kernel's, handed over with its argument by `hp2_nv2a_gpu_then`'s caller.
                 Step::Then(f, arg) => unsafe { f(arg) },
@@ -143,7 +145,11 @@ pub extern "C" fn hp2_nv2a_gpu_flip(color_base: u32) {
     hp2_ffi::ffi_guard((), || {
         crate::bridge::wait_while_paused();
         crate::apply_free_mouse_look();
-        push(Step::Flip(color_base, crate::bridge::take_play()), &[], &[]);
+        // Taken for a picture that is not shown (0) too, or the next one would wear its words
+        let play = crate::bridge::take_play();
+        if color_base != 0 {
+            push(Step::Flip(color_base, play), &[], &[]);
+        }
     });
 }
 

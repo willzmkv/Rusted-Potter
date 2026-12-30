@@ -49,7 +49,8 @@ int hp2_sprite_taken(uint32_t sprite, int what);
 extern void hp2_text_run(int style, int prompt, uint32_t colour, uint32_t edge, float x0, float y0, float x1, float y1,
                          const uint16_t *text, int n);
 extern void hp2_text_button(int code, uint32_t alpha, float x0, float y0, float x1, float y1);
-extern void hp2_cluster_seen(uint32_t alpha, int page);
+extern void hp2_frame_written(void);  /* the picture being made is finished, and the words over it */
+void hp2_cluster_seen(uint32_t alpha, int page);
 typedef struct { int32_t slots[3]; int32_t broom; uint32_t owned; int32_t chosen, pellets, balloons, match; } Hp2Hud;
 void hp2_hud_state(Hp2Hud *out);
 

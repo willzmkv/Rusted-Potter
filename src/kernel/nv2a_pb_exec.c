@@ -3596,8 +3596,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
                 }
                 next.QuadPart += period;
             }
-            if (done && !s_frame_skipped)
-                nv2a_gpu_flip(dma_resolve(done));
+            /* 0: a flip whose picture is not to be shown; the host still counts it */
+            nv2a_gpu_flip(done && !s_frame_skipped ? dma_resolve(done) : 0);
             if (g_nv2a_hide_hud > 0) g_nv2a_hide_hud--;
             frame_skip_next();
             if (s_prof_batches >= 100 && s_gpu.flips % 15 == 0) {

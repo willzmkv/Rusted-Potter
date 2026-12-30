@@ -223,9 +223,14 @@ extern "C" {
     fn hp2_hud_state(out: *mut GuestHud);
 }
 
-/// What goes over the picture the game has just finished; it is shown (`show_play`) when that is drawn.
+/// What goes over each picture the game has finished and whose commands have not been read to the end, oldest first.
 #[cfg(feature = "link-xboxrecomp")]
-pub fn take_play() -> hp2_ui::Overlay2d {
+static WRITTEN: Mutex<std::collections::VecDeque<hp2_ui::Overlay2d>> = Mutex::new(std::collections::VecDeque::new());
+
+/// The game's own thread has finished a picture.
+#[cfg(feature = "link-xboxrecomp")]
+#[no_mangle]
+pub extern "C" fn hp2_frame_written() {
     let mut play = PLAY_NEXT.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
     if let Some(hud) = &mut play.hud {
         let mut g = GuestHud::default();
@@ -235,7 +240,18 @@ pub fn take_play() -> hp2_ui::Overlay2d {
         hud.in_match = g.in_match != 0;
         (hud.pellets, hud.balloons) = (g.pellets as u32, g.balloons as u32);
     }
-    play
+    let mut written = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+    // The game waits for its pictures to be drawn before it is this far ahead: a flip has gone missing
+    if written.len() >= 4 {
+        written.pop_front();
+    }
+    written.push_back(play);
+}
+
+/// What goes over the picture whose commands have just been read; it is shown (`show_play`) when that is drawn.
+#[cfg(feature = "link-xboxrecomp")]
+pub fn take_play() -> Option<hp2_ui::Overlay2d> {
+    WRITTEN.lock().unwrap_or_else(|e| e.into_inner()).pop_front()
 }
 
 #[cfg(feature = "link-xboxrecomp")]

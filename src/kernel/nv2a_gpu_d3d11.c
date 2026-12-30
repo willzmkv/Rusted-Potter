@@ -1216,7 +1216,7 @@ void nv2a_gpu_flip(uint32_t color_base)
 {
     GpuRT *rt;
 
-    if (s_state != 1)
+    if (s_state != 1 || !color_base)
         return;
     EnterCriticalSection(&s_lock);
     s_frame++;
