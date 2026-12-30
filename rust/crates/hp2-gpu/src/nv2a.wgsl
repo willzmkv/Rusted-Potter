@@ -53,11 +53,8 @@ fn vs_main(i: VSI, @builtin(vertex_index) n: u32) -> PSI {
     let x = (i.p.x + cb.opts.x) / cb.vp.x * 2.0 - 1.0;
     let y = 1.0 - (i.p.y + cb.opts.x) / cb.vp.y * 2.0;
     let z = i.p.z * cb.vp.z;
-    let opz = select(
-        z * w,
-        select((1.0 - z) * w, 1.0, w > 1.5),
-        cb.opts.y > 0.5
-    );
+    // The game's own depth at every distance: near things and far ones share one scale
+    let opz = select(z, 1.0 - z, cb.opts.y > 0.5) * w;
     o.p = vec4<f32>(x * w, y * w, opz, w);
     o.d0 = clamp(i.d0, vec4<f32>(0.0), vec4<f32>(1.0));
     o.d1 = clamp(i.d1, vec4<f32>(0.0), vec4<f32>(1.0));
