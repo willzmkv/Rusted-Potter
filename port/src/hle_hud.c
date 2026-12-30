@@ -393,7 +393,12 @@ void sub_0001A360(void)
         int what = in_chain(chain, depth, 0x000AD634u) ? HP2_SPRITE_PROMPT_A
                  : in_chain(chain, depth, 0x000AD6AAu) ? HP2_SPRITE_PROMPT_X
                  : button_cluster(chain, depth, s);
-        if (hp2_sprite_taken(s, what))
+        /* the box a text stands in; a strip of a backdrop whose picture is not loaded yet, which showed as white lines */
+        if (in_chain(chain, depth, 0x000AE968u)) hp2_text_box(s);
+        int unloaded = in_chain(chain, depth, 0x0004D42Fu) && MEM32(sp + 4) && MEM32(MEM32(sp + 4) + 8) == 0xFFFFFFFFu;
+        /* the scores of the gnomes' round went on under a cutscene, cut in two by its black bar */
+        int behind = in_chain(chain, depth, 0x0004B3EDu) && MEM32(0x0050C2E4) == 7;
+        if (hp2_sprite_taken(s, what) || unloaded || behind)
             for (int v = 0; v < 4; v++) MEMF(s + v * VERTEX_BYTES) = MEMF(s + v * VERTEX_BYTES + 4) = -10000.0f;
     }
 #endif

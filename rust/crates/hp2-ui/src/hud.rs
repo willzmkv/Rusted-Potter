@@ -15,6 +15,8 @@ use std::collections::HashMap;
 pub struct Words {
     pub text: String,
     pub at: Rect,
+    /// The line it is a part of, as the game wrote them; 0 when it already has the size it is to be shown in.
+    pub line: u32,
     pub color: Color32,
     pub edge: Edge,
     /// The font of the titles, not the one of the lines.
@@ -34,6 +36,8 @@ pub enum Edge {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ButtonMark {
     pub code: u16,
+    /// As in `Words`.
+    pub line: u32,
     pub at: Rect,
     pub alpha: u8,
 }
@@ -91,9 +95,9 @@ pub const THINGS: [Thing; SPELL_KEYS] = [
     Thing { id: 0xE, name: ("Expelliarmus", "Expelliarmus"), sign: include_str!("../assets/signs/expelliarmus.svg") },
     Thing { id: 0x17, name: ("Skurge", "Skurge"), sign: include_str!("../assets/signs/skurge.svg") },
     Thing { id: 4, name: ("Avifors", "Avifors"), sign: include_str!("../assets/signs/avifors.svg") },
-    Thing { id: 0x16, name: ("Incendio", "Incendio"), sign: include_str!("../assets/signs/incendio.svg") },
-    Thing { id: 0x14, name: ("Alohomora", "Alohomora"), sign: include_str!("../assets/signs/alohomora.svg") },
-    Thing { id: 0x1001, name: ("Stink Pellets", "Bombas de Bosta"), sign: include_str!("../assets/signs/pellets.svg") },
+    Thing { id: 0x16, name: ("Incendio", "Incêndio"), sign: include_str!("../assets/signs/incendio.svg") },
+    Thing { id: 0x14, name: ("Alohomora", "Alorromora"), sign: include_str!("../assets/signs/alohomora.svg") },
+    Thing { id: 0x1001, name: ("Stink Pellets", "Chumbinhos Fedorentos"), sign: include_str!("../assets/signs/pellets.svg") },
     Thing { id: 0x1003, name: ("Balloons", "Balões"), sign: include_str!("../assets/signs/balloons.svg") },
 ];
 const FRAME: Sign = include_str!("../assets/signs/frame.svg");
@@ -291,6 +295,52 @@ fn cap(p: &Painter, at: Pos2, h: f32, c: Cap, a: f32) -> f32 {
     }
 }
 
+/// The console's letters were made for a television across the room. Ours are this much of them.
+const SMALLER: f32 = 0.8;
+
+/// The words and buttons in the size they are shown in. Lines that stand under one another shrink towards the side they
+/// are set against, or the middle they are centred on, so a paragraph stays one; each keeps its height on the page.
+fn smaller(o: &Overlay2d) -> (Vec<Words>, Vec<ButtonMark>) {
+    let (mut words, mut buttons) = (o.words.clone(), o.buttons.clone());
+    let mut parts: Vec<(u32, &mut Rect)> = (words.iter_mut().filter(|w| w.prompt == 0).map(|w| (w.line, &mut w.at)))
+        .chain(buttons.iter_mut().map(|b| (b.line, &mut b.at)))
+        .filter(|(line, r)| *line != 0 && r.is_finite())
+        .collect();
+    parts.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.top().total_cmp(&b.1.top())));
+    // Rows: how far each reaches, and its parts
+    let mut rows: Vec<(Rect, u32, Vec<&mut Rect>)> = vec![];
+    for (line, r) in parts {
+        match rows.last_mut() {
+            Some((all, of, row)) if *of == line && (r.center().y - all.center().y).abs() < 0.5 * all.height() => {
+                *all = all.union(*r);
+                row.push(r);
+            }
+            _ => rows.push((*r, line, vec![r])),
+        }
+    }
+    let mut from = 0;
+    while from < rows.len() {
+        let follows = |a: &Rect, b: &Rect| {
+            let step = (b.center().y - a.center().y) / a.height().max(1.0);
+            (0.5..1.5).contains(&step) && a.x_range().intersects(b.x_range()) && (0.8..1.25).contains(&(b.height() / a.height().max(1.0)))
+        };
+        let to = (from + 1..rows.len()).find(|&i| !follows(&rows[i - 1].0, &rows[i].0)).unwrap_or(rows.len());
+        let spread = |x: fn(&Rect) -> f32| {
+            let xs = rows[from..to].iter().map(|r| x(&r.0));
+            xs.clone().fold(f32::MIN, f32::max) - xs.fold(f32::MAX, f32::min)
+        };
+        let left = to - from > 1 && spread(|r| r.left()) < spread(|r| r.center().x);
+        for (all, _, row) in &mut rows[from..to] {
+            let hold = pos2(if left { all.left() } else { all.center().x }, all.center().y);
+            for r in row {
+                **r = Rect::from_min_max(hold + (r.min - hold) * SMALLER, hold + (r.max - hold) * SMALLER);
+            }
+        }
+        from = to;
+    }
+    (words, buttons)
+}
+
 /// The size of our letters for the height of the game's.
 const LINE_TO_SIZE: f32 = 1.0;
 
@@ -339,10 +389,11 @@ pub struct HudView {
 impl HudView {
     pub fn draw(&mut self, p: &Painter, screen: Rect, o: &Overlay2d, s: &Settings, device: PromptDevice, now: f64) {
         let place = Place::new(screen, o);
-        for w in o.words.iter().filter(|w| w.prompt == 0 || o.hud.is_none()) {
+        let (lines, buttons) = smaller(o);
+        for w in lines.iter().filter(|w| w.prompt == 0 || o.hud.is_none()) {
             words(p, place, w);
         }
-        for b in &o.buttons {
+        for b in &buttons {
             let r = place.rect(b.at);
             let a = b.alpha as f32 / 255.0;
             match input_of(b.code) {
@@ -498,5 +549,34 @@ mod tests {
                 }
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lines_shrink_about_the_side_they_are_set_against() {
+        let line = |line: u32, x0: f32, x1: f32, y: f32| Words {
+            text: "Lumos".into(),
+            at: Rect::from_min_max(pos2(x0, y), pos2(x1, y + 29.0)),
+            line,
+            color: Color32::BLACK,
+            edge: Edge::None,
+            lettering: false,
+            prompt: 0,
+        };
+        let page = vec![
+            line(1, 100.0, 300.0, 100.0), // a paragraph set against the left
+            line(2, 100.0, 200.0, 124.0),
+            line(3, 400.0, 600.0, 100.0), // one that is centred
+            line(4, 450.0, 550.0, 124.0),
+            line(0, 100.0, 200.0, 300.0), // has its size
+        ];
+        let (w, _) = smaller(&Overlay2d { words: page, ..Default::default() });
+        let x: Vec<[f32; 2]> = w.iter().map(|w| [w.at.left().round(), w.at.right().round()]).collect();
+        assert_eq!(x, [[100.0, 260.0], [100.0, 180.0], [420.0, 580.0], [460.0, 540.0], [100.0, 200.0]]);
+        assert_eq!(w[0].at.center().y, 114.5);
     }
 }

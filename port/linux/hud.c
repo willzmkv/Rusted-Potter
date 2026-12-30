@@ -29,6 +29,15 @@ int hp2_text_hidden(void);
 typedef struct { float x0, y0, x1, y1; } Rect;
 static struct { int on, n, prompt; Rect at[1024]; } g_line;
 
+/* A box of text in the middle of the screen, as drawn on this picture: it covered Harry and half the view. It is drawn
+ * smaller and further up, its words with it (a box at the foot of the screen stays there). */
+#define BOX_SCALE 0.8f
+#define BOX_TOP 36.0f
+static struct { int on; float from, to; } g_box;
+
+static float boxed_x(float x) { return 320.0f + (x - 320.0f) * BOX_SCALE; }
+static float boxed_y(float y) { return g_box.to + (y - g_box.from) * BOX_SCALE; }
+
 static Rect rect_of(uint32_t sprite)
 {
     Rect r = {1e9f, 1e9f, -1e9f, -1e9f};
@@ -40,6 +49,19 @@ static Rect rect_of(uint32_t sprite)
         if (y > r.y1) r.y1 = y;
     }
     return r;
+}
+
+/* the dark ground of such a box (a sprite of sub_000AE760's) */
+void hp2_text_box(uint32_t sprite)
+{
+    if (!hp2_setting(HP2_SET_NATIVE_MENU)) return;
+    Rect r = rect_of(sprite);
+    int foot = r.y1 > 440.0f;
+    g_box.on = 1, g_box.from = foot ? r.y1 : r.y0, g_box.to = foot ? r.y1 : BOX_TOP;
+    for (int v = 0; v < 4; v++) {
+        MEMF(sprite + v * kVertexBytes) = boxed_x(MEMF(sprite + v * kVertexBytes));
+        MEMF(sprite + v * kVertexBytes + 4) = boxed_y(MEMF(sprite + v * kVertexBytes + 4));
+    }
 }
 
 /* a 2D sprite was added; whether the Rust host draws it instead. what: HP2_SPRITE_* */
@@ -92,6 +114,10 @@ void sub_00033870(void)
         return;
     }
     static uint16_t text[0x401];
+    static int line;
+    /* called through sub_00033D10 (x, y, text) from the box's lines */
+    int boxed = g_box.on && MEM32(g_esp) == 0x00033D37u && MEM32(g_esp + 12) == 0x000AEA54u;
+    line = line % 0xFFFFFF + 1;
     uint32_t len = 0;
     for (; len < most && len < 0x400 && (text[len] = MEM16(va + 2 * len)) != 0; len++) {}
     text[len] = 0;
@@ -106,6 +132,12 @@ void sub_00033870(void)
     g_line.on = 0;
     MEM8(font + kShadow) = shadow, MEM8(font + kOutline) = outline;
 
+    if (boxed)
+        for (int i = 0; i < g_line.n; i++) {
+            Rect *r = &g_line.at[i];
+            *r = (Rect){boxed_x(r->x0), boxed_y(r->y0), boxed_x(r->x1), boxed_y(r->y1)};
+        }
+
     /* a run of words is what stands between line breaks and pictures of buttons */
     int k = 0;
     uint32_t from = 0;
@@ -116,12 +148,18 @@ void sub_00033870(void)
         int button = (c & 0xFF00) == 0x1700, drawn = c && c != '\n' && c != ' ' && has_glyph(font, c);
         if (!c || c == '\n' || button) {
             if (open)
-                hp2_text_run(style, g_line.prompt, colour, edge, run.x0, run.y0, run.x1, run.y1, text + from, (int)(i - from));
+                hp2_text_run(boxed ? 0 : line, style, g_line.prompt, colour, edge, run.x0, run.y0, run.x1, run.y1, text + from,
+                             (int)(i - from));
             open = 0;
             from = i + 1;
             if (button && drawn && k < g_line.n) {
                 Rect r = g_line.at[k++];
-                hp2_text_button(c, colour >> 24, r.x0, r.y0, r.x1, r.y1);
+                /* alone it stands on the arrow whose page it turns, the inventory's or a book's: off to its side */
+                if (len == 1 && (c == 0x1705 || c == 0x1706)) {
+                    float dy = r.y0 < 300.0f ? 16.0f : -14.0f;
+                    r.y0 += dy, r.y1 += dy;
+                }
+                hp2_text_button(boxed ? 0 : line, c, colour >> 24, r.x0, r.y0, r.x1, r.y1);
             }
             continue;
         }
@@ -139,6 +177,7 @@ void sub_00033870(void)
 extern void sub_00134D70_gen(void);
 void sub_00134D70(void)
 {
+    g_box.on = 0;
     hp2_frame_written();
     sub_00134D70_gen();
 }

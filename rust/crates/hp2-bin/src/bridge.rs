@@ -166,7 +166,7 @@ fn guest_rect(x0: f32, y0: f32, x1: f32, y1: f32) -> hp2_ui::egui::Rect {
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn hp2_text_run(
-    style: i32, prompt: i32, colour: u32, edge: u32, x0: f32, y0: f32, x1: f32, y1: f32, text: *const u16, n: i32,
+    line: i32, style: i32, prompt: i32, colour: u32, edge: u32, x0: f32, y0: f32, x1: f32, y1: f32, text: *const u16, n: i32,
 ) {
     let chars = (0..n.max(0) as usize).map(|i| unsafe { text.add(i).read_unaligned() });
     // The edge's colour comes without an opacity of its own: it takes the letters'.
@@ -174,6 +174,7 @@ pub unsafe extern "C" fn hp2_text_run(
     let words = hp2_ui::Words {
         text: char::decode_utf16(chars).map(|c| c.unwrap_or(' ')).collect(),
         at: guest_rect(x0, y0, x1, y1),
+        line: line as u32,
         color: argb(colour),
         edge: match style {
             s if s & 16 != 0 => hp2_ui::Edge::Outline(edge),
@@ -188,8 +189,8 @@ pub unsafe extern "C" fn hp2_text_run(
 }
 
 #[no_mangle]
-pub extern "C" fn hp2_text_button(code: i32, alpha: u32, x0: f32, y0: f32, x1: f32, y1: f32) {
-    let mark = hp2_ui::ButtonMark { code: code as u16, at: guest_rect(x0, y0, x1, y1), alpha: alpha as u8 };
+pub extern "C" fn hp2_text_button(line: i32, code: i32, alpha: u32, x0: f32, y0: f32, x1: f32, y1: f32) {
+    let mark = hp2_ui::ButtonMark { code: code as u16, line: line as u32, at: guest_rect(x0, y0, x1, y1), alpha: alpha as u8 };
     log::debug!("[TEXT] {mark:?}");
     play_next(|o| o.buttons.push(mark));
 }

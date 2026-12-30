@@ -45,10 +45,12 @@ uint32_t hp2_owned_things(void);
  * cluster over the game and over the inventory. */
 enum { HP2_SPRITE_ANY, HP2_SPRITE_PROMPT_A, HP2_SPRITE_PROMPT_X, HP2_SPRITE_CLUSTER, HP2_SPRITE_CLUSTER_PAGE };
 int hp2_sprite_taken(uint32_t sprite, int what);
-/* words and buttons in them, where the game puts them on its 640 x 480; colours are ARGB */
-extern void hp2_text_run(int style, int prompt, uint32_t colour, uint32_t edge, float x0, float y0, float x1, float y1,
-                         const uint16_t *text, int n);
-extern void hp2_text_button(int code, uint32_t alpha, float x0, float y0, float x1, float y1);
+void hp2_text_box(uint32_t sprite);
+/* words and buttons in them, where the game puts them on its 640 x 480; colours are ARGB. line: the line of text they
+ * are parts of, 0 when they already have the size they are to be shown in */
+extern void hp2_text_run(int line, int style, int prompt, uint32_t colour, uint32_t edge, float x0, float y0, float x1,
+                         float y1, const uint16_t *text, int n);
+extern void hp2_text_button(int line, int code, uint32_t alpha, float x0, float y0, float x1, float y1);
 extern void hp2_frame_written(void);  /* the picture being made is finished, and the words over it */
 void hp2_cluster_seen(uint32_t alpha, int page);
 typedef struct { int32_t slots[3]; int32_t broom; uint32_t owned; int32_t chosen, pellets, balloons, match; } Hp2Hud;
