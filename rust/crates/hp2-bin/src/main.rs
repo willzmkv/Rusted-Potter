@@ -524,6 +524,33 @@ fn sample_guest_framebuffer(dst_rgba: &mut [u8]) -> Option<(u32, u32, u32, usize
     }
 }
 
+/// What the player would see, without a window: the video while one plays, then the GPU's picture, and the guest's
+/// framebuffer before the GPU has drawn any. With its size and a line about it for the log.
+#[cfg(feature = "link-xboxrecomp")]
+fn headless_picture() -> Option<(u32, u32, Vec<u8>, String)> {
+    let mut rgba = vec![0u8; 640 * 480 * 4];
+    let mut non_black = 0u32;
+    // SAFETY: copies the current video frame, if any, into a buffer of the size given.
+    let video = unsafe { hp2_ffi::hp2_copy_overlay_rgba(rgba.as_mut_ptr(), 640, 480, &mut non_black) != 0 };
+    let flips = NV2A_FLIPS.load(std::sync::atomic::Ordering::Relaxed);
+    if !video && flips > 0 {
+        let mut nv = SHARED_NV2A.get()?.lock().ok()?;
+        let (w, h, rgba) = nv.read_output_rgba();
+        let non_black = rgba.chunks_exact(4).filter(|px| px[..3] != [0, 0, 0]).count();
+        let about = format!("nv2a {w}x{h} draws={} flips={flips} non_black_pixels={non_black}", nv.draws);
+        return Some((w, h, rgba, about));
+    }
+    let (va, pitch, flips, non_black) = sample_guest_framebuffer(&mut rgba)?;
+    Some((640, 480, rgba, format!("va=0x{va:08X} pitch={pitch} flips={flips} non_black_pixels={non_black}")))
+}
+
+#[cfg(feature = "link-xboxrecomp")]
+fn write_ppm(path: &str, w: u32, h: u32, rgba: &[u8]) -> std::io::Result<()> {
+    let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
+    ppm.extend(rgba.chunks_exact(4).flat_map(|px| &px[..3]));
+    std::fs::write(path, ppm)
+}
+
 struct App {
     settings: Settings,
     config_path: PathBuf,
@@ -1253,35 +1280,9 @@ fn main() {
                 if let Some(ref dir) = dump_dir {
                     if next_dump < dump_times.len() && elapsed_s >= dump_times[next_dump] {
                         let path = format!("{dir}/screen_{}s.ppm", dump_times[next_dump]);
-                        let mut ov_rgba = vec![0u8; 640 * 480 * 4];
-                        let mut ov_non_black = 0u32;
-                        let ov_active = unsafe {
-                            hp2_ffi::hp2_copy_overlay_rgba(ov_rgba.as_mut_ptr(), 640, 480, &mut ov_non_black) != 0
-                        };
-                        let nv_flips = NV2A_FLIPS.load(std::sync::atomic::Ordering::Relaxed);
-                        if !ov_active && nv_flips > 0 {
-                            if let Some(lock) = SHARED_NV2A.get() {
-                                if let Ok(mut nv) = lock.lock() {
-                                    let (w, h, rgba) = nv.read_output_rgba();
-                                    let mut non_black = 0usize;
-                                    let mut ppm = Vec::with_capacity((w * h * 3 + 32) as usize);
-                                    ppm.extend_from_slice(format!("P6\n{w} {h}\n255\n").as_bytes());
-                                    for px in rgba.chunks_exact(4) {
-                                        if (px[0] | px[1] | px[2]) != 0 { non_black += 1; }
-                                        ppm.extend_from_slice(&px[..3]);
-                                    }
-                                    let _ = std::fs::write(&path, &ppm);
-                                    log::info!("[MULTIDUMP] {path} (nv2a {w}x{h}) flips={nv_flips} draws={} non_black={non_black}", nv.draws);
-                                }
-                            }
-                        } else if let Some((va, pitch, flips, non_black)) = sample_guest_framebuffer(&mut ov_rgba) {
-                            let mut ppm = Vec::with_capacity(640 * 480 * 3 + 32);
-                            ppm.extend_from_slice(b"P6\n640 480\n255\n");
-                            for px in ov_rgba.chunks_exact(4) {
-                                ppm.extend_from_slice(&px[..3]);
-                            }
-                            let _ = std::fs::write(&path, &ppm);
-                            log::info!("[MULTIDUMP] {path} (ov/sw) va=0x{va:08X} pitch={pitch} flips={flips} non_black={non_black}");
+                        if let Some((w, h, rgba, about)) = headless_picture() {
+                            let _ = write_ppm(&path, w, h, &rgba);
+                            log::info!("[MULTIDUMP] {path} {about}");
                         }
                         next_dump += 1;
                     }
@@ -1296,21 +1297,12 @@ fn main() {
             );
             #[cfg(feature = "link-xboxrecomp")]
             {
-                let mut fb = vec![0u8; 640 * 480 * 4];
-                if let Some((va, pitch, flips, non_black)) = sample_guest_framebuffer(&mut fb) {
-                    log::info!(
-                        "[HEADLESS] fb va=0x{va:08X} pitch={pitch} flips={flips} non_black_pixels={non_black}"
-                    );
+                if let Some((w, h, rgba, about)) = headless_picture() {
+                    log::info!("[HEADLESS] fb {about}");
                     if let Ok(dump_path) = env::var("HP2_DUMP_FB") {
-                        let mut ppm = Vec::with_capacity(640 * 480 * 3 + 32);
-                        ppm.extend_from_slice(b"P6\n640 480\n255\n");
-                        for px in fb.chunks_exact(4) {
-                            ppm.extend_from_slice(&px[..3]);
-                        }
-                        if let Err(e) = std::fs::write(&dump_path, &ppm) {
-                            log::warn!("[HEADLESS] dump failed: {e}");
-                        } else {
-                            log::info!("[HEADLESS] dumped {dump_path} ({} bytes)", ppm.len());
+                        match write_ppm(&dump_path, w, h, &rgba) {
+                            Ok(()) => log::info!("[HEADLESS] dumped {dump_path}"),
+                            Err(e) => log::warn!("[HEADLESS] dump failed: {e}"),
                         }
                     }
                 } else {
