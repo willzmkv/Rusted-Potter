@@ -244,24 +244,6 @@ pub fn mist(p: &Painter, r: Rect, time: f32, strength: f32) {
     }
 }
 
-/// Wand dust: motes rising slowly, a few of them stars that twinkle.
-pub fn dust(p: &Painter, r: Rect, time: f32, count: u32, strength: f32) {
-    for i in 0..count {
-        let n = |k| noise(i, k);
-        let life = (n(0) + time * (0.010 + 0.022 * n(1))).fract();
-        let x = r.left() + r.width() * (n(2) + 0.02 * (time * (0.2 + 0.3 * n(3)) + n(4) * 6.3).sin());
-        let at = pos2(x, r.bottom() - r.height() * life);
-        let twinkle = 0.55 + 0.45 * (time * (0.8 + 1.8 * n(5)) + n(6) * 6.3).sin();
-        let a = strength * twinkle * (life * 6.0).min(1.0) * ((1.0 - life) * 3.0).min(1.0);
-        if i % 7 == 0 {
-            glow(p, at, vec2(13.0, 13.0), fade(GOLD, 0.35 * a));
-            star(p, at, 4.0 + 4.0 * n(7), fade(GOLD_LIGHT, a));
-        } else {
-            p.circle_filled(at, 0.7 + 1.1 * n(7), fade(GOLD, 0.8 * a));
-        }
-    }
-}
-
 /// A key or pad button with what it does. Returns the width taken; drawn leftwards from `right`.
 pub fn prompt(p: &Painter, right: Pos2, key: &str, label: &str, pad: bool) -> f32 {
     let l = text(p, right, Align2::RIGHT_CENTER, label, 19.0, FontFamily::Proportional, PARCHMENT);

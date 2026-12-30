@@ -551,9 +551,7 @@ impl MenuState {
         if self.settings_open {
             // The night behind the title is dark already; the running game may be anything
             p.rect_filled(r, 0.0, alpha(INK, if title { 135 } else { 190 }));
-            return;
         }
-        dust(p, r, t, if title { 70 } else { 36 }, 1.0);
     }
 
     /// The dark column with the logo at its head; returns its rect.
