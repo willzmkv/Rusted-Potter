@@ -1,0 +1,208 @@
+use super::*;
+use MenuNavAction::*;
+
+fn nav(m: &mut MenuState, s: &mut Settings, actions: &[MenuNavAction]) -> bool {
+    m.pending_nav.extend(actions);
+    m.process_nav_queue(s, 1080)
+}
+
+#[test]
+fn title_offers_continue_only_with_a_save_and_sends_one_command() {
+    let mut s = Settings::default();
+    let mut m = MenuState::default();
+    m.set_screen(GameScreen::Title { has_save: false });
+    assert_eq!(m.entries()[0], Entry::Game(GameCommand::NewGame));
+    m.set_screen(GameScreen::Title { has_save: true });
+    assert_eq!(m.entries()[0], Entry::Game(GameCommand::Continue));
+    nav(&mut m, &mut s, &[Confirm, Down, Confirm]);
+    assert_eq!(m.command.take(), Some(GameCommand::Continue));
+    assert_eq!(m.hub_focus, 0, "deaf until the game has answered");
+}
+
+#[test]
+fn back_resumes_a_paused_game_and_leaving_asks_first() {
+    let mut s = Settings::default();
+    let mut m = MenuState::default();
+    m.set_screen(GameScreen::Paused);
+    nav(&mut m, &mut s, &[Up, Confirm]);
+    assert!(m.asking_exit && !m.quit_request);
+    nav(&mut m, &mut s, &[Back]);
+    assert!(!m.asking_exit && m.command.is_none());
+    nav(&mut m, &mut s, &[Back]);
+    assert_eq!(m.command, Some(GameCommand::Resume));
+    m.set_screen(GameScreen::Playing);
+    assert!(!m.is_open());
+}
+
+#[test]
+fn every_row_can_be_reached_and_changed_in_both_languages() {
+    for lang in UiLanguage::ALL {
+        for page in 0..Page::ALL.len() {
+            let mut s = Settings { ui_language: lang, stochastic_tiling: true, ..Default::default() };
+            let mut m = MenuState { page, settings_open: true, ..Default::default() };
+            let rows = m.rows(&s, 1080, "", Path::new("x"));
+            for i in (0..rows.len()).filter(|&i| rows[i].selectable()) {
+                assert!(!rows[i].help.is_empty(), "{} has no help", rows[i].name);
+                m.focus = i;
+                m.listening_bind = None;
+                let before = s.clone();
+                match rows[i].kind {
+                    Kind::Choice { .. } | Kind::Slider { .. } => {
+                        let changed = nav(&mut m, &mut s, &[Right]) || nav(&mut m, &mut s, &[Left]);
+                        assert!(changed, "{} does not change", rows[i].name);
+                    }
+                    Kind::Bind { slot, .. } => {
+                        nav(&mut m, &mut s, &[Confirm]);
+                        assert_eq!(m.listening_bind, Some(slot));
+                    }
+                    _ => {}
+                }
+                s = before;
+            }
+        }
+    }
+}
+
+#[test]
+fn back_leaves_the_settings_and_restoring_graphics_keeps_the_keys() {
+    let mut s = Settings { msaa: 4, ..Default::default() };
+    s.keys[0] = 0x41;
+    let mut m = MenuState { settings_open: true, ..Default::default() };
+    nav(&mut m, &mut s, &[Up, Confirm]);
+    assert_eq!((s.msaa, s.keys[0]), (0, 0x41));
+    nav(&mut m, &mut s, &[Back]);
+    assert!(!m.is_open());
+}
+
+fn read_ppm(path: &Path) -> Option<(usize, usize, Vec<u8>)> {
+    let ppm = std::fs::read(path).ok()?;
+    let mut parts = ppm.splitn(4, |b| *b == b'\n');
+    let (_, size, _, rgb) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+    let mut size = std::str::from_utf8(size).ok()?.split(' ').map(|n| n.parse().unwrap());
+    Some((size.next()?, size.next()?, rgb.to_vec()))
+}
+
+/// Draws the menus to `HP2_MENU_SHOTS/<name>.ppm`. `HP2_MENU_SCENE` and `HP2_MENU_TITLE` are frames dumped from the
+/// game (a place in the world, and its title screen); without them the menus draw their own night.
+#[test]
+#[ignore = "needs a Vulkan adapter; HP2_MENU_SHOTS=<dir>"]
+fn draw_menus() {
+    let out = std::path::PathBuf::from(std::env::var("HP2_MENU_SHOTS").expect("HP2_MENU_SHOTS"));
+    let frame = |var: &str| std::env::var(var).ok().and_then(|p| read_ppm(Path::new(&p)));
+    let (scene, title) = (frame("HP2_MENU_SCENE"), frame("HP2_MENU_TITLE"));
+
+    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor { backends: wgpu::Backends::VULKAN, ..Default::default() });
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).expect("adapter");
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default(), None)).expect("device");
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+
+    use GameScreen::{Paused, Playing, Title};
+    let (en, pt) = (UiLanguage::En, UiLanguage::PtBr);
+    // name, size, screen, settings page and row, language, exit question, scene, pad
+    type Case = (&'static str, u32, u32, GameScreen, Option<(usize, usize)>, UiLanguage, bool, bool, bool);
+    let cases: [Case; 13] = [
+        ("title", 1920, 1080, Title { has_save: true }, None, en, false, true, false),
+        ("title_first_run", 1920, 1080, Title { has_save: false }, None, pt, false, false, false),
+        ("title_ultrawide", 2560, 1080, Title { has_save: true }, None, pt, false, true, true),
+        ("pause", 1920, 1080, Paused, None, pt, false, true, false),
+        ("pause_4x3", 1280, 960, Paused, None, en, false, true, true),
+        ("exit", 1920, 1080, Paused, None, pt, true, true, false),
+        ("video", 1920, 1080, Title { has_save: true }, Some((0, 2)), pt, false, true, false),
+        ("video_end", 1920, 1080, Playing, Some((0, 17)), en, false, true, true),
+        ("audio", 1920, 1080, Paused, Some((1, 0)), en, false, true, false),
+        ("controls", 1920, 1080, Paused, Some((2, 7)), pt, false, true, false),
+        ("access_4x3", 1280, 960, Paused, Some((4, 1)), pt, false, true, false),
+        ("system", 1920, 1080, Paused, Some((5, 2)), en, false, true, false),
+        ("playing", 1920, 1080, Playing, None, en, false, true, false),
+    ];
+    for (name, w, h, screen, page, lang, asking, with_scene, pad) in cases {
+        let mut s = Settings { ui_language: lang, stochastic_tiling: true, fps_counter: true, ..Default::default() };
+        let ctx = Context::default();
+        configure_theme(&ctx);
+        ctx.set_zoom_factor(zoom(&s, h, 1.0));
+        let mut m = MenuState {
+            screen,
+            settings_open: page.is_some(),
+            asking_exit: asking,
+            page: page.map_or(0, |p| p.0),
+            focus: page.map_or(0, |p| p.1),
+            scroll_to_focus: true,
+            fps: 60.0,
+            active_device: if pad { PromptDevice::Gamepad } else { PromptDevice::KeyboardMouse },
+            ..Default::default()
+        };
+        let mut bg = vec![0u8; (w * h * 4) as usize];
+        if let Some((sw, sh, rgb)) = scene.as_ref().filter(|_| with_scene) {
+            for (i, px) in bg.chunks_exact_mut(4).enumerate() {
+                let (x, y) = (i % w as usize * sw / w as usize, i / w as usize * sh / h as usize);
+                px[..3].copy_from_slice(&rgb[(y * sw + x) * 3..][..3]);
+                px[3] = 255;
+            }
+            let image = ColorImage::from_rgb([*sw, *sh], rgb);
+            m.scene = Some((ctx.load_texture("scene", image, egui::TextureOptions::LINEAR), 4.0 / 3.0));
+        }
+        if let Some((tw, th, rgb)) = &title {
+            let rgba: Vec<u8> = rgb.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect();
+            let logo = cut_logo(&rgba, *tw, *th, 1.0).expect("no title lettering in HP2_MENU_TITLE");
+            m.logo_at = -1.0;
+            m.logo = Some(ctx.load_texture("logo", logo, egui::TextureOptions::LINEAR));
+        }
+
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let row = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) };
+        queue.write_texture(target.as_image_copy(), &bg, row, target.size());
+
+        let mut renderer = Renderer::new(&device, format, None, 1, false);
+        // The first pass settles the layout, the last lands in the middle of the spark's run.
+        let mut output = None;
+        for time in [0.0, 0.3, 0.55] {
+            let size = vec2(w as f32, h as f32) / zoom(&s, h, 1.0);
+            let raw = egui::RawInput {
+                time: Some(time),
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            };
+            let full = ctx.run(raw, |c| {
+                m.build_ui(c, h, &mut s, Path::new("hpcos.toml"), "Vulkan, frame 1840");
+            });
+            for (id, delta) in &full.textures_delta.set {
+                renderer.update_texture(&device, &queue, *id, delta);
+            }
+            output = Some(full);
+        }
+        let output = output.unwrap();
+        let primitives = ctx.tessellate(output.shapes, output.pixels_per_point);
+        let size = ScreenDescriptor { size_in_pixels: [w, h], pixels_per_point: output.pixels_per_point };
+        let mut enc = device.create_command_encoder(&Default::default());
+        renderer.update_buffers(&device, &queue, &mut enc, &primitives, &size);
+        paint(&mut renderer, &mut enc, &target.create_view(&Default::default()), &primitives, &size);
+
+        let stride = (w * 4).next_multiple_of(256);
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: (stride * h) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(stride), rows_per_image: Some(h) };
+        enc.copy_texture_to_buffer(target.as_image_copy(), wgpu::TexelCopyBufferInfo { buffer: &buffer, layout }, target.size());
+        queue.submit([enc.finish()]);
+        buffer.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
+        device.poll(wgpu::Maintain::Wait);
+        let data = buffer.slice(..).get_mapped_range();
+        let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
+        for line in data.chunks_exact(stride as usize) {
+            ppm.extend(line[..w as usize * 4].chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]));
+        }
+        std::fs::write(out.join(format!("{name}.ppm")), ppm).unwrap();
+    }
+}

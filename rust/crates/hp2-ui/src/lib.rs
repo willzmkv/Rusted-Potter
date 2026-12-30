@@ -1,37 +1,44 @@
+//! The game's menus: a hub over the title and over a paused game, and the settings.
+//!
+//! The hub's entries are the game's own rows (`GameCommand`) plus the port's; see port/linux/frontend.c.
+
+mod rows;
 mod theme;
 
 use egui::{
-    vec2, Align, Align2, Color32, Context, CornerRadius, FontId, Frame, Layout, Margin, RawInput,
-    RichText, ScrollArea, Stroke,
+    pos2, vec2, Align2, Color32, Context, FontFamily, Frame, Painter, Rect, ScrollArea, Sense,
+    TextureHandle, Ui,
 };
 use egui_wgpu::{Renderer, ScreenDescriptor};
 use egui_winit::State as WinitState;
-use hp2_config::{
-    AaMode, AspectMode, ColorBlindMode, DisplayMode, MoveMode, Page, Settings, UiLanguage, UiScale,
-    UpscalerMode, DEFAULT_KEYS, KEY_BINDS, KEY_BIND_NAMES,
-};
-use hp2_input::{active_prompt_badges, vk_name, PromptDevice};
+use hp2_config::{AaMode, Page, Settings, UiLanguage, KEY_BINDS, KEY_BIND_NAMES};
+use hp2_input::{active_prompt_badges, PromptDevice};
+use rows::{Act, Kind, Row};
 use std::collections::VecDeque;
 use std::path::Path;
-use theme::{
-    configure_theme, draw_crest_mark, keycap, section_heading, setting_row, sidebar_action_item,
-    sidebar_nav_item, slider_control, toggle_switch, ACCENT, ACCENT_BORDER, ACCENT_SOFT,
-    CONTROL_BG, CONTROL_HOVER, HAIRLINE, RADIUS_CONTROL, RADIUS_SHELL, SCRIM, SHELL_BG,
-    SIDEBAR_BG, SIDEBAR_WIDTH, STATUS_OK, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
-};
+use theme::*;
 use wgpu::{CommandEncoder, Device, Queue, TextureFormat, TextureView};
 use winit::event::WindowEvent;
 use winit::window::Window;
 
-const RES_PRESETS: [(u32, u32, &str); 7] = [
-    (1280, 720, "1280×720 (16:9)"),
-    (1920, 1080, "1920×1080 (16:9)"),
-    (2560, 1440, "2560×1440 (16:9)"),
-    (3840, 2160, "3840×2160 (4K)"),
-    (2560, 1080, "2560×1080 (21:9 UW)"),
-    (3440, 1440, "3440×1440 (21:9 UW)"),
-    (5120, 1440, "5120×1440 (32:9 SUW)"),
+pub use egui::ColorImage;
+
+const RES_PRESETS: [(u32, u32); 7] = [
+    (1280, 720),
+    (1920, 1080),
+    (2560, 1440),
+    (3840, 2160),
+    (2560, 1080),
+    (3440, 1440),
+    (5120, 1440),
 ];
+
+/// The menus are laid out for a screen this tall and scaled to the real one.
+const LAYOUT_HEIGHT: f32 = 900.0;
+/// The shape of the title lettering that `cut_logo` cuts: 85.5 % by 41.5 % of a 4:3 screen.
+const LOGO_ASPECT: f32 = 0.855 * 4.0 / (0.415 * 3.0);
+/// How long a command sent to the game may take to change the screen before the hub listens again.
+const ANSWER_SECS: f64 = 2.0;
 
 /// Navigation commands shared by keyboard arrows/Q/E/Enter/Esc and gamepad D-pad/LB/RB/A/B.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,27 +99,6 @@ fn step_index(cur: usize, len: usize, dir: i32) -> usize {
     ((cur as i32 + dir).rem_euclid(len as i32)) as usize
 }
 
-fn cycle_slice<T: Copy + PartialEq>(items: &[T], cur: &mut T, dir: i32) -> bool {
-    let idx = items.iter().position(|x| x == cur).unwrap_or(0);
-    let next = items[step_index(idx, items.len(), dir)];
-    if next != *cur {
-        *cur = next;
-        true
-    } else {
-        false
-    }
-}
-
-fn step_u32(val: &mut u32, delta: i32, min: u32, max: u32) -> bool {
-    let next = (*val as i32 + delta).clamp(min as i32, max as i32) as u32;
-    if next != *val {
-        *val = next;
-        true
-    } else {
-        false
-    }
-}
-
 fn key_bind_label(idx: usize, lang: UiLanguage) -> &'static str {
     if lang == UiLanguage::En {
         return KEY_BIND_NAMES[idx];
@@ -136,100 +122,49 @@ fn key_bind_label(idx: usize, lang: UiLanguage) -> &'static str {
     }
 }
 
-fn display_mode_label(mode: DisplayMode, lang: UiLanguage) -> &'static str {
-    match mode {
-        DisplayMode::Windowed => tr(lang, "Windowed", "Janela"),
-        DisplayMode::Borderless => tr(lang, "Borderless", "Sem bordas"),
-        DisplayMode::Fullscreen => tr(lang, "Fullscreen", "Tela cheia"),
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Entry {
+    Game(GameCommand),
+    Settings,
+    Exit,
+    ExitYes,
+    ExitNo,
+}
+
+fn entry_label(e: Entry, l: UiLanguage) -> &'static str {
+    match e {
+        Entry::Game(GameCommand::NewGame) => tr(l, "New Game", "Novo jogo"),
+        Entry::Game(GameCommand::Continue) => tr(l, "Continue", "Continuar"),
+        Entry::Game(GameCommand::GameOptions | GameCommand::PauseOptions) => {
+            tr(l, "Game Options", "Opções do jogo")
+        }
+        Entry::Game(GameCommand::Resume) => tr(l, "Resume", "Voltar ao jogo"),
+        Entry::Game(GameCommand::QuitToTitle) => tr(l, "Quit to Title", "Sair para o título"),
+        Entry::Settings => tr(l, "Settings", "Configurações"),
+        Entry::Exit => tr(l, "Exit", "Sair"),
+        Entry::ExitYes => tr(l, "Leave", "Sair"),
+        Entry::ExitNo => tr(l, "Stay", "Ficar"),
     }
-}
-
-fn ui_scale_label(scale: UiScale, lang: UiLanguage) -> &'static str {
-    match scale {
-        UiScale::Smaller => tr(lang, "Smaller", "Menor"),
-        UiScale::Standard => tr(lang, "Standard", "Padrão"),
-        UiScale::Larger => tr(lang, "Larger", "Maior"),
-    }
-}
-
-fn aa_mode_label(mode: AaMode, lang: UiLanguage) -> &'static str {
-    match mode {
-        AaMode::Off => tr(lang, "Off", "Desligado"),
-        AaMode::Fxaa => "FXAA",
-        AaMode::Smaa => tr(lang, "SMAA (morphological)", "SMAA (morfológico)"),
-    }
-}
-
-fn upscaler_label(mode: UpscalerMode, lang: UiLanguage) -> &'static str {
-    match mode {
-        UpscalerMode::Off => tr(lang, "Off", "Desligado"),
-        UpscalerMode::Fsr1 => "FSR 1.0 (EASU + RCAS)",
-    }
-}
-
-fn move_mode_label(mode: MoveMode, lang: UiLanguage) -> &'static str {
-    match mode {
-        MoveMode::SlowWalk => tr(lang, "Slow walk", "Caminhada lenta"),
-        MoveMode::Walk => tr(lang, "Walk", "Caminhar"),
-        MoveMode::Run => tr(lang, "Run", "Correr"),
-    }
-}
-
-fn colorblind_label(mode: ColorBlindMode, lang: UiLanguage) -> &'static str {
-    match mode {
-        ColorBlindMode::Off => tr(lang, "Off", "Desligado"),
-        ColorBlindMode::Protanopia => "Protanopia",
-        ColorBlindMode::Deuteranopia => "Deuteranopia",
-        ColorBlindMode::Tritanopia => "Tritanopia",
-    }
-}
-
-fn reset_video_defaults(settings: &mut Settings) {
-    let def = Settings::default();
-    settings.display_mode = def.display_mode;
-    settings.aspect = def.aspect;
-    settings.internal_scale = def.internal_scale;
-    settings.ui_scale = def.ui_scale;
-    settings.vsync = def.vsync;
-    settings.fps_counter = def.fps_counter;
-    settings.aniso = def.aniso;
-    settings.msaa = def.msaa;
-    settings.aa_mode = def.aa_mode;
-    settings.smaa = def.smaa;
-    settings.upscaler = def.upscaler;
-    settings.sharpen = def.sharpen;
-    settings.stochastic_tiling = def.stochastic_tiling;
-    settings.stochastic_strength = def.stochastic_strength;
-    settings.brightness = def.brightness;
-    settings.contrast = def.contrast;
-    settings.saturation = def.saturation;
-    settings.warmth = def.warmth;
-    settings.vignette = def.vignette;
-}
-
-fn info_row(ui: &mut egui::Ui, label: &str, value: &str) {
-    Frame::NONE
-        .inner_margin(Margin::symmetric(10, 5))
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(label).size(13.0).color(TEXT_SECONDARY));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(
-                        RichText::new(value)
-                            .font(FontId::monospace(12.0))
-                            .color(TEXT_PRIMARY),
-                    );
-                });
-            });
-        });
 }
 
 /// Pure UI state & layout builder decoupled from winit so offscreen GPU tests render directly.
+#[derive(Default)]
 struct MenuState {
-    open: bool,
-    active_page: Page,
-    focus_idx: usize,
+    screen: GameScreen,
+    /// A command on its way to the game, and when it was sent; the hub waits for the screen to change.
+    sent: Option<(GameCommand, f64)>,
+    command: Option<GameCommand>,
+    settings_open: bool,
+    asking_exit: bool,
+    hub_focus: usize,
+    page: usize,
+    focus: usize,
+    scroll_to_focus: bool,
+    /// When the menu came up and when the focus last moved, in egui's time.
+    opened_at: f64,
+    focused_at: f64,
+    was_open: bool,
+    now: f64,
     fps: f32,
     active_device: PromptDevice,
     listening_bind: Option<usize>,
@@ -237,1468 +172,567 @@ struct MenuState {
     reload_request: bool,
     quit_request: bool,
     pending_nav: VecDeque<MenuNavAction>,
-    save_notice_frames: u32,
-}
-
-impl Default for MenuState {
-    fn default() -> Self {
-        Self {
-            open: false,
-            active_page: Page::Graphics,
-            focus_idx: 0,
-            fps: 0.0,
-            active_device: PromptDevice::KeyboardMouse,
-            listening_bind: None,
-            resize_request: None,
-            reload_request: false,
-            quit_request: false,
-            pending_nav: VecDeque::new(),
-            save_notice_frames: 0,
-        }
-    }
+    saved_at: Option<f64>,
+    logo: Option<TextureHandle>,
+    /// When the logo came; it fades in.
+    logo_at: f64,
+    /// The last place played and the shape it was seen in; the frame itself is always 4:3.
+    scene: Option<(TextureHandle, f32)>,
 }
 
 impl MenuState {
-    fn page_row_count(page: Page, settings: &Settings) -> usize {
-        match page {
-            Page::Graphics => 19 + usize::from(settings.stochastic_tiling),
-            Page::Audio => 1,
-            Page::Controls => 13 + KEY_BINDS,
-            Page::Gameplay => 2,
-            Page::Accessibility => 2,
-            Page::System => 3,
+    fn hub_open(&self) -> bool {
+        matches!(self.screen, GameScreen::Title { .. } | GameScreen::Paused)
+    }
+
+    fn is_open(&self) -> bool {
+        self.settings_open || self.hub_open()
+    }
+
+    fn set_screen(&mut self, screen: GameScreen) {
+        if screen == self.screen {
+            return;
+        }
+        if std::mem::discriminant(&screen) != std::mem::discriminant(&self.screen) {
+            self.sent = None;
+            self.asking_exit = false;
+            self.hub_focus = 0;
+            self.focused_at = self.now;
+        }
+        self.screen = screen;
+    }
+
+    fn entries(&self) -> Vec<Entry> {
+        if self.asking_exit {
+            return vec![Entry::ExitNo, Entry::ExitYes];
+        }
+        match self.screen {
+            GameScreen::Title { has_save } => {
+                let mut e = Vec::new();
+                if has_save {
+                    e.push(Entry::Game(GameCommand::Continue));
+                }
+                e.extend([
+                    Entry::Game(GameCommand::NewGame),
+                    Entry::Game(GameCommand::GameOptions),
+                    Entry::Settings,
+                    Entry::Exit,
+                ]);
+                e
+            }
+            GameScreen::Paused => vec![
+                Entry::Game(GameCommand::Resume),
+                Entry::Game(GameCommand::PauseOptions),
+                Entry::Settings,
+                Entry::Game(GameCommand::QuitToTitle),
+                Entry::Exit,
+            ],
+            _ => Vec::new(),
         }
     }
 
-    fn process_nav_queue(&mut self, settings: &mut Settings, height: u32) -> bool {
+    fn choose(&mut self, e: Entry) {
+        if self.sent.is_some() {
+            return;
+        }
+        match e {
+            Entry::Game(c) => {
+                self.command = Some(c);
+                self.sent = Some((c, self.now));
+            }
+            Entry::Settings => self.open_settings(),
+            Entry::Exit => {
+                self.asking_exit = true;
+                self.focus_hub(0);
+            }
+            Entry::ExitNo => {
+                self.asking_exit = false;
+                self.focus_hub(self.entries().len() - 1);
+            }
+            Entry::ExitYes => self.quit_request = true,
+        }
+    }
+
+    fn focus_hub(&mut self, i: usize) {
+        self.hub_focus = i;
+        self.focused_at = self.now;
+    }
+
+    fn focus_row(&mut self, i: usize) {
+        if i != self.focus {
+            self.focused_at = self.now;
+        }
+        self.focus = i;
+    }
+
+    fn open_settings(&mut self) {
+        self.settings_open = true;
+        self.listening_bind = None;
+        self.turn_page(0);
+    }
+
+    fn close_settings(&mut self) {
+        self.settings_open = false;
+        self.listening_bind = None;
+        self.focused_at = self.now;
+    }
+
+    fn turn_page(&mut self, dir: i32) {
+        self.page = step_index(self.page, Page::ALL.len(), dir);
+        self.focus = 0;
+        self.focused_at = self.now;
+        self.listening_bind = None;
+        self.scroll_to_focus = true;
+    }
+
+    fn rows(&self, s: &Settings, height: u32, status: &str, config: &Path) -> Vec<Row> {
+        rows::build(Page::ALL[self.page], s, height, status, &config.display().to_string())
+    }
+
+    /// Change the row's value by `dir` steps; `confirm` also sets off actions and key captures.
+    fn change(&mut self, row: &Row, s: &mut Settings, dir: i32, confirm: bool) -> bool {
+        let before = s.clone();
+        match &row.kind {
+            Kind::Choice { options, cur, set } => set(s, step_index(*cur, options.len(), dir) as u32),
+            Kind::Slider { val, min, max, step, set, .. } if !confirm => {
+                set(s, (*val as i32 + dir * *step as i32).clamp(*min as i32, *max as i32) as u32)
+            }
+            Kind::Bind { slot, .. } if confirm => self.listening_bind = Some(*slot),
+            Kind::Action { act, .. } if confirm => match act {
+                Act::ResetVideo => rows::reset_video(s),
+                Act::ResetKeys => rows::reset_keys(s),
+                Act::ResetAll => *s = Settings::default(),
+                Act::Reload => self.reload_request = true,
+            },
+            _ => {}
+        }
+        if (s.width, s.height) != (before.width, before.height) {
+            self.resize_request = Some((s.width, s.height));
+        }
+        *s != before
+    }
+
+    fn process_nav_queue(&mut self, s: &mut Settings, height: u32) -> bool {
+        use MenuNavAction::*;
         let mut changed = false;
         while let Some(action) = self.pending_nav.pop_front() {
             if self.listening_bind.is_some() {
-                if action == MenuNavAction::Back {
+                if action == Back {
                     self.listening_bind = None;
                 }
                 continue;
             }
-            let count = Self::page_row_count(self.active_page, settings);
-            self.focus_idx = self.focus_idx.min(count.saturating_sub(1));
+            if self.settings_open {
+                let rows = self.rows(s, height, "", Path::new(""));
+                let step = |from: usize, dir: i32| {
+                    let mut i = step_index(from, rows.len(), dir);
+                    while !rows[i].selectable() {
+                        i = step_index(i, rows.len(), dir);
+                    }
+                    i
+                };
+                self.focus = self.focus.min(rows.len() - 1);
+                match action {
+                    Back => self.close_settings(),
+                    PrevTab => self.turn_page(-1),
+                    NextTab => self.turn_page(1),
+                    Up | Down => {
+                        let to = step(self.focus, if action == Up { -1 } else { 1 });
+                        self.focus_row(to);
+                        self.scroll_to_focus = true;
+                    }
+                    Left => changed |= self.change(&rows[self.focus], s, -1, false),
+                    Right => changed |= self.change(&rows[self.focus], s, 1, false),
+                    Confirm => changed |= self.change(&rows[self.focus], s, 1, true),
+                }
+                continue;
+            }
+            let entries = self.entries();
+            if entries.is_empty() || self.sent.is_some() {
+                continue;
+            }
+            let at = self.hub_focus.min(entries.len() - 1);
             match action {
-                MenuNavAction::Back => {
-                    self.open = false;
-                    break;
-                }
-                MenuNavAction::PrevTab => {
-                    let cur = Page::ALL
-                        .iter()
-                        .position(|p| *p == self.active_page)
-                        .unwrap_or(0);
-                    self.active_page = Page::ALL[step_index(cur, Page::ALL.len(), -1)];
-                    self.focus_idx = 0;
-                    self.listening_bind = None;
-                }
-                MenuNavAction::NextTab => {
-                    let cur = Page::ALL
-                        .iter()
-                        .position(|p| *p == self.active_page)
-                        .unwrap_or(0);
-                    self.active_page = Page::ALL[step_index(cur, Page::ALL.len(), 1)];
-                    self.focus_idx = 0;
-                    self.listening_bind = None;
-                }
-                MenuNavAction::Up => {
-                    self.focus_idx = step_index(self.focus_idx, count, -1);
-                }
-                MenuNavAction::Down => {
-                    self.focus_idx = step_index(self.focus_idx, count, 1);
-                }
-                MenuNavAction::Left => {
-                    changed |= self.adjust_focused(settings, height, -1, false);
-                }
-                MenuNavAction::Right => {
-                    changed |= self.adjust_focused(settings, height, 1, false);
-                }
-                MenuNavAction::Confirm => {
-                    changed |= self.adjust_focused(settings, height, 1, true);
-                }
+                Up => self.focus_hub(step_index(at, entries.len(), -1)),
+                Down => self.focus_hub(step_index(at, entries.len(), 1)),
+                Confirm => self.choose(entries[at]),
+                Back if self.asking_exit => self.choose(Entry::ExitNo),
+                Back if self.screen == GameScreen::Paused => self.choose(Entry::Game(GameCommand::Resume)),
+                _ => {}
             }
         }
         changed
     }
 
-    fn adjust_focused(
-        &mut self,
-        settings: &mut Settings,
-        height: u32,
-        dir: i32,
-        confirm: bool,
-    ) -> bool {
-        let idx = self.focus_idx;
-        match self.active_page {
-            Page::Graphics => {
-                let stoch_shift = usize::from(settings.stochastic_tiling);
-                match idx {
-                    0 => cycle_slice(
-                        &[
-                            DisplayMode::Windowed,
-                            DisplayMode::Borderless,
-                            DisplayMode::Fullscreen,
-                        ],
-                        &mut settings.display_mode,
-                        dir,
-                    ),
-                    1 => {
-                        let cur = RES_PRESETS
-                            .iter()
-                            .position(|(w, h, _)| *w == settings.width && *h == settings.height)
-                            .unwrap_or(0);
-                        let (nw, nh, _) = RES_PRESETS[step_index(cur, RES_PRESETS.len(), dir)];
-                        settings.width = nw;
-                        settings.height = nh;
-                        self.resize_request = Some((nw, nh));
-                        true
-                    }
-                    2 => cycle_slice(&[1u32, 2, 3, 4], &mut settings.internal_scale, dir),
-                    3 => cycle_slice(
-                        &[
-                            AspectMode::Standard,
-                            AspectMode::Wide,
-                            AspectMode::Ultrawide,
-                            AspectMode::SuperWide,
-                            AspectMode::Stretch,
-                        ],
-                        &mut settings.aspect,
-                        dir,
-                    ),
-                    4 => {
-                        let opts: &[UiScale] = if UiScale::smaller_available(height) {
-                            &UiScale::ALL
-                        } else {
-                            &[UiScale::Standard, UiScale::Larger]
-                        };
-                        cycle_slice(opts, &mut settings.ui_scale, dir)
-                    }
-                    5 => {
-                        settings.vsync = !settings.vsync;
-                        true
-                    }
-                    6 => {
-                        settings.fps_counter = !settings.fps_counter;
-                        true
-                    }
-                    7 => cycle_slice(&[0u32, 2, 4, 8, 16], &mut settings.aniso, dir),
-                    8 => cycle_slice(&[0u32, 2, 4], &mut settings.msaa, dir),
-                    9 => cycle_slice(
-                        &[AaMode::Off, AaMode::Fxaa, AaMode::Smaa],
-                        &mut settings.aa_mode,
-                        dir,
-                    ),
-                    10 => cycle_slice(
-                        &[UpscalerMode::Off, UpscalerMode::Fsr1],
-                        &mut settings.upscaler,
-                        dir,
-                    ),
-                    11 => step_u32(&mut settings.sharpen, dir * 5, 0, 100),
-                    12 => {
-                        settings.stochastic_tiling = !settings.stochastic_tiling;
-                        true
-                    }
-                    13 if settings.stochastic_tiling => {
-                        step_u32(&mut settings.stochastic_strength, dir * 5, 0, 100)
-                    }
-                    i if i == 13 + stoch_shift => {
-                        step_u32(&mut settings.brightness, dir * 5, 0, 100)
-                    }
-                    i if i == 14 + stoch_shift => {
-                        step_u32(&mut settings.contrast, dir * 5, 0, 100)
-                    }
-                    i if i == 15 + stoch_shift => {
-                        step_u32(&mut settings.saturation, dir * 5, 0, 200)
-                    }
-                    i if i == 16 + stoch_shift => step_u32(&mut settings.warmth, dir * 5, 0, 100),
-                    i if i == 17 + stoch_shift => {
-                        step_u32(&mut settings.vignette, dir * 5, 0, 100)
-                    }
-                    i if i == 18 + stoch_shift && confirm => {
-                        reset_video_defaults(settings);
-                        true
-                    }
-                    _ => false,
-                }
-            }
-            Page::Audio => {
-                settings.speakers = if settings.speakers >= 6 { 2 } else { 6 };
-                true
-            }
-            Page::Controls => match idx {
-                0 => {
-                    settings.controller = !settings.controller;
-                    true
-                }
-                1 => {
-                    settings.kbm = !settings.kbm;
-                    true
-                }
-                2 => {
-                    settings.mouse_capture = !settings.mouse_capture;
-                    true
-                }
-                3 => step_u32(&mut settings.mouse_sensitivity, dir * 5, 1, 100),
-                4 => {
-                    settings.mouse_invert_y = !settings.mouse_invert_y;
-                    true
-                }
-                5 => {
-                    settings.show_prompts = !settings.show_prompts;
-                    true
-                }
-                6 => {
-                    settings.prompt_auto_switch = !settings.prompt_auto_switch;
-                    true
-                }
-                7 => step_u32(&mut settings.deadzone_left, dir * 5, 0, 90),
-                8 => step_u32(&mut settings.deadzone_right, dir * 5, 0, 90),
-                9 => {
-                    settings.vibration = !settings.vibration;
-                    true
-                }
-                10 => step_u32(&mut settings.vibration_strength, dir * 10, 0, 200),
-                11 => cycle_slice(
-                    &[MoveMode::SlowWalk, MoveMode::Walk, MoveMode::Run],
-                    &mut settings.move_mode,
-                    dir,
-                ),
-                12 if confirm => {
-                    settings.keys = DEFAULT_KEYS;
-                    self.listening_bind = None;
-                    true
-                }
-                i if i >= 13 && i < 13 + KEY_BINDS && confirm => {
-                    self.listening_bind = Some(i - 13);
-                    false
-                }
-                _ => false,
-            },
-            Page::Gameplay => match idx {
-                0 => {
-                    settings.intro_skip = !settings.intro_skip;
-                    true
-                }
-                1 => {
-                    settings.cutscene_skip = !settings.cutscene_skip;
-                    true
-                }
-                _ => false,
-            },
-            Page::Accessibility => match idx {
-                0 => cycle_slice(
-                    &[
-                        ColorBlindMode::Off,
-                        ColorBlindMode::Protanopia,
-                        ColorBlindMode::Deuteranopia,
-                        ColorBlindMode::Tritanopia,
-                    ],
-                    &mut settings.colorblind,
-                    dir,
-                ),
-                1 => step_u32(&mut settings.colorblind_strength, dir * 5, 0, 100),
-                _ => false,
-            },
-            Page::System => match idx {
-                0 => cycle_slice(&UiLanguage::ALL, &mut settings.ui_language, dir),
-                1 if confirm => {
-                    self.reload_request = true;
-                    false
-                }
-                2 if confirm => {
-                    *settings = Settings::default();
-                    true
-                }
-                _ => false,
-            },
+    fn build_ui(&mut self, ctx: &Context, height: u32, s: &mut Settings, config: &Path, status: &str) -> bool {
+        self.now = ctx.input(|i| i.time);
+        if self.sent.is_some_and(|(_, at)| self.now - at > ANSWER_SECS) {
+            self.sent = None;
         }
-    }
-
-    fn build_ui(
-        &mut self,
-        ctx: &Context,
-        window_height: u32,
-        settings: &mut Settings,
-        config_path: &Path,
-        boot_status: &str,
-    ) -> bool {
-        let mut changed = false;
-        let lang = settings.ui_language;
-
-        if settings.fps_counter && !self.open {
-            egui::Area::new("hp2-fps".into())
-                .fade_in(false)
-                .anchor(Align2::RIGHT_TOP, [-12.0, 12.0])
-                .interactable(false)
-                .show(ctx, |ui| {
-                    Frame::NONE
-                        .fill(Color32::from_rgba_unmultiplied(12, 14, 18, 200))
-                        .stroke(Stroke::new(1.0_f32, HAIRLINE))
-                        .corner_radius(CornerRadius::same(4))
-                        .inner_margin(Margin::symmetric(8, 3))
-                        .show(ui, |ui| {
-                            ui.label(
-                                RichText::new(format!("{:.0} FPS", self.fps))
-                                    .font(FontId::monospace(12.0))
-                                    .color(ACCENT),
-                            );
-                        });
-                });
+        let open = self.is_open();
+        if open && !self.was_open {
+            self.opened_at = self.now;
+            self.focused_at = self.now;
         }
+        self.was_open = open;
 
-        if settings.show_prompts && !self.open {
-            let badges = active_prompt_badges(settings, self.active_device);
-            let dev_tag = match self.active_device {
-                PromptDevice::KeyboardMouse => "KBM",
-                PromptDevice::Gamepad => "PAD",
-            };
-            egui::Area::new("hp2-prompts".into())
-                .fade_in(false)
-                .anchor(Align2::CENTER_BOTTOM, [0.0, -10.0])
-                .interactable(false)
-                .show(ctx, |ui| {
-                    Frame::NONE
-                        .fill(Color32::from_rgba_unmultiplied(12, 14, 18, 210))
-                        .stroke(Stroke::new(1.0_f32, HAIRLINE))
-                        .corner_radius(CornerRadius::same(6))
-                        .inner_margin(Margin::symmetric(10, 5))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
-                                ui.label(
-                                    RichText::new(dev_tag)
-                                        .font(FontId::monospace(11.0))
-                                        .color(ACCENT),
-                                );
-                                for (action, key) in badges {
-                                    Frame::NONE
-                                        .fill(CONTROL_HOVER)
-                                        .stroke(Stroke::new(1.0_f32, ACCENT_BORDER))
-                                        .corner_radius(CornerRadius::same(3))
-                                        .inner_margin(Margin::symmetric(5, 1))
-                                        .show(ui, |ui| {
-                                            ui.label(
-                                                RichText::new(key)
-                                                    .font(FontId::monospace(10.5))
-                                                    .color(TEXT_PRIMARY),
-                                            );
-                                        });
-                                    ui.label(
-                                        RichText::new(action).size(11.5).color(TEXT_SECONDARY),
-                                    );
-                                }
-                            });
-                        });
-                });
-        }
-
-        if !self.open {
+        if !open {
+            self.play_overlay(ctx, s);
             return false;
         }
-
-        let screen_rect = ctx.screen_rect();
-        let scrim_layer = egui::LayerId::new(egui::Order::Background, "hp2-scrim".into());
-        ctx.layer_painter(scrim_layer)
-            .rect_filled(screen_rect, 0.0, SCRIM);
-
-        let shell_w = (screen_rect.width() - 48.0).clamp(640.0, 980.0);
-        let shell_h = (screen_rect.height() - 48.0).clamp(440.0, 620.0);
-        let shell_rect = egui::Rect::from_center_size(screen_rect.center(), vec2(shell_w, shell_h));
-
-        let mut close_now = false;
-        let mut quit_now = false;
-        let mut reload_now = false;
-
-        egui::Area::new("hp2-global-menu".into())
-            .fade_in(false)
-            .order(egui::Order::Foreground)
-            .fixed_pos(shell_rect.min)
-            .show(ctx, |ui| {
-                Frame::NONE
-                    .fill(SHELL_BG)
-                    .stroke(Stroke::new(
-                        1.0_f32,
-                        Color32::from_rgba_unmultiplied(255, 255, 255, 28),
-                    ))
-                    .corner_radius(CornerRadius::same(RADIUS_SHELL as u8))
-                    .shadow(egui::epaint::Shadow {
-                        offset: [0, 18],
-                        blur: 42,
-                        spread: 0,
-                        color: Color32::from_rgba_unmultiplied(0, 0, 0, 150),
-                    })
-                    .show(ui, |ui| {
-                        ui.set_min_size(shell_rect.size());
-                        ui.set_max_size(shell_rect.size());
-
-                        let footer_h = 44.0;
-                        let body_h = (shell_rect.height() - footer_h).max(200.0);
-
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-
-                            // Docked left sidebar
-                            Frame::NONE
-                                .fill(SIDEBAR_BG)
-                                .corner_radius(CornerRadius {
-                                    nw: RADIUS_SHELL as u8,
-                                    sw: 0,
-                                    ne: 0,
-                                    se: 0,
-                                })
-                                .inner_margin(Margin::symmetric(16, 20))
-                                .show(ui, |ui| {
-                                    let inner_w = SIDEBAR_WIDTH - 32.0;
-                                    ui.set_min_size(vec2(inner_w, body_h - 40.0));
-                                    ui.set_max_size(vec2(inner_w, body_h - 40.0));
-                                    ui.vertical(|ui| {
-                                        let (brand_rect, _) = ui.allocate_exact_size(
-                                            vec2(inner_w, 40.0),
-                                            egui::Sense::hover(),
-                                        );
-                                        draw_crest_mark(
-                                            ui.painter(),
-                                            egui::pos2(
-                                                brand_rect.left() + 10.0,
-                                                brand_rect.center().y,
-                                            ),
-                                            16.0,
-                                            ACCENT,
-                                        );
-                                        ui.painter().text(
-                                            egui::pos2(
-                                                brand_rect.left() + 28.0,
-                                                brand_rect.center().y - 7.0,
-                                            ),
-                                            Align2::LEFT_CENTER,
-                                            "Chamber of Secrets",
-                                            FontId::proportional(14.0),
-                                            TEXT_PRIMARY,
-                                        );
-                                        ui.painter().text(
-                                            egui::pos2(
-                                                brand_rect.left() + 28.0,
-                                                brand_rect.center().y + 9.0,
-                                            ),
-                                            Align2::LEFT_CENTER,
-                                            "HP2-Recompiled",
-                                            FontId::proportional(11.0),
-                                            TEXT_MUTED,
-                                        );
-
-                                        ui.add_space(16.0);
-                                        let (div, _) = ui.allocate_exact_size(
-                                            vec2(inner_w, 1.0),
-                                            egui::Sense::hover(),
-                                        );
-                                        ui.painter().rect_filled(div, 0.0, HAIRLINE);
-                                        ui.add_space(12.0);
-
-                                        ui.spacing_mut().item_spacing.y = 4.0;
-                                        for page in Page::ALL {
-                                            if sidebar_nav_item(
-                                                ui,
-                                                page,
-                                                page_title(page, lang),
-                                                self.active_page == page,
-                                            )
-                                            .clicked()
-                                            {
-                                                self.active_page = page;
-                                                self.focus_idx = 0;
-                                                self.listening_bind = None;
-                                            }
-                                        }
-
-                                        ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
-                                            ui.spacing_mut().item_spacing.y = 4.0;
-                                            if sidebar_action_item(
-                                                ui,
-                                                tr(lang, "Quit game", "Sair do jogo"),
-                                                true,
-                                            )
-                                            .clicked()
-                                            {
-                                                quit_now = true;
-                                            }
-                                            if sidebar_action_item(
-                                                ui,
-                                                tr(lang, "Resume", "Retomar"),
-                                                false,
-                                            )
-                                            .clicked()
-                                            {
-                                                close_now = true;
-                                            }
-                                            ui.add_space(8.0);
-                                            let (div2, _) = ui.allocate_exact_size(
-                                                vec2(inner_w, 1.0),
-                                                egui::Sense::hover(),
-                                            );
-                                            ui.painter().rect_filled(div2, 0.0, HAIRLINE);
-                                        });
-                                    });
-                                });
-
-                            let (vline, _) = ui.allocate_exact_size(
-                                vec2(1.0, body_h),
-                                egui::Sense::hover(),
-                            );
-                            ui.painter().rect_filled(vline, 0.0, HAIRLINE);
-
-                            // Right content pane
-                            let pane_w = (shell_rect.width() - SIDEBAR_WIDTH - 1.0).max(300.0);
-                            Frame::NONE
-                                .fill(SHELL_BG)
-                                .inner_margin(Margin::symmetric(28, 22))
-                                .show(ui, |ui| {
-                                    let inner_w = (pane_w - 56.0).max(240.0);
-                                    let inner_h = (body_h - 44.0).max(160.0);
-                                    ui.set_min_size(vec2(inner_w, inner_h));
-                                    ui.set_max_size(vec2(inner_w, inner_h));
-                                    ui.vertical(|ui| {
-                                        ui.horizontal(|ui| {
-                                            ui.label(
-                                                RichText::new(page_title(self.active_page, lang))
-                                                    .size(22.0)
-                                                    .color(TEXT_PRIMARY),
-                                            );
-                                            ui.with_layout(
-                                                Layout::right_to_left(Align::Center),
-                                                |ui| {
-                                                    let meta = format!(
-                                                        "{}×{} · {}× · {:.0} FPS",
-                                                        settings.width,
-                                                        settings.height,
-                                                        settings.internal_scale,
-                                                        self.fps
-                                                    );
-                                                    ui.label(
-                                                        RichText::new(meta)
-                                                            .font(FontId::monospace(11.5))
-                                                            .color(TEXT_MUTED),
-                                                    );
-                                                    if self.save_notice_frames > 0 {
-                                                        ui.add_space(12.0);
-                                                        ui.label(
-                                                            RichText::new(tr(
-                                                                lang, "Saved", "Salvo",
-                                                            ))
-                                                            .size(11.5)
-                                                            .color(STATUS_OK),
-                                                        );
-                                                    }
-                                                },
-                                            );
-                                        });
-                                        ui.add_space(12.0);
-                                        let (hdiv, _) = ui.allocate_exact_size(
-                                            vec2(inner_w, 1.0),
-                                            egui::Sense::hover(),
-                                        );
-                                        ui.painter().rect_filled(hdiv, 0.0, HAIRLINE);
-                                        ui.add_space(8.0);
-
-                                        ScrollArea::vertical()
-                                            .auto_shrink([false, false])
-                                            .show(ui, |ui| {
-                                                ui.set_width(ui.available_width() - 6.0);
-                                                match self.active_page {
-                                                    Page::Graphics => {
-                                                        changed |= self.render_video_page(
-                                                            ui,
-                                                            settings,
-                                                            window_height,
-                                                            lang,
-                                                        );
-                                                    }
-                                                    Page::Audio => {
-                                                        changed |= self
-                                                            .render_audio_page(ui, settings, lang);
-                                                    }
-                                                    Page::Controls => {
-                                                        changed |= self.render_controls_page(
-                                                            ui, settings, lang,
-                                                        );
-                                                    }
-                                                    Page::Gameplay => {
-                                                        changed |= self.render_gameplay_page(
-                                                            ui, settings, lang,
-                                                        );
-                                                    }
-                                                    Page::Accessibility => {
-                                                        changed |= self.render_accessibility_page(
-                                                            ui, settings, lang,
-                                                        );
-                                                    }
-                                                    Page::System => {
-                                                        let (c, rel) = self.render_system_page(
-                                                            ui,
-                                                            settings,
-                                                            config_path,
-                                                            boot_status,
-                                                            lang,
-                                                        );
-                                                        changed |= c;
-                                                        reload_now |= rel;
-                                                    }
-                                                }
-                                            });
-                                    });
-                                });
-                        });
-
-                        let (fline, _) = ui.allocate_exact_size(
-                            vec2(shell_rect.width(), 1.0),
-                            egui::Sense::hover(),
-                        );
-                        ui.painter().rect_filled(fline, 0.0, HAIRLINE);
-
-                        Frame::NONE
-                            .fill(SIDEBAR_BG)
-                            .corner_radius(CornerRadius {
-                                nw: 0,
-                                ne: 0,
-                                sw: RADIUS_SHELL as u8,
-                                se: RADIUS_SHELL as u8,
-                            })
-                            .inner_margin(Margin::symmetric(20, 10))
-                            .show(ui, |ui| {
-                                ui.set_min_size(vec2(shell_rect.width() - 40.0, footer_h - 21.0));
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 16.0;
-                                    match self.active_device {
-                                        PromptDevice::KeyboardMouse => {
-                                            keycap(ui, "↑↓", tr(lang, "Navigate", "Navegar"));
-                                            keycap(ui, "←→", tr(lang, "Adjust", "Ajustar"));
-                                            keycap(ui, "Enter", tr(lang, "Select", "Selecionar"));
-                                            keycap(ui, "Q / E", tr(lang, "Tabs", "Abas"));
-                                            keycap(ui, "F10", tr(lang, "Close", "Fechar"));
-                                        }
-                                        PromptDevice::Gamepad => {
-                                            keycap(ui, "D-Pad", tr(lang, "Navigate", "Navegar"));
-                                            keycap(ui, "←→", tr(lang, "Adjust", "Ajustar"));
-                                            keycap(ui, "A", tr(lang, "Select", "Selecionar"));
-                                            keycap(ui, "LB / RB", tr(lang, "Tabs", "Abas"));
-                                            keycap(ui, "B", tr(lang, "Close", "Fechar"));
-                                        }
-                                    }
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        let dev_name = match self.active_device {
-                                            PromptDevice::KeyboardMouse => "KBM",
-                                            PromptDevice::Gamepad => "PAD",
-                                        };
-                                        let (dot_r, _) = ui.allocate_exact_size(
-                                            vec2(8.0, 8.0),
-                                            egui::Sense::hover(),
-                                        );
-                                        ui.painter().circle_filled(dot_r.center(), 3.0, STATUS_OK);
-                                        ui.label(
-                                            RichText::new(dev_name)
-                                                .font(FontId::monospace(11.0))
-                                                .color(TEXT_SECONDARY),
-                                        );
-                                    });
-                                });
-                            });
-                    });
-            });
-
-        if close_now {
-            self.open = false;
-            self.listening_bind = None;
-        }
-        if quit_now {
-            self.quit_request = true;
-        }
-        if reload_now {
-            self.reload_request = true;
-        }
-        changed
-    }
-
-    fn render_video_page(
-        &mut self,
-        ui: &mut egui::Ui,
-        settings: &mut Settings,
-        window_height: u32,
-        lang: UiLanguage,
-    ) -> bool {
         let mut changed = false;
-        let f = self.focus_idx;
-
-        section_heading(ui, tr(lang, "Display", "Tela"), 4.0);
-        setting_row(
-            ui,
-            tr(lang, "Display mode", "Modo de tela"),
-            None,
-            f == 0,
-            |ui| {
-                egui::ComboBox::from_id_salt("cb-disp")
-                    .width(180.0)
-                    .selected_text(display_mode_label(settings.display_mode, lang))
-                    .show_ui(ui, |ui| {
-                        for mode in [
-                            DisplayMode::Windowed,
-                            DisplayMode::Borderless,
-                            DisplayMode::Fullscreen,
-                        ] {
-                            changed |= ui
-                                .selectable_value(
-                                    &mut settings.display_mode,
-                                    mode,
-                                    display_mode_label(mode, lang),
-                                )
-                                .changed();
-                        }
-                    });
-            },
-        );
-        setting_row(
-            ui,
-            tr(lang, "Window resolution", "Resolução da janela"),
-            None,
-            f == 1,
-            |ui| {
-                egui::ComboBox::from_id_salt("cb-res")
-                    .width(180.0)
-                    .selected_text(format!("{}×{}", settings.width, settings.height))
-                    .show_ui(ui, |ui| {
-                        for (rw, rh, label) in RES_PRESETS {
-                            if ui
-                                .selectable_label(
-                                    settings.width == rw && settings.height == rh,
-                                    label,
-                                )
-                                .clicked()
-                            {
-                                settings.width = rw;
-                                settings.height = rh;
-                                self.resize_request = Some((rw, rh));
-                                changed = true;
-                            }
-                        }
-                    });
-            },
-        );
-        let scale_lbl = format!(
-            "{}× ({}×{})",
-            settings.internal_scale,
-            640 * settings.internal_scale,
-            480 * settings.internal_scale
-        );
-        setting_row(
-            ui,
-            tr(lang, "Internal resolution", "Resolução interna"),
-            None,
-            f == 2,
-            |ui| {
-                egui::ComboBox::from_id_salt("cb-scale")
-                    .width(180.0)
-                    .selected_text(scale_lbl)
-                    .show_ui(ui, |ui| {
-                        for (sc, label) in [
-                            (1, "1× (640×480)"),
-                            (2, "2× (1280×960)"),
-                            (3, "3× (1920×1440)"),
-                            (4, "4× (2560×1920)"),
-                        ] {
-                            changed |= ui
-                                .selectable_value(&mut settings.internal_scale, sc, label)
-                                .changed();
-                        }
-                    });
-            },
-        );
-        setting_row(
-            ui,
-            tr(lang, "Aspect ratio", "Proporção"),
-            Some(tr(
-                lang,
-                "3D expands Hor+ while menus and FMVs stay 4:3",
-                "3D expande em Hor+; menus e vídeos mantêm 4:3",
-            )),
-            f == 3,
-            |ui| {
-                egui::ComboBox::from_id_salt("cb-aspect")
-                    .width(180.0)
-                    .selected_text(settings.aspect.label())
-                    .show_ui(ui, |ui| {
-                        for mode in [
-                            AspectMode::Standard,
-                            AspectMode::Wide,
-                            AspectMode::Ultrawide,
-                            AspectMode::SuperWide,
-                            AspectMode::Stretch,
-                        ] {
-                            changed |= ui
-                                .selectable_value(&mut settings.aspect, mode, mode.label())
-                                .changed();
-                        }
-                    });
-            },
-        );
-        let smaller_ok = UiScale::smaller_available(window_height);
-        setting_row(
-            ui,
-            tr(lang, "Interface size", "Tamanho da interface"),
-            if smaller_ok {
-                None
+        egui::CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
+            let screen = ui.max_rect();
+            self.backdrop(ui.painter(), screen);
+            // The column rises out of the dark; the scene behind it is there from the first frame.
+            let shown = (((self.now - self.opened_at) / 0.4) as f32).clamp(0.0, 1.0);
+            ui.set_opacity(1.0 - (1.0 - shown).powi(3));
+            let column = self.column(ui.painter(), screen);
+            if self.settings_open {
+                changed = self.settings_view(ui, screen, column, height, s, config, status);
             } else {
-                Some(tr(
-                    lang,
-                    "Smaller requires at least 960px window height",
-                    "Menor requer janela com pelo menos 960px de altura",
-                ))
-            },
-            f == 4,
-            |ui| {
-                egui::ComboBox::from_id_salt("cb-uiscale")
-                    .width(180.0)
-                    .selected_text(ui_scale_label(settings.ui_scale, lang))
-                    .show_ui(ui, |ui| {
-                        for opt in UiScale::ALL {
-                            if opt == UiScale::Smaller && !smaller_ok {
-                                continue;
-                            }
-                            changed |= ui
-                                .selectable_value(
-                                    &mut settings.ui_scale,
-                                    opt,
-                                    ui_scale_label(opt, lang),
-                                )
-                                .changed();
-                        }
-                    });
-            },
-        );
-        setting_row(ui, "VSync", None, f == 5, |ui| {
-            changed |= toggle_switch(ui, &mut settings.vsync).changed();
+                self.hub_view(ui, screen, column, s.ui_language);
+            }
         });
-        setting_row(
-            ui,
-            tr(lang, "Show FPS counter", "Mostrar contador de FPS"),
-            None,
-            f == 6,
-            |ui| {
-                changed |= toggle_switch(ui, &mut settings.fps_counter).changed();
-            },
-        );
-
-        section_heading(
-            ui,
-            tr(lang, "Filtering and anti-aliasing", "Filtragem e anti-aliasing"),
-            18.0,
-        );
-        setting_row(
-            ui,
-            tr(lang, "Anisotropic filtering", "Filtragem anisotrópica"),
-            None,
-            f == 7,
-            |ui| {
-                let lbl = if settings.aniso <= 1 {
-                    tr(lang, "Off", "Desligado").to_string()
-                } else {
-                    format!("{}×", settings.aniso)
-                };
-                egui::ComboBox::from_id_salt("cb-aniso")
-                    .width(180.0)
-                    .selected_text(lbl)
-                    .show_ui(ui, |ui| {
-                        for (v, l) in [
-                            (0, tr(lang, "Off", "Desligado")),
-                            (2, "2×"),
-                            (4, "4×"),
-                            (8, "8×"),
-                            (16, "16×"),
-                        ] {
-                            changed |= ui.selectable_value(&mut settings.aniso, v, l).changed();
-                        }
-                    });
-            },
-        );
-        setting_row(
-            ui,
-            tr(lang, "MSAA (hardware)", "MSAA (hardware)"),
-            None,
-            f == 8,
-            |ui| {
-                let lbl = if settings.msaa <= 1 {
-                    tr(lang, "Off", "Desligado").to_string()
-                } else {
-                    format!("{}×", settings.msaa)
-                };
-                egui::ComboBox::from_id_salt("cb-msaa")
-                    .width(180.0)
-                    .selected_text(lbl)
-                    .show_ui(ui, |ui| {
-                        for (v, l) in [(0, tr(lang, "Off", "Desligado")), (2, "2×"), (4, "4×")] {
-                            changed |= ui.selectable_value(&mut settings.msaa, v, l).changed();
-                        }
-                    });
-            },
-        );
-        setting_row(
-            ui,
-            tr(lang, "Post anti-aliasing", "Anti-aliasing pós-processo"),
-            None,
-            f == 9,
-            |ui| {
-                egui::ComboBox::from_id_salt("cb-aa")
-                    .width(180.0)
-                    .selected_text(aa_mode_label(settings.aa_mode, lang))
-                    .show_ui(ui, |ui| {
-                        for m in [AaMode::Off, AaMode::Fxaa, AaMode::Smaa] {
-                            changed |= ui
-                                .selectable_value(&mut settings.aa_mode, m, aa_mode_label(m, lang))
-                                .changed();
-                        }
-                    });
-            },
-        );
-        setting_row(
-            ui,
-            tr(lang, "Upscaler", "Escalonamento"),
-            Some(tr(
-                lang,
-                "FSR 3.1 needs motion vectors; FSR 4.1 needs RDNA4",
-                "FSR 3.1 requer vetores de movimento; FSR 4.1 requer RDNA4",
-            )),
-            f == 10,
-            |ui| {
-                egui::ComboBox::from_id_salt("cb-up")
-                    .width(180.0)
-                    .selected_text(upscaler_label(settings.upscaler, lang))
-                    .show_ui(ui, |ui| {
-                        for m in [UpscalerMode::Off, UpscalerMode::Fsr1] {
-                            changed |= ui
-                                .selectable_value(&mut settings.upscaler, m, upscaler_label(m, lang))
-                                .changed();
-                        }
-                    });
-            },
-        );
-        setting_row(
-            ui,
-            tr(lang, "Sharpen (RCAS)", "Nitidez (RCAS)"),
-            None,
-            f == 11,
-            |ui| {
-                changed |= slider_control(ui, &mut settings.sharpen, 0..=100, "%").changed();
-            },
-        );
-        setting_row(
-            ui,
-            tr(lang, "Stochastic texture tiling", "Texturas estocásticas"),
-            Some(tr(
-                lang,
-                "Breaks visible tile repetition on ground and stone",
-                "Reduz repetição visível em pisos e paredes",
-            )),
-            f == 12,
-            |ui| {
-                changed |= toggle_switch(ui, &mut settings.stochastic_tiling).changed();
-            },
-        );
-        let mut color_base = 13usize;
-        if settings.stochastic_tiling {
-            setting_row(
-                ui,
-                tr(lang, "Stochastic strength", "Intensidade estocástica"),
-                None,
-                f == 13,
-                |ui| {
-                    changed |=
-                        slider_control(ui, &mut settings.stochastic_strength, 0..=100, "%")
-                            .changed();
-                },
-            );
-            color_base = 14;
-        }
-
-        section_heading(ui, tr(lang, "Color", "Cor"), 18.0);
-        setting_row(
-            ui,
-            tr(lang, "Brightness", "Brilho"),
-            None,
-            f == color_base,
-            |ui| {
-                changed |= slider_control(ui, &mut settings.brightness, 0..=100, "").changed();
-            },
-        );
-        setting_row(
-            ui,
-            tr(lang, "Contrast", "Contraste"),
-            None,
-            f == color_base + 1,
-            |ui| {
-                changed |= slider_control(ui, &mut settings.contrast, 0..=100, "").changed();
-            },
-        );
-        setting_row(
-            ui,
-            tr(lang, "Saturation", "Saturação"),
-            None,
-            f == color_base + 2,
-            |ui| {
-                changed |= slider_control(ui, &mut settings.saturation, 0..=200, "").changed();
-            },
-        );
-        setting_row(
-            ui,
-            tr(lang, "Warmth", "Temperatura"),
-            None,
-            f == color_base + 3,
-            |ui| {
-                changed |= slider_control(ui, &mut settings.warmth, 0..=100, "").changed();
-            },
-        );
-        setting_row(
-            ui,
-            tr(lang, "Vignette", "Vinheta"),
-            None,
-            f == color_base + 4,
-            |ui| {
-                changed |= slider_control(ui, &mut settings.vignette, 0..=100, "").changed();
-            },
-        );
-
-        ui.add_space(12.0);
-        setting_row(
-            ui,
-            tr(lang, "Restore video defaults", "Restaurar padrões de vídeo"),
-            None,
-            f == color_base + 5,
-            |ui| {
-                if ui.button(tr(lang, "Reset", "Restaurar")).clicked() {
-                    reset_video_defaults(settings);
-                    changed = true;
-                }
-            },
-        );
         changed
     }
 
-    fn render_audio_page(
-        &mut self,
-        ui: &mut egui::Ui,
-        settings: &mut Settings,
-        lang: UiLanguage,
-    ) -> bool {
-        let mut changed = false;
-        section_heading(ui, tr(lang, "Output", "Saída"), 4.0);
-        setting_row(
-            ui,
-            tr(lang, "5.1 surround output", "Saída surround 5.1"),
-            Some(tr(
-                lang,
-                "Switches between stereo 2.0 and 6-channel mix",
-                "Alterna entre estéreo 2.0 e mixagem de 6 canais",
-            )),
-            self.focus_idx == 0,
-            |ui| {
-                let mut surround = settings.speakers >= 6;
-                if toggle_switch(ui, &mut surround).changed() {
-                    settings.speakers = if surround { 6 } else { 2 };
-                    changed = true;
-                }
-            },
-        );
+    /// The frame counter and the button hints over the running game.
+    fn play_overlay(&self, ctx: &Context, s: &Settings) {
+        let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, "hp2-play".into()));
+        let screen = ctx.screen_rect();
+        if s.fps_counter {
+            let at = screen.right_top() + vec2(-16.0, 12.0);
+            for (d, c) in [(1.5, alpha(INK, 220)), (0.0, GOLD)] {
+                text(&p, at + vec2(d, d), Align2::RIGHT_TOP, format!("{:.0} FPS", self.fps), 18.0, strong(), c);
+            }
+        }
+        if s.show_prompts && self.screen == GameScreen::Playing {
+            let mut right = screen.right_bottom() + vec2(-24.0, -28.0);
+            for (action, key) in active_prompt_badges(s, self.active_device).into_iter().rev() {
+                let action = match action {
+                    "Move" => tr(s.ui_language, "Move", "Mover"),
+                    "Cam" => tr(s.ui_language, "Camera", "Câmera"),
+                    other => other,
+                };
+                right.x -= prompt(&p, right, &key, action, self.active_device == PromptDevice::Gamepad) + 18.0;
+            }
+        }
+    }
 
-        section_heading(ui, tr(lang, "Audio engine", "Motor de áudio"), 18.0);
-        info_row(ui, tr(lang, "Backend", "Backend"), "cpal (PipeWire / ALSA)");
-        info_row(
-            ui,
-            tr(lang, "Sample rate", "Taxa de amostragem"),
-            "48 kHz MCPX APU",
-        );
-        info_row(
-            ui,
-            tr(lang, "Channels", "Canais"),
-            if settings.speakers >= 6 {
-                "5.1 (6 ch)"
+    fn backdrop(&self, p: &Painter, r: Rect) {
+        let t = self.now as f32;
+        let title = matches!(self.screen, GameScreen::Title { .. });
+        if title {
+            if let Some((scene, aspect)) = &self.scene {
+                // The last place played, filling the screen, with a slow breath of movement.
+                let size = vec2(*aspect, 1.0);
+                let zoom = 1.05 + 0.02 * (t * 0.05).sin();
+                let cover = (r.width() / size.x).max(r.height() / size.y) * zoom;
+                let uv = vec2(r.width(), r.height()) / (size * cover);
+                let mid = pos2(0.5 + (1.0 - uv.x) * 0.45 * (t * 0.031).sin(), 0.5);
+                p.image(scene.id(), r, Rect::from_center_size(mid, uv), Color32::WHITE);
+                p.rect_filled(r, 0.0, alpha(INK, 70));
+                shade_down(p, r.with_max_y(r.center().y), alpha(INK, 150), Color32::TRANSPARENT);
+                mist(p, r, t, 0.1);
             } else {
-                "Stereo (2 ch)"
-            },
-        );
-        changed
+                shade_down(p, r, INK, MIDNIGHT);
+                mist(p, r, t, 1.0);
+            }
+        } else {
+            p.rect_filled(r, 0.0, alpha(INK, 60));
+        }
+        shade_down(p, r.with_min_y(r.bottom() - r.height() * 0.45), Color32::TRANSPARENT, alpha(INK, 215));
+        if self.settings_open {
+            p.rect_filled(r, 0.0, alpha(INK, 190));
+        }
+        if self.settings_open {
+            return;
+        }
+        dust(p, r, t, if title { 70 } else { 36 }, 1.0);
     }
 
-    fn render_controls_page(
+    /// The dark column with the logo at its head; returns its rect.
+    fn column(&self, p: &Painter, screen: Rect) -> Rect {
+        let x = screen.left() + (screen.width() * 0.075).clamp(48.0, 150.0);
+        let c = Rect::from_min_max(pos2(x, screen.top()), pos2(x + 320.0, screen.bottom()));
+        p.rect_filled(c, 0.0, alpha(INK, 225));
+        let soft = 34.0;
+        shade_across(p, Rect::from_min_max(c.min - vec2(soft, 0.0), c.left_bottom()), Color32::TRANSPARENT, alpha(INK, 225));
+        shade_across(p, Rect::from_min_max(c.right_top(), c.max + vec2(soft, 0.0)), alpha(INK, 225), Color32::TRANSPARENT);
+        for x in [c.left(), c.right() - 1.0] {
+            let line = Rect::from_min_max(pos2(x, c.top()), pos2(x + 1.0, c.bottom()));
+            shade_down(p, line.with_max_y(c.center().y), Color32::TRANSPARENT, GOLD_DEEP);
+            shade_down(p, line.with_min_y(c.center().y), GOLD_DEEP, Color32::TRANSPARENT);
+        }
+        let mid = pos2(c.center().x, c.top() + 150.0);
+        glow(p, mid, vec2(260.0, 130.0), fade(MIST, 0.32));
+        if let Some(logo) = &self.logo {
+            let w = if self.settings_open { 340.0 } else { 392.0 };
+            let r = Rect::from_center_size(mid, vec2(w, w / LOGO_ASPECT));
+            let shown = ((self.now - self.logo_at) / 0.7) as f32;
+            let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+            // The dark rim the letters have on the game's own title
+            for d in [vec2(-1.0, 0.0), vec2(1.0, 0.0), vec2(0.0, -1.0), vec2(0.5, 1.5)] {
+                p.image(logo.id(), r.translate(d), whole, fade(Color32::BLACK, 0.55 * shown));
+            }
+            p.image(logo.id(), r, whole, fade(Color32::WHITE, shown));
+        }
+        tailpiece(p, pos2(c.center().x, c.bottom() - 40.0), 34.0, GOLD_DEEP);
+        c
+    }
+
+    fn sparkle(&self) -> (f32, f32) {
+        let t = (self.now - self.focused_at) as f32;
+        let ease = |t: f32| 1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3);
+        (0.35 + 0.65 * ease(t / 0.22), ease(t / 0.8))
+    }
+
+    fn hub_view(&mut self, ui: &mut Ui, screen: Rect, column: Rect, l: UiLanguage) {
+        let p = ui.painter().clone();
+        let entries = self.entries();
+        self.hub_focus = self.hub_focus.min(entries.len().saturating_sub(1));
+        let mut y = column.top() + 318.0;
+        if self.asking_exit {
+            let ask = tr(l, "Leave the game?", "Sair do jogo?");
+            text(&p, pos2(column.center().x, y - 14.0), Align2::CENTER_CENTER, ask, 23.0, display(), GOLD);
+            if self.screen == GameScreen::Paused {
+                let line = tr(l, "Anything since your last save is lost.", "O que não foi salvo será perdido.");
+                text(&p, pos2(column.center().x, y + 18.0), Align2::CENTER_CENTER, line, 18.0, FontFamily::Proportional, PARCHMENT_DIM);
+            }
+            y += 48.0;
+        }
+        let mut chosen = None;
+        for (i, e) in entries.iter().enumerate() {
+            let r = Rect::from_min_size(pos2(column.left() + 22.0, y), vec2(column.width() - 44.0, 52.0));
+            let hit = ui.interact(r, ui.id().with(("entry", self.asking_exit, i)), Sense::CLICK);
+            if hit.hovered() && ui.input(|i| i.pointer.is_moving()) && self.hub_focus != i {
+                self.focus_hub(i);
+            }
+            if hit.clicked() {
+                self.focus_hub(i);
+                chosen = Some(*e);
+            }
+            let on = self.hub_focus == i;
+            if on {
+                let (strength, spark) = self.sparkle();
+                gilt_frame(&p, r, strength, spark);
+            }
+            let c = if on { GOLD_LIGHT } else { PARCHMENT };
+            text(&p, r.center(), Align2::CENTER_CENTER, entry_label(*e, l), 22.0, display(), c);
+            y += 64.0;
+        }
+        if let Some(e) = chosen {
+            self.choose(e);
+        }
+
+        let foot = screen.bottom() - 40.0;
+        if matches!(self.screen, GameScreen::Title { .. }) {
+            // The line the game prints on this screen.
+            let line = "© 2002 Electronic Arts Inc. All rights reserved.";
+            text(&p, pos2(column.right() + 48.0, foot), Align2::LEFT_CENTER, line, 16.0, FontFamily::Proportional, PARCHMENT_DIM);
+        }
+        let back = match self.screen {
+            _ if self.asking_exit => Some(tr(l, "Stay", "Ficar")),
+            GameScreen::Paused => Some(tr(l, "Resume", "Voltar ao jogo")),
+            _ => None,
+        };
+        self.prompts(&p, pos2(screen.right() - 40.0, foot), &[
+            ("Esc", "B", back),
+            ("Enter", "A", Some(tr(l, "Select", "Escolher"))),
+        ]);
+    }
+
+    /// Key hints from right to left: (key, pad button, what it does).
+    fn prompts(&self, p: &Painter, mut right: egui::Pos2, hints: &[(&str, &str, Option<&str>)]) {
+        let pad = self.active_device == PromptDevice::Gamepad;
+        for (key, button, label) in hints {
+            if let Some(label) = label {
+                right.x -= prompt(p, right, if pad { button } else { key }, label, pad && button.len() == 1) + 28.0;
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn settings_view(
         &mut self,
-        ui: &mut egui::Ui,
-        settings: &mut Settings,
-        lang: UiLanguage,
+        ui: &mut Ui,
+        screen: Rect,
+        column: Rect,
+        height: u32,
+        s: &mut Settings,
+        config: &Path,
+        status: &str,
     ) -> bool {
-        let mut changed = false;
-        let f = self.focus_idx;
+        let l = s.ui_language;
+        let p = ui.painter().clone();
 
-        section_heading(
-            ui,
-            tr(lang, "Input devices", "Dispositivos de entrada"),
-            4.0,
-        );
-        setting_row(
-            ui,
-            tr(lang, "Use controller (gilrs)", "Usar controle (gilrs)"),
-            None,
-            f == 0,
-            |ui| {
-                changed |= toggle_switch(ui, &mut settings.controller).changed();
-            },
-        );
-        setting_row(
-            ui,
-            tr(lang, "Keyboard and mouse", "Teclado e mouse"),
-            None,
-            f == 1,
-            |ui| {
-                changed |= toggle_switch(ui, &mut settings.kbm).changed();
-            },
-        );
-        setting_row(
-            ui,
-            tr(lang, "Free mouse camera", "Câmera livre com o mouse"),
-            Some(tr(
-                lang,
-                "Click game window to capture cursor; Esc releases",
-                "Clique na janela para capturar o cursor; Esc libera",
-            )),
-            f == 2,
-            |ui| {
-                changed |= toggle_switch(ui, &mut settings.mouse_capture).changed();
-            },
-        );
-        setting_row(ui, tr(lang, "Mouse sensitivity", "Sensibilidade do mouse"), None, f == 3, |ui| {
-            changed |= slider_control(ui, &mut settings.mouse_sensitivity, 1..=100, "").changed();
-        });
-        setting_row(
-            ui,
-            tr(lang, "Invert mouse Y", "Inverter eixo Y do mouse"),
-            None,
-            f == 4,
-            |ui| {
-                changed |= toggle_switch(ui, &mut settings.mouse_invert_y).changed();
-            },
-        );
-
-        section_heading(ui, tr(lang, "Prompts and feel", "Ícones e resposta"), 18.0);
-        setting_row(
-            ui,
-            tr(lang, "On-screen button prompts", "Atalhos na tela"),
-            None,
-            f == 5,
-            |ui| {
-                changed |= toggle_switch(ui, &mut settings.show_prompts).changed();
-            },
-        );
-        setting_row(
-            ui,
-            tr(
-                lang,
-                "Auto-switch prompts (KBM ↔ PAD)",
-                "Alternar atalhos automaticamente",
-            ),
-            None,
-            f == 6,
-            |ui| {
-                changed |= toggle_switch(ui, &mut settings.prompt_auto_switch).changed();
-            },
-        );
-        setting_row(
-            ui,
-            tr(lang, "Left stick deadzone", "Zona morta esq."),
-            None,
-            f == 7,
-            |ui| {
-                changed |= slider_control(ui, &mut settings.deadzone_left, 0..=90, "%").changed();
-            },
-        );
-        setting_row(
-            ui,
-            tr(lang, "Right stick deadzone", "Zona morta dir."),
-            None,
-            f == 8,
-            |ui| {
-                changed |= slider_control(ui, &mut settings.deadzone_right, 0..=90, "%").changed();
-            },
-        );
-        setting_row(ui, tr(lang, "Vibration", "Vibração"), None, f == 9, |ui| {
-            changed |= toggle_switch(ui, &mut settings.vibration).changed();
-        });
-        setting_row(
-            ui,
-            tr(lang, "Vibration strength", "Intensidade da vibração"),
-            None,
-            f == 10,
-            |ui| {
-                changed |=
-                    slider_control(ui, &mut settings.vibration_strength, 0..=200, "%").changed();
-            },
-        );
-        setting_row(
-            ui,
-            tr(lang, "Movement pace", "Ritmo de movimento"),
-            None,
-            f == 11,
-            |ui| {
-                egui::ComboBox::from_id_salt("cb-move")
-                    .width(160.0)
-                    .selected_text(move_mode_label(settings.move_mode, lang))
-                    .show_ui(ui, |ui| {
-                        for m in [MoveMode::SlowWalk, MoveMode::Walk, MoveMode::Run] {
-                            changed |= ui
-                                .selectable_value(
-                                    &mut settings.move_mode,
-                                    m,
-                                    move_mode_label(m, lang),
-                                )
-                                .changed();
-                        }
-                    });
-            },
-        );
-
-        section_heading(ui, tr(lang, "Key bindings", "Mapeamento de teclas"), 18.0);
-        setting_row(
-            ui,
-            tr(lang, "Default bindings", "Padrão das teclas"),
-            None,
-            f == 12,
-            |ui| {
-                if ui
-                    .button(tr(lang, "Reset defaults", "Restaurar padrão"))
-                    .clicked()
-                {
-                    settings.keys = DEFAULT_KEYS;
-                    self.listening_bind = None;
-                    changed = true;
-                }
-            },
-        );
-        if self.listening_bind.is_some() {
-            ui.add_space(4.0);
-            ui.label(
-                RichText::new(tr(
-                    lang,
-                    "Press any key or mouse button (Esc cancels)",
-                    "Pressione uma tecla ou botão do mouse (Esc cancela)",
-                ))
-                .size(12.0)
-                .color(ACCENT),
+        // Chapters
+        let mut turn_to = None;
+        for (i, page) in Page::ALL.iter().enumerate() {
+            let r = Rect::from_min_size(
+                pos2(column.left() + 22.0, column.top() + 318.0 + 58.0 * i as f32),
+                vec2(column.width() - 44.0, 48.0),
             );
+            let hit = ui.interact(r, ui.id().with(("chapter", i)), Sense::CLICK);
+            if hit.clicked() {
+                turn_to = Some(i);
+            }
+            let on = self.page == i;
+            if on {
+                for y in [r.top(), r.bottom() - 4.0] {
+                    rail(&p, pos2(r.left(), y), r.right(), true);
+                }
+            }
+            let c = if on || hit.hovered() { GOLD_LIGHT } else { PARCHMENT_DIM };
+            text(&p, r.center(), Align2::CENTER_CENTER, page_title(*page, l), 20.0, display(), c);
         }
-        ui.add_space(4.0);
-        for i in 0..KEY_BINDS {
-            let focused = f == 13 + i;
-            let listening = self.listening_bind == Some(i);
-            setting_row(ui, key_bind_label(i, lang), None, focused, |ui| {
-                let txt = if listening {
-                    tr(lang, "Listening...", "Aguardando...").to_string()
-                } else {
-                    vk_name(settings.keys[i])
-                };
-                let btn = egui::Button::new(
-                    RichText::new(txt)
-                        .font(FontId::monospace(12.0))
-                        .color(if listening { ACCENT } else { TEXT_PRIMARY }),
-                )
-                .fill(if listening { ACCENT_SOFT } else { CONTROL_BG })
-                .stroke(Stroke::new(
-                    1.0_f32,
-                    if listening { ACCENT_BORDER } else { HAIRLINE },
-                ))
-                .corner_radius(CornerRadius::same(RADIUS_CONTROL as u8))
-                .min_size(vec2(108.0, 26.0));
-                if ui.add(btn).clicked() {
-                    self.listening_bind = Some(i);
-                }
-            });
+        if let Some(i) = turn_to {
+            self.page = i;
+            self.turn_page(0);
         }
-        changed
-    }
 
-    fn render_gameplay_page(
-        &mut self,
-        ui: &mut egui::Ui,
-        settings: &mut Settings,
-        lang: UiLanguage,
-    ) -> bool {
+        // The page, between the game's gold rails
+        let left = column.right() + 64.0;
+        let right = (screen.right() - 48.0).min(left + 980.0);
+        let (top, bottom) = (screen.top() + 116.0, screen.bottom() - 158.0);
+        let title = page_title(Page::ALL[self.page], l);
+        text(&p, pos2(left, top - 22.0), Align2::LEFT_BOTTOM, title, 38.0, display(), GOLD);
+        rail(&p, pos2(left - 22.0, top), right + 22.0, false);
+        rail(&p, pos2(left - 22.0, bottom), right + 22.0, false);
+        for y in [top, bottom] {
+            for x in [left - 22.0, right + 22.0] {
+                star(&p, pos2(x, y + 2.0), 11.0, GOLD_LIGHT);
+            }
+        }
+
+        let rows = self.rows(s, height, status, config);
+        self.focus = self.focus.min(rows.len() - 1);
         let mut changed = false;
-        section_heading(ui, tr(lang, "Flow", "Ritmo"), 4.0);
-        setting_row(
-            ui,
-            tr(lang, "Skip startup logo movies", "Pular vídeos de abertura"),
-            None,
-            self.focus_idx == 0,
-            |ui| {
-                changed |= toggle_switch(ui, &mut settings.intro_skip).changed();
-            },
-        );
-        setting_row(
-            ui,
-            tr(lang, "Fast-forward cutscenes", "Avançar cenas (Start/Back)"),
-            None,
-            self.focus_idx == 1,
-            |ui| {
-                changed |= toggle_switch(ui, &mut settings.cutscene_skip).changed();
-            },
-        );
-        changed
-    }
-
-    fn render_accessibility_page(
-        &mut self,
-        ui: &mut egui::Ui,
-        settings: &mut Settings,
-        lang: UiLanguage,
-    ) -> bool {
-        let mut changed = false;
-        section_heading(ui, tr(lang, "Color vision", "Visão de cores"), 4.0);
-        setting_row(
-            ui,
-            tr(lang, "Color-blind filter", "Filtro de daltonismo"),
-            None,
-            self.focus_idx == 0,
-            |ui| {
-                egui::ComboBox::from_id_salt("cb-blind")
-                    .width(180.0)
-                    .selected_text(colorblind_label(settings.colorblind, lang))
-                    .show_ui(ui, |ui| {
-                        for m in [
-                            ColorBlindMode::Off,
-                            ColorBlindMode::Protanopia,
-                            ColorBlindMode::Deuteranopia,
-                            ColorBlindMode::Tritanopia,
-                        ] {
-                            changed |= ui
-                                .selectable_value(
-                                    &mut settings.colorblind,
-                                    m,
-                                    colorblind_label(m, lang),
-                                )
-                                .changed();
-                        }
-                    });
-            },
-        );
-        setting_row(
-            ui,
-            tr(lang, "Filter strength", "Intensidade do filtro"),
-            None,
-            self.focus_idx == 1,
-            |ui| {
-                changed |=
-                    slider_control(ui, &mut settings.colorblind_strength, 0..=100, "%").changed();
-            },
-        );
-        changed
-    }
-
-    fn render_system_page(
-        &mut self,
-        ui: &mut egui::Ui,
-        settings: &mut Settings,
-        config_path: &Path,
-        boot_status: &str,
-        lang: UiLanguage,
-    ) -> (bool, bool) {
-        let mut changed = false;
-        let mut reload = false;
-        let f = self.focus_idx;
-
-        section_heading(ui, tr(lang, "Interface", "Interface"), 4.0);
-        setting_row(
-            ui,
-            tr(lang, "Menu language", "Idioma do menu"),
-            None,
-            f == 0,
-            |ui| {
-                egui::ComboBox::from_id_salt("cb-lang")
-                    .width(180.0)
-                    .selected_text(match settings.ui_language {
-                        UiLanguage::En => "English",
-                        UiLanguage::PtBr => "Português (BR)",
-                    })
-                    .show_ui(ui, |ui| {
-                        changed |= ui
-                            .selectable_value(&mut settings.ui_language, UiLanguage::En, "English")
-                            .changed();
-                        changed |= ui
-                            .selectable_value(
-                                &mut settings.ui_language,
-                                UiLanguage::PtBr,
-                                "Português (BR)",
-                            )
-                            .changed();
-                    });
-            },
-        );
-
-        section_heading(ui, tr(lang, "Session", "Sessão"), 18.0);
-        info_row(ui, tr(lang, "Status", "Estado"), boot_status);
-        info_row(
-            ui,
-            tr(lang, "Internal render", "Renderização interna"),
-            &format!(
-                "{}× ({}×{})",
-                settings.internal_scale,
-                640 * settings.internal_scale,
-                480 * settings.internal_scale
-            ),
-        );
-        info_row(
-            ui,
-            tr(lang, "Aspect ratio", "Proporção"),
-            settings.aspect.label(),
-        );
-        info_row(
-            ui,
-            tr(lang, "Config file", "Arquivo de config"),
-            &config_path.display().to_string(),
-        );
-
-        section_heading(ui, tr(lang, "Configuration", "Configuração"), 18.0);
-        setting_row(
-            ui,
-            tr(lang, "Reload from disk", "Recarregar do disco"),
-            Some(tr(
-                lang,
-                "Discard unsaved edits and re-read hpcos.toml",
-                "Descarta alterações e relê o hpcos.toml",
-            )),
-            f == 1,
-            |ui| {
-                if ui.button(tr(lang, "Reload", "Recarregar")).clicked() {
-                    reload = true;
+        let body = Rect::from_min_max(pos2(left - 22.0, top + 10.0), pos2(right + 22.0, bottom - 6.0));
+        let mut body_ui = ui.new_child(egui::UiBuilder::new().max_rect(body).id_salt(("page", self.page)));
+        ScrollArea::vertical().auto_shrink([false, false]).show(&mut body_ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for (i, row) in rows.iter().enumerate() {
+                if let Some(section) = row.section {
+                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), if i == 0 { 48.0 } else { 68.0 }), Sense::hover());
+                    let at = r.left_bottom() + vec2(22.0, -10.0);
+                    text(ui.painter(), at, Align2::LEFT_BOTTOM, section, 18.0, display(), GOLD);
                 }
-            },
-        );
-        setting_row(
-            ui,
-            tr(lang, "Reset all settings", "Restaurar todas as configurações"),
-            Some(tr(
-                lang,
-                "Restores factory defaults across all pages",
-                "Restaura os padrões originais em todas as abas",
-            )),
-            f == 2,
-            |ui| {
-                if ui.button(tr(lang, "Reset all", "Restaurar tudo")).clicked() {
-                    *settings = Settings::default();
-                    changed = true;
+                changed |= self.row(ui, i, row, s, l);
+            }
+            ui.add_space(12.0);
+        });
+        let last = Rect::from_min_max(pos2(left - 22.0, bottom - 36.0), pos2(right + 6.0, bottom));
+        shade_down(&p, last, Color32::TRANSPARENT, INK);
+
+        // What the chosen row does
+        let row = &rows[self.focus];
+        let help = if self.listening_bind.is_some() {
+            tr(l, "Press the new key or mouse button. Esc keeps the old one.", "Pressione a nova tecla ou botão do mouse. Esc mantém a atual.")
+        } else {
+            row.help
+        };
+        let galley = p.layout(help.to_owned(), egui::FontId::proportional(21.0), PARCHMENT, right - left);
+        p.galley(pos2(left, bottom + 20.0), galley, PARCHMENT);
+
+        let foot = screen.bottom() - 40.0;
+        if self.saved_at.is_some_and(|at| self.now - at < 2.5) {
+            text(&p, pos2(left, foot), Align2::LEFT_CENTER, tr(l, "Saved", "Salvo"), 18.0, FontFamily::Proportional, GOLD);
+        }
+        let act = match row.kind {
+            Kind::Action { verb, .. } => Some(verb),
+            Kind::Bind { .. } => Some(tr(l, "New key", "Nova tecla")),
+            _ => None,
+        };
+        self.prompts(&p, pos2(screen.right() - 40.0, foot), &[
+            ("Esc", "B", Some(tr(l, "Back", "Voltar"))),
+            ("Q  E", "LB  RB", Some(tr(l, "Chapter", "Capítulo"))),
+            ("Enter", "A", act),
+        ]);
+        changed
+    }
+
+    fn row(&mut self, ui: &mut Ui, i: usize, row: &Row, s: &mut Settings, l: UiLanguage) -> bool {
+        let (full, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::hover());
+        let r = full.shrink2(vec2(8.0, 2.0));
+        let hit = ui.interact(r, ui.id().with(("row", i)), Sense::CLICK | Sense::DRAG);
+        let p = ui.painter().clone();
+        let on = self.focus == i;
+        if row.selectable() && !on && (hit.clicked() || hit.dragged() || (hit.hovered() && ui.input(|i| i.pointer.is_moving()))) {
+            self.focus_row(i);
+        }
+        if on {
+            if std::mem::take(&mut self.scroll_to_focus) {
+                // Room for the heading above and the next row below.
+                ui.scroll_to_rect(full.expand2(vec2(0.0, 70.0)), None);
+            }
+            let (strength, spark) = self.sparkle();
+            gilt_frame(&p, r, strength, spark);
+        } else {
+            p.hline((r.left() + 14.0)..=(r.right() - 14.0), full.bottom(), (1.0, alpha(GOLD_DEEP, 70)));
+        }
+        let (name, value) = if on { (GOLD_LIGHT, PARCHMENT) } else { (PARCHMENT, PARCHMENT_DIM) };
+        let mid = r.center().y;
+        text(&p, pos2(r.left() + 14.0, mid), Align2::LEFT_CENTER, &row.name, 21.0, FontFamily::Proportional, name);
+        let right = r.right() - 40.0;
+        let chevron = |x: f32, dir: f32| {
+            let pts = [pos2(x - 3.0 * dir, mid - 6.0), pos2(x + 3.0 * dir, mid), pos2(x - 3.0 * dir, mid + 6.0)];
+            p.add(egui::Shape::line(pts.to_vec(), egui::Stroke::new(2.0_f32, GOLD)));
+        };
+        let pointer = hit.interact_pointer_pos();
+        match &row.kind {
+            Kind::Choice { options, cur, .. } => {
+                let shown = text(&p, pos2(right, mid), Align2::RIGHT_CENTER, &options[*cur], 21.0, FontFamily::Proportional, value);
+                if on {
+                    chevron(right + 18.0, 1.0);
+                    chevron(shown.left() - 18.0, -1.0);
                 }
-            },
-        );
-        (changed, reload)
+                if hit.clicked() {
+                    let back = pointer.is_some_and(|at| at.x > shown.left() - 36.0 && at.x < shown.left());
+                    return self.change(row, s, if back { -1 } else { 1 }, true);
+                }
+            }
+            Kind::Slider { val, min, max, unit, set, .. } => {
+                text(&p, pos2(right, mid), Align2::RIGHT_CENTER, format!("{val}{unit}"), 21.0, FontFamily::Proportional, value);
+                let track = Rect::from_min_max(pos2(right - 292.0, mid - 1.5), pos2(right - 72.0, mid + 1.5));
+                let part = (*val - *min) as f32 / (*max - *min) as f32;
+                let x = track.left() + track.width() * part;
+                p.rect_filled(track, 1.5, alpha(GOLD_DEEP, 130));
+                p.rect_filled(track.with_max_x(x), 1.5, GOLD);
+                star(&p, pos2(x, mid), if on { 12.0 } else { 9.0 }, if on { GOLD_LIGHT } else { GOLD });
+                if let Some(at) = pointer.filter(|at| at.x > track.left() - 14.0 && at.x < track.right() + 14.0) {
+                    let part = ((at.x - track.left()) / track.width()).clamp(0.0, 1.0);
+                    let new = *min + (part * (*max - *min) as f32).round() as u32;
+                    if new != *val {
+                        set(s, new);
+                        return true;
+                    }
+                }
+            }
+            Kind::Action { verb, .. } => {
+                text(&p, pos2(right, mid), Align2::RIGHT_CENTER, verb, 21.0, strong(), GOLD);
+                if hit.clicked() {
+                    return self.change(row, s, 1, true);
+                }
+            }
+            Kind::Bind { slot, key } => {
+                let waiting = self.listening_bind == Some(*slot);
+                let shown = if waiting { tr(l, "Press a key", "Pressione") } else { key.as_str() };
+                text(&p, pos2(right, mid), Align2::RIGHT_CENTER, shown, 20.0, strong(), if waiting { GOLD_LIGHT } else { value });
+                if hit.clicked() {
+                    self.listening_bind = Some(*slot);
+                }
+            }
+            Kind::Info(shown) => {
+                text(&p, pos2(right, mid), Align2::RIGHT_CENTER, shown, 19.0, FontFamily::Proportional, PARCHMENT_FAINT);
+            }
+        }
+        false
     }
 }
 
-/// Global in-game overlay menu (inspired by HPEngine's calm, scaled, controller-first UX)
-/// plus the live LCS/VCS-style keycap prompt strip during gameplay.
+/// The menus on the window: egui's state, its renderer, and what the host asks and is asked.
 pub struct SettingsOverlay {
     ctx: Context,
     winit_state: WinitState,
@@ -1714,21 +748,48 @@ impl SettingsOverlay {
         let viewport_id = ctx.viewport_id();
         let winit_state = WinitState::new(ctx.clone(), viewport_id, window, None, None, None);
         let renderer = Renderer::new(device, format, None, 1, false);
-        Self {
-            ctx,
-            winit_state,
-            renderer,
-            menu: MenuState::default(),
-            settings_dirty: false,
-        }
+        Self { ctx, winit_state, renderer, menu: MenuState::default(), settings_dirty: false }
     }
 
     pub fn is_open(&self) -> bool {
-        self.menu.open
+        self.menu.is_open()
+    }
+
+    /// The settings are over a running game, which has no pause of its own up.
+    pub fn stops_the_game(&self) -> bool {
+        self.menu.settings_open && !self.menu.hub_open()
+    }
+
+    /// The title's own entries are up, with nothing over them.
+    pub fn on_title(&self) -> bool {
+        matches!(self.menu.screen, GameScreen::Title { .. }) && !self.menu.settings_open && !self.menu.asking_exit
     }
 
     pub fn is_listening(&self) -> bool {
         self.menu.listening_bind.is_some()
+    }
+
+    pub fn set_screen(&mut self, screen: GameScreen) {
+        self.menu.set_screen(screen);
+    }
+
+    /// The game's title lettering, cut out of its own screen.
+    pub fn set_logo(&mut self, image: ColorImage) {
+        self.menu.logo = Some(self.ctx.load_texture("logo", image, egui::TextureOptions::LINEAR));
+        self.menu.logo_at = self.menu.now;
+    }
+
+    pub fn has_logo(&self) -> bool {
+        self.menu.logo.is_some()
+    }
+
+    /// The last place played, shown behind the title: a 4:3 frame of what was seen at `aspect`.
+    pub fn set_scene(&mut self, image: ColorImage, aspect: f32) {
+        self.menu.scene = Some((self.ctx.load_texture("scene", image, egui::TextureOptions::LINEAR), aspect));
+    }
+
+    pub fn take_command(&mut self) -> Option<GameCommand> {
+        self.menu.command.take()
     }
 
     pub fn set_fps(&mut self, fps: f32) {
@@ -1756,45 +817,40 @@ impl SettingsOverlay {
     }
 
     pub fn handle_event(&mut self, window: &Window, event: &WindowEvent) -> bool {
-        if !self.menu.open || self.menu.listening_bind.is_some() {
+        if !self.menu.is_open() || self.menu.listening_bind.is_some() {
             return false;
         }
         self.winit_state.on_window_event(window, event).consumed
     }
 
     pub fn push_nav(&mut self, action: MenuNavAction) {
-        if self.menu.open {
+        if self.menu.is_open() {
             self.menu.pending_nav.push_back(action);
         }
     }
 
     pub fn finish_rebind(&mut self, settings: &mut Settings, vk: u32, config_path: &Path) -> bool {
-        if let Some(slot) = self.menu.listening_bind.take() {
-            if slot < KEY_BINDS {
-                settings.keys[slot] = vk;
-                let _ = settings.save_to(config_path);
-                self.settings_dirty = true;
-                self.menu.save_notice_frames = 180;
-            }
-            return true;
+        let Some(slot) = self.menu.listening_bind.take() else { return false };
+        if slot < KEY_BINDS {
+            settings.keys[slot] = vk;
+            self.save(settings, config_path);
         }
-        false
+        true
     }
 
-    pub fn toggle(&mut self) {
-        self.menu.open = !self.menu.open;
-        self.menu.pending_nav.clear();
-        if !self.menu.open {
-            self.menu.listening_bind = None;
+    fn save(&mut self, settings: &Settings, path: &Path) {
+        self.settings_dirty = true;
+        match settings.save_to(path) {
+            Ok(()) => self.menu.saved_at = Some(self.menu.now),
+            Err(e) => eprintln!("[MENU] settings not saved to {}: {e}", path.display()),
         }
     }
 
-    pub fn cancel_rebind_or_close(&mut self) {
-        if self.menu.listening_bind.is_some() {
-            self.menu.listening_bind = None;
+    pub fn toggle_settings(&mut self) {
+        if self.menu.settings_open {
+            self.menu.close_settings();
         } else {
-            self.menu.open = false;
-            self.menu.pending_nav.clear();
+            self.menu.open_settings();
         }
     }
 
@@ -1812,34 +868,24 @@ impl SettingsOverlay {
         config_path: &Path,
         boot_status: &str,
     ) {
-        if !self.menu.open && !settings.fps_counter && !settings.show_prompts {
+        if !self.menu.is_open() && !settings.fps_counter && !settings.show_prompts {
+            self.menu.was_open = false;
             return;
         }
-        let ui_factor = settings.ui_scale.factor(height);
-        self.ctx.set_zoom_factor(ui_factor);
-        if self.menu.save_notice_frames > 0 {
-            self.menu.save_notice_frames -= 1;
-        }
+        self.ctx.set_zoom_factor(zoom(settings, height, window.scale_factor() as f32));
 
         let mut changed = self.menu.process_nav_queue(settings, height);
-        let raw_input: RawInput = self.winit_state.take_egui_input(window);
+        let raw_input = self.winit_state.take_egui_input(window);
         let full_output = self.ctx.run(raw_input, |ctx| {
             changed |= self.menu.build_ui(ctx, height, settings, config_path, boot_status);
         });
-
         if changed {
             settings.smaa = settings.aa_mode == AaMode::Smaa;
-            self.settings_dirty = true;
-            if settings.save_to(config_path).is_ok() {
-                self.menu.save_notice_frames = 180;
-            }
+            self.save(settings, config_path);
         }
 
-        self.winit_state
-            .handle_platform_output(window, full_output.platform_output);
-        let primitives = self
-            .ctx
-            .tessellate(full_output.shapes, full_output.pixels_per_point);
+        self.winit_state.handle_platform_output(window, full_output.platform_output);
+        let primitives = self.ctx.tessellate(full_output.shapes, full_output.pixels_per_point);
         for (id, delta) in &full_output.textures_delta.set {
             self.renderer.update_texture(device, queue, *id, delta);
         }
@@ -1847,373 +893,59 @@ impl SettingsOverlay {
             size_in_pixels: [width, height],
             pixels_per_point: full_output.pixels_per_point,
         };
-        self.renderer
-            .update_buffers(device, queue, encoder, &primitives, &screen);
-        {
-            let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("hp2-egui-pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                occlusion_query_set: None,
-                timestamp_writes: None,
-            });
-            let mut pass = pass.forget_lifetime();
-            self.renderer.render(&mut pass, &primitives, &screen);
-        }
+        self.renderer.update_buffers(device, queue, encoder, &primitives, &screen);
+        paint(&mut self.renderer, encoder, view, &primitives, &screen);
         for id in &full_output.textures_delta.free {
             self.renderer.free_texture(id);
         }
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn nav_stepping_wraps_and_clamps() {
-        assert_eq!(step_index(0, 6, -1), 5);
-        assert_eq!(step_index(5, 6, 1), 0);
-        let mut s = Settings::default();
-        assert!(cycle_slice(
-            &[UiScale::Smaller, UiScale::Standard, UiScale::Larger],
-            &mut s.ui_scale,
-            1
-        ));
-        assert_eq!(s.ui_scale, UiScale::Larger);
-        assert!(step_u32(&mut s.mouse_sensitivity, 100, 1, 100));
-        assert_eq!(s.mouse_sensitivity, 100);
-        assert!(!step_u32(&mut s.mouse_sensitivity, 5, 1, 100));
-    }
-
-    #[test]
-    fn menu_nav_switches_tabs_and_adjusts_values() {
-        let mut m = MenuState::default();
-        m.open = true;
-        let mut s = Settings::default();
-        m.pending_nav.push_back(MenuNavAction::NextTab);
-        m.pending_nav.push_back(MenuNavAction::Confirm);
-        let changed = m.process_nav_queue(&mut s, 720);
-        assert!(changed);
-        assert_eq!(m.active_page, Page::Audio);
-        assert_eq!(s.speakers, 6);
-        m.pending_nav.push_back(MenuNavAction::Back);
-        m.process_nav_queue(&mut s, 720);
-        assert!(!m.open);
-    }
-
-    #[test]
-    #[ignore = "requires live Vulkan GPU adapter and /tmp/hp2_row_tut/screen_94s.ppm"]
-    fn render_all_menu_tabs_offscreen() {
-        let ppm_path = "/tmp/hp2_row_tut/screen_94s.ppm";
-        let ppm = std::fs::read(ppm_path).expect("missing Burrow reference PPM");
-        let (mut nl, mut pos, mut header_end, mut dims) = (0usize, 0usize, 0usize, (0u32, 0u32));
-        while pos < ppm.len() {
-            if ppm[pos] == b'\n' {
-                nl += 1;
-                if nl == 2 {
-                    let s = std::str::from_utf8(&ppm[header_end..pos]).unwrap();
-                    let mut it = s.split_whitespace();
-                    dims = (
-                        it.next().unwrap().parse().unwrap(),
-                        it.next().unwrap().parse().unwrap(),
-                    );
-                } else if nl == 3 {
-                    pos += 1;
-                    break;
-                }
-                header_end = pos + 1;
-            }
-            pos += 1;
-        }
-        let (sw, sh) = dims;
-        let bg_rgb = &ppm[pos..];
-
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::VULKAN,
-            ..Default::default()
-        });
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: None,
-            force_fallback_adapter: false,
-        }))
-        .expect("vulkan adapter");
-        let (device, queue) = pollster::block_on(
-            adapter.request_device(&wgpu::DeviceDescriptor::default(), None),
-        )
-        .expect("device");
-
-        let out_dir = "/tmp/hp2_global_menu";
-        std::fs::create_dir_all(out_dir).unwrap();
-        let format = wgpu::TextureFormat::Rgba8Unorm;
-
-        let mut base = Settings::default();
-        base.width = 2560;
-        base.height = 1440;
-        base.aspect = AspectMode::Ultrawide;
-        base.internal_scale = 4;
-        base.msaa = 2;
-        base.aniso = 4;
-        base.aa_mode = AaMode::Fxaa;
-        base.stochastic_tiling = true;
-        base.fps_counter = true;
-
-        let cases: [(&str, u32, u32, Page, UiLanguage, UiScale, PromptDevice, usize); 9] = [
-            (
-                "video_1280",
-                1280,
-                720,
-                Page::Graphics,
-                UiLanguage::En,
-                UiScale::Standard,
-                PromptDevice::KeyboardMouse,
-                3,
-            ),
-            (
-                "video_uw",
-                1920,
-                820,
-                Page::Graphics,
-                UiLanguage::En,
-                UiScale::Standard,
-                PromptDevice::Gamepad,
-                4,
-            ),
-            (
-                "video_ptbr_large",
-                1280,
-                720,
-                Page::Graphics,
-                UiLanguage::PtBr,
-                UiScale::Larger,
-                PromptDevice::KeyboardMouse,
-                0,
-            ),
-            (
-                "audio",
-                1280,
-                720,
-                Page::Audio,
-                UiLanguage::En,
-                UiScale::Standard,
-                PromptDevice::KeyboardMouse,
-                0,
-            ),
-            (
-                "controls",
-                1280,
-                720,
-                Page::Controls,
-                UiLanguage::En,
-                UiScale::Standard,
-                PromptDevice::Gamepad,
-                2,
-            ),
-            (
-                "gameplay",
-                1280,
-                720,
-                Page::Gameplay,
-                UiLanguage::En,
-                UiScale::Standard,
-                PromptDevice::KeyboardMouse,
-                0,
-            ),
-            (
-                "accessibility",
-                1280,
-                720,
-                Page::Accessibility,
-                UiLanguage::En,
-                UiScale::Standard,
-                PromptDevice::KeyboardMouse,
-                0,
-            ),
-            (
-                "system",
-                1280,
-                720,
-                Page::System,
-                UiLanguage::PtBr,
-                UiScale::Standard,
-                PromptDevice::Gamepad,
-                1,
-            ),
-            (
-                "hud_closed",
-                1280,
-                720,
-                Page::Graphics,
-                UiLanguage::En,
-                UiScale::Standard,
-                PromptDevice::KeyboardMouse,
-                0,
-            ),
-        ];
-
-        for (name, w, h, page, lang, scale, dev, focus) in cases {
-            let mut s = base.clone();
-            s.ui_language = lang;
-            s.ui_scale = scale;
-
-            let mut bg_rgba = vec![0u8; (w * h * 4) as usize];
-            for y in 0..h {
-                let sy = (y as usize * sh as usize / h as usize).min(sh as usize - 1);
-                for x in 0..w {
-                    let sx = (x as usize * sw as usize / w as usize).min(sw as usize - 1);
-                    let src_i = (sy * sw as usize + sx) * 3;
-                    let dst_i = (y as usize * w as usize + x as usize) * 4;
-                    bg_rgba[dst_i] = bg_rgb[src_i];
-                    bg_rgba[dst_i + 1] = bg_rgb[src_i + 1];
-                    bg_rgba[dst_i + 2] = bg_rgb[src_i + 2];
-                    bg_rgba[dst_i + 3] = 255;
-                }
-            }
-
-            let target = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("menu-shot"),
-                size: wgpu::Extent3d {
-                    width: w,
-                    height: h,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::COPY_DST
-                    | wgpu::TextureUsages::COPY_SRC,
-                view_formats: &[],
-            });
-            queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &target,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                &bg_rgba,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(w * 4),
-                    rows_per_image: Some(h),
-                },
-                wgpu::Extent3d {
-                    width: w,
-                    height: h,
-                    depth_or_array_layers: 1,
-                },
-            );
-            let tview = target.create_view(&wgpu::TextureViewDescriptor::default());
-
-            let ctx = Context::default();
-            configure_theme(&ctx);
-            ctx.set_zoom_factor(scale.factor(h));
-            let mut renderer = Renderer::new(&device, format, None, 1, false);
-            let mut menu = MenuState {
-                open: name != "hud_closed",
-                active_page: page,
-                focus_idx: focus,
-                fps: 60.0,
-                active_device: dev,
-                save_notice_frames: if name == "system" { 120 } else { 0 },
-                ..Default::default()
-            };
-
-            let z = scale.factor(h);
-            let raw = RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    vec2(w as f32 / z, h as f32 / z),
-                )),
-                ..Default::default()
-            };
-            // Warm up 2 passes so egui layout sizes settle (ScrollArea/ComboBox).
-            let mut full_output = ctx.run(raw.clone(), |c| {
-                menu.build_ui(c, h, &mut s, Path::new("hpcos.toml"), "Vulkan NV2A | flips=1840");
-            });
-            for (id, delta) in &full_output.textures_delta.set {
-                renderer.update_texture(&device, &queue, *id, delta);
-            }
-            full_output = ctx.run(raw, |c| {
-                menu.build_ui(c, h, &mut s, Path::new("hpcos.toml"), "Vulkan NV2A | flips=1840");
-            });
-            let primitives = ctx.tessellate(full_output.shapes, full_output.pixels_per_point);
-            for (id, delta) in &full_output.textures_delta.set {
-                renderer.update_texture(&device, &queue, *id, delta);
-            }
-            let screen = ScreenDescriptor {
-                size_in_pixels: [w, h],
-                pixels_per_point: full_output.pixels_per_point,
-            };
-            let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-            renderer.update_buffers(&device, &queue, &mut enc, &primitives, &screen);
-            {
-                let pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: None,
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &tview,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    occlusion_query_set: None,
-                    timestamp_writes: None,
-                });
-                let mut pass = pass.forget_lifetime();
-                renderer.render(&mut pass, &primitives, &screen);
-            }
-            let bpr = ((w * 4 + 255) / 256) * 256;
-            let rb = device.create_buffer(&wgpu::BufferDescriptor {
-                label: None,
-                size: (bpr * h) as u64,
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            });
-            enc.copy_texture_to_buffer(
-                target.as_image_copy(),
-                wgpu::TexelCopyBufferInfo {
-                    buffer: &rb,
-                    layout: wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(bpr),
-                        rows_per_image: Some(h),
-                    },
-                },
-                wgpu::Extent3d {
-                    width: w,
-                    height: h,
-                    depth_or_array_layers: 1,
-                },
-            );
-            queue.submit(Some(enc.finish()));
-            let sl = rb.slice(..);
-            sl.map_async(wgpu::MapMode::Read, |_| {});
-            device.poll(wgpu::Maintain::Wait);
-            let data = sl.get_mapped_range();
-            let mut out = Vec::with_capacity((w * h * 3 + 32) as usize);
-            out.extend_from_slice(format!("P6\n{w} {h}\n255\n").as_bytes());
-            for y in 0..h {
-                let row = &data[(y * bpr) as usize..(y * bpr + w * 4) as usize];
-                for px in row.chunks_exact(4) {
-                    out.extend_from_slice(&px[..3]);
-                }
-            }
-            drop(data);
-            rb.unmap();
-            std::fs::write(format!("{out_dir}/{name}.ppm"), out).unwrap();
+/// The gold lettering of the game's title screen, cut free of the blue mist and black behind it. `squeeze` is how much
+/// narrower than 4:3 the frame holds its 2D. None when there is no lettering in the frame (still fading in).
+pub fn cut_logo(rgba: &[u8], w: usize, h: usize, squeeze: f32) -> Option<ColorImage> {
+    let across = |x: f32| ((0.5 + (x - 0.5) * squeeze) * w as f32) as usize;
+    let (x0, x1, y0, y1) = (across(0.07), across(0.925), h * 9 / 100, h * 505 / 1000);
+    let mut pixels = Vec::with_capacity((x1 - x0) * (y1 - y0));
+    let mut gold = 0usize;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let i = (y * w + x) * 4;
+            let (r, b) = (rgba[i] as i32, rgba[i + 2] as i32);
+            // Gold is redder than it is blue; its white glints are not, but no mist is that bright.
+            let a = ((r - b - 4) * 5).max((r - 130) * 5).clamp(0, 255) as u8;
+            gold += usize::from(r > 170 && a == 255);
+            pixels.push(Color32::from_rgba_unmultiplied(rgba[i], rgba[i + 1], rgba[i + 2], a));
         }
     }
+    (gold * 20 > pixels.len()).then_some(ColorImage { size: [x1 - x0, y1 - y0], pixels })
 }
+
+/// egui's zoom that gives the layout its height, times the menu size setting.
+fn zoom(s: &Settings, height: u32, native: f32) -> f32 {
+    (height.max(1) as f32 / LAYOUT_HEIGHT * s.ui_scale.factor(height) / native).max(0.2)
+}
+
+fn paint(
+    renderer: &mut Renderer,
+    encoder: &mut CommandEncoder,
+    view: &TextureView,
+    primitives: &[egui::ClippedPrimitive],
+    screen: &ScreenDescriptor,
+) {
+    let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("hp2-egui-pass"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            resolve_target: None,
+            ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+        })],
+        depth_stencil_attachment: None,
+        occlusion_query_set: None,
+        timestamp_writes: None,
+    });
+    renderer.render(&mut pass.forget_lifetime(), primitives, screen);
+}
+
+#[cfg(test)]
+mod tests;

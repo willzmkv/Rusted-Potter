@@ -1,6 +1,8 @@
 #[cfg(feature = "link-xboxrecomp")]
 mod bridge;
 mod crash;
+#[cfg(feature = "link-xboxrecomp")]
+mod scene;
 
 use hp2_audio::AudioOutput;
 use hp2_config::Settings;
@@ -535,12 +537,152 @@ struct App {
     last_frame: Instant,
     guest_started: bool,
     cursor_captured: bool,
+    focused: bool,
+    #[cfg(feature = "link-xboxrecomp")]
+    menu_was_open: bool,
     last_display_mode: hp2_config::DisplayMode,
-    prev_pad_buttons: u16,
-    prev_pad_a: bool,
-    prev_pad_b: bool,
-    prev_pad_lb: bool,
-    prev_pad_rb: bool,
+    pad_nav: PadNav,
+    muted: Muted,
+    /// `HP2_NAV_SCRIPT` plays the pad in a window too.
+    #[cfg(feature = "link-xboxrecomp")]
+    script: (bridge::NavScript, Instant),
+    #[cfg(feature = "link-xboxrecomp")]
+    art: MenuArt,
+}
+
+/// The pad as the menus' arrows and buttons: a press counts once, and a held direction repeats.
+#[derive(Default)]
+struct PadNav {
+    held: [bool; 9],
+    repeat_in: f32,
+}
+
+impl PadNav {
+    fn step(&mut self, g: &hp2_ffi::XboxGamepad, start: MenuNavAction, dt: f32) -> Vec<MenuNavAction> {
+        use hp2_ffi::{analog, buttons};
+        use MenuNavAction::*;
+        const STICK: i16 = 18000;
+        const DELAY: f32 = 0.42;
+        const EVERY: f32 = 0.11;
+        let bit = |b: u16| g.buttons & b != 0;
+        let analog = |i: usize| g.analog_buttons[i] > 128;
+        let tilted = |main: i16, other: i16| main > STICK && main.unsigned_abs() >= other.unsigned_abs();
+        let (x, y) = (g.thumb_lx, g.thumb_ly);
+        let down = [
+            (Up, bit(buttons::DPAD_UP) || tilted(y, x)),
+            (Down, bit(buttons::DPAD_DOWN) || tilted(y.saturating_neg(), x)),
+            (Left, bit(buttons::DPAD_LEFT) || tilted(x.saturating_neg(), y)),
+            (Right, bit(buttons::DPAD_RIGHT) || tilted(x, y)),
+            (Confirm, analog(analog::A)),
+            (Back, analog(analog::B)),
+            (PrevTab, analog(analog::WHITE)),
+            (NextTab, analog(analog::BLACK)),
+            (start, bit(buttons::START)),
+        ];
+        let now = down.map(|(_, d)| d);
+        let mut out: Vec<_> = (0..down.len()).filter(|&i| now[i] && !self.held[i]).map(|i| down[i].0).collect();
+        if now != self.held {
+            self.repeat_in = DELAY;
+        } else {
+            self.repeat_in -= dt;
+            if self.repeat_in <= 0.0 {
+                self.repeat_in = EVERY;
+                out.extend(down[..4].iter().filter(|(_, d)| *d).map(|(a, _)| *a));
+            }
+        }
+        self.held = now;
+        out
+    }
+}
+
+/// What was held when a menu closed stays unheard by the game until it is let go.
+#[derive(Default)]
+struct Muted {
+    buttons: u16,
+    analog: [bool; 8],
+}
+
+impl Muted {
+    fn apply(&mut self, g: &mut hp2_ffi::XboxGamepad, menu_open: bool) {
+        if menu_open {
+            self.buttons = g.buttons;
+            self.analog = g.analog_buttons.map(|v| v > 0);
+            *g = Default::default();
+            return;
+        }
+        self.buttons &= g.buttons;
+        g.buttons &= !self.buttons;
+        for (v, muted) in g.analog_buttons.iter_mut().zip(&mut self.analog) {
+            *muted &= *v > 0;
+            if *muted {
+                *v = 0;
+            }
+        }
+    }
+}
+
+/// The pictures the menus take from the running game.
+#[cfg(feature = "link-xboxrecomp")]
+struct MenuArt {
+    /// When the title or the pause now showing came up.
+    since: Option<(hp2_ui::GameScreen, Instant)>,
+    taken: bool,
+    next_logo: Instant,
+    last_logo: Option<hp2_ui::ColorImage>,
+}
+
+#[cfg(feature = "link-xboxrecomp")]
+impl MenuArt {
+    fn update(&mut self, screen: hp2_ui::GameScreen, settings: &Settings, overlay: &mut SettingsOverlay) {
+        use hp2_ui::GameScreen::{Paused, Title};
+        let now = Instant::now();
+        let same = self.since.is_some_and(|(s, _)| std::mem::discriminant(&s) == std::mem::discriminant(&screen));
+        if !same {
+            log::info!("[MENU] screen {screen:?}");
+            self.since = Some((screen, now));
+            self.taken = false;
+        }
+        let up = self.since.map_or(0.0, |(_, at)| (now - at).as_secs_f32());
+        let frame = || {
+            let mut nv = SHARED_NV2A.get()?.lock().ok()?;
+            Some(nv.read_output_rgba())
+        };
+        match screen {
+            // The lettering fades in: take it once two looks in a row are the same.
+            Title { .. } if !overlay.has_logo() && now >= self.next_logo => {
+                self.next_logo = now + std::time::Duration::from_millis(200);
+                let squeeze = (4.0 / 3.0) / bridge::aspect_ratio(settings.aspect);
+                let logo = frame().and_then(|(w, h, px)| hp2_ui::cut_logo(&px, w as usize, h as usize, squeeze));
+                let light = |i: &Option<hp2_ui::ColorImage>| {
+                    i.as_ref().map_or(0, |i| i.pixels.iter().map(|p| p.r() as u64).sum::<u64>())
+                };
+                let (was, is) = (light(&self.last_logo), light(&logo));
+                if is > 0 && was.abs_diff(is) * 500 < is {
+                    overlay.set_logo(logo.unwrap());
+                } else {
+                    self.last_logo = logo;
+                }
+            }
+            // The HUD is out of the picture a few frames into the pause.
+            Paused if !self.taken && up > 0.3 => {
+                self.taken = true;
+                let aspect = bridge::aspect_ratio(settings.aspect);
+                if let Some(image) = frame().and_then(|(w, h, px)| scene::keep(w, h, &px, aspect)) {
+                    overlay.set_scene(image, aspect);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// `hpcos.toml` in the working folder if there is one, else beside the program.
+fn config_path() -> PathBuf {
+    let here = PathBuf::from("hpcos.toml");
+    if here.is_file() {
+        return here;
+    }
+    env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join("hpcos.toml"))).unwrap_or(here)
 }
 
 impl App {
@@ -549,7 +691,7 @@ impl App {
         audio: AudioOutput,
         #[cfg(feature = "link-xboxrecomp")] xbe_data: Option<Vec<u8>>,
     ) -> Self {
-        let config_path = PathBuf::from("hpcos.toml");
+        let config_path = config_path();
         let game_dir = find_game_dir();
         let xbe_exists = game_dir.join("default.xbe").is_file();
         let initial_status = if xbe_exists {
@@ -572,13 +714,61 @@ impl App {
             last_frame: Instant::now(),
             guest_started: false,
             cursor_captured: false,
+            focused: true,
+            #[cfg(feature = "link-xboxrecomp")]
+            menu_was_open: false,
             last_display_mode: hp2_config::DisplayMode::Windowed,
-            prev_pad_buttons: 0,
-            prev_pad_a: false,
-            prev_pad_b: false,
-            prev_pad_lb: false,
-            prev_pad_rb: false,
+            pad_nav: PadNav::default(),
+            muted: Muted::default(),
+            #[cfg(feature = "link-xboxrecomp")]
+            script: (
+                bridge::NavScript::parse(&env::var("HP2_NAV_SCRIPT").unwrap_or_default()),
+                Instant::now(),
+            ),
+            #[cfg(feature = "link-xboxrecomp")]
+            art: MenuArt { since: None, taken: false, next_logo: Instant::now(), last_logo: None },
         }
+    }
+
+    fn menu_open(&self) -> bool {
+        self.overlay.as_ref().is_some_and(|o| o.is_open())
+    }
+
+    fn capture_cursor(&mut self, capture: bool) {
+        if capture == self.cursor_captured {
+            return;
+        }
+        if let Some(window) = self.window.as_ref() {
+            set_cursor_captured(window, capture);
+        }
+        self.cursor_captured = capture;
+        self.input.reset_mouse();
+    }
+
+    /// Bring the menus, the game's pause, the pointer and the motors in step with what the game is showing.
+    #[cfg(feature = "link-xboxrecomp")]
+    fn follow_game(&mut self) {
+        let screen = bridge::screen();
+        let kbm = self.input.active_device == hp2_input::PromptDevice::KeyboardMouse;
+        bridge::publish(&self.settings, kbm);
+        let Some(overlay) = self.overlay.as_mut() else { return };
+        overlay.set_screen(screen);
+        if let Some(command) = overlay.take_command() {
+            bridge::send(command);
+        }
+        self.art.update(screen, &self.settings, overlay);
+        bridge::set_paused(overlay.stops_the_game());
+        let open = overlay.is_open();
+        if open && !self.menu_was_open {
+            self.input.release_keys(); // their releases go to the menu
+        }
+        self.menu_was_open = open;
+        // The pointer is taken when play starts and kept through what comes between.
+        let playing = screen == hp2_ui::GameScreen::Playing;
+        let take = self.focused && !open && self.settings.kbm && self.settings.mouse_capture && (self.cursor_captured || playing);
+        self.capture_cursor(take);
+        let (left, right) = if open || !self.focused { (0, 0) } else { bridge::rumble() };
+        self.input.set_rumble(&self.settings, left, right);
     }
 }
 
@@ -618,7 +808,12 @@ impl ApplicationHandler for App {
             log::info!("[NV2A-GPU] active (wgpu/Vulkan) internal={rw}x{rh}");
             let _ = SHARED_NV2A.set(Mutex::new(nv));
         }
-        let overlay = SettingsOverlay::new(&renderer.device, renderer.config.format, &window);
+        #[cfg_attr(not(feature = "link-xboxrecomp"), allow(unused_mut))]
+        let mut overlay = SettingsOverlay::new(&renderer.device, renderer.config.format, &window);
+        #[cfg(feature = "link-xboxrecomp")]
+        if let Some((image, aspect)) = scene::last() {
+            overlay.set_scene(image, aspect);
+        }
 
         self.window = Some(window);
         self.renderer = Some(renderer);
@@ -628,6 +823,8 @@ impl ApplicationHandler for App {
             self.guest_started = true;
             #[cfg(feature = "link-xboxrecomp")]
             if let Some(xbe) = self.xbe_data.take() {
+                bridge::set_native_menu(true);
+                bridge::publish(&self.settings, true);
                 spawn_guest_thread(xbe, Arc::clone(&self.boot_status));
             }
         }
@@ -650,12 +847,12 @@ impl ApplicationHandler for App {
         }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::Focused(false) => {
-                if let Some(window) = self.window.as_ref() {
-                    set_cursor_captured(window, false);
+            WindowEvent::Focused(focused) => {
+                self.focused = focused;
+                if !focused {
+                    self.capture_cursor(false);
+                    self.input.release_keys();
                 }
-                self.cursor_captured = false;
-                self.input.reset_mouse();
             }
             WindowEvent::Resized(size) => {
                 if let Some(renderer) = self.renderer.as_mut() {
@@ -671,12 +868,12 @@ impl ApplicationHandler for App {
                                 return;
                             }
                         }
-                        let overlay_open = self.overlay.as_ref().map(|o| o.is_open()).unwrap_or(false);
-                        if !overlay_open && self.settings.mouse_capture && !self.cursor_captured {
-                            if let Some(window) = self.window.as_ref() {
-                                set_cursor_captured(window, true);
-                                self.cursor_captured = true;
-                            }
+                        if self.menu_open() {
+                            return;
+                        }
+                        // Outside play (a cutscene, the game's own pages) a click takes the pointer.
+                        if self.settings.kbm && self.settings.mouse_capture {
+                            self.capture_cursor(true);
                         }
                     }
                     self.input.set_vk(vk, down);
@@ -687,54 +884,44 @@ impl ApplicationHandler for App {
                     KeyEvent {
                         physical_key: PhysicalKey::Code(code),
                         state,
-                        repeat: false,
+                        repeat,
                         ..
                     },
                 ..
             } => {
                 let down = state == ElementState::Pressed;
-                if code == KeyCode::F10 && down {
-                    if let Some(overlay) = self.overlay.as_mut() {
-                        overlay.toggle();
-                        if overlay.is_open() {
-                            if let Some(window) = self.window.as_ref() {
-                                set_cursor_captured(window, false);
-                            }
-                            self.cursor_captured = false;
-                            self.input.reset_mouse();
-                        }
+                let open = self.menu_open();
+                let Some(overlay) = self.overlay.as_mut() else { return };
+                if code == KeyCode::F10 {
+                    if down && !repeat {
+                        overlay.toggle_settings();
                     }
-                } else if down && self.overlay.as_ref().map(|o| o.is_open()).unwrap_or(false) {
-                    let listening = self.overlay.as_ref().map(|o| o.is_listening()).unwrap_or(false);
+                } else if down && overlay.is_listening() {
+                    if repeat {
+                        return;
+                    }
                     if code == KeyCode::Escape {
-                        if let Some(overlay) = self.overlay.as_mut() {
-                            overlay.cancel_rebind_or_close();
-                        }
-                    } else if listening {
-                        if let Some(vk) = keycode_to_vk(code) {
-                            if let Some(overlay) = self.overlay.as_mut() {
-                                overlay.finish_rebind(&mut self.settings, vk, &self.config_path);
-                            }
-                        }
-                    } else if let Some(overlay) = self.overlay.as_mut() {
-                        match code {
-                            KeyCode::ArrowUp => overlay.push_nav(MenuNavAction::Up),
-                            KeyCode::ArrowDown => overlay.push_nav(MenuNavAction::Down),
-                            KeyCode::ArrowLeft => overlay.push_nav(MenuNavAction::Left),
-                            KeyCode::ArrowRight => overlay.push_nav(MenuNavAction::Right),
-                            KeyCode::Enter | KeyCode::NumpadEnter => overlay.push_nav(MenuNavAction::Confirm),
-                            KeyCode::KeyQ => overlay.push_nav(MenuNavAction::PrevTab),
-                            KeyCode::KeyE => overlay.push_nav(MenuNavAction::NextTab),
-                            _ => {}
-                        }
+                        overlay.push_nav(MenuNavAction::Back);
+                    } else if let Some(vk) = keycode_to_vk(code) {
+                        overlay.finish_rebind(&mut self.settings, vk, &self.config_path);
                     }
-                } else if down && code == KeyCode::Escape && self.cursor_captured {
-                    if let Some(window) = self.window.as_ref() {
-                        set_cursor_captured(window, false);
+                } else if down && open {
+                    use MenuNavAction::*;
+                    let (action, repeats) = match code {
+                        KeyCode::ArrowUp | KeyCode::KeyW => (Up, true),
+                        KeyCode::ArrowDown | KeyCode::KeyS => (Down, true),
+                        KeyCode::ArrowLeft | KeyCode::KeyA => (Left, true),
+                        KeyCode::ArrowRight | KeyCode::KeyD => (Right, true),
+                        KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space => (Confirm, false),
+                        KeyCode::Escape => (Back, false),
+                        KeyCode::KeyQ => (PrevTab, false),
+                        KeyCode::KeyE => (NextTab, false),
+                        _ => return,
+                    };
+                    if repeats || !repeat {
+                        overlay.push_nav(action);
                     }
-                    self.cursor_captured = false;
-                    self.input.reset_mouse();
-                } else if let Some(vk) = keycode_to_vk(code) {
+                } else if let Some(vk) = keycode_to_vk(code).filter(|_| !repeat) {
                     self.input.set_vk(vk, down);
                 }
             }
@@ -742,49 +929,23 @@ impl ApplicationHandler for App {
                 let now = Instant::now();
                 let dt = now.duration_since(self.last_frame).as_secs_f32();
                 self.last_frame = now;
-                let overlay_open = self.overlay.as_ref().map(|o| o.is_open()).unwrap_or(false);
-                let pad = self.input.poll_with_dt(&self.settings, dt, overlay_open);
+                #[cfg(feature = "link-xboxrecomp")]
+                self.follow_game();
+                let overlay_open = self.menu_open();
+                let mut pad = self.input.poll_with_dt(&self.settings, dt, overlay_open);
+                #[cfg(feature = "link-xboxrecomp")]
+                if !self.script.0.is_empty() {
+                    pad.gamepad = self.script.0.pad_at(self.script.1.elapsed().as_millis());
+                }
                 let (dyaw, dpitch) = self.input.consume_mouse_look(&self.settings, overlay_open);
-                // Edge-detect gamepad buttons to drive the global menu when open.
-                let pb = pad.gamepad.buttons;
-                let pa = pad.gamepad.analog_buttons[hp2_ffi::analog::A] > 128;
-                let pb_btn = pad.gamepad.analog_buttons[hp2_ffi::analog::B] > 128;
-                let plb = pad.gamepad.analog_buttons[hp2_ffi::analog::WHITE] > 128;
-                let prb = pad.gamepad.analog_buttons[hp2_ffi::analog::BLACK] > 128;
-                if overlay_open {
-                    if let Some(overlay) = self.overlay.as_mut() {
-                        let rising = pb & !self.prev_pad_buttons;
-                        if (rising & hp2_ffi::buttons::DPAD_UP) != 0 {
-                            overlay.push_nav(MenuNavAction::Up);
-                        }
-                        if (rising & hp2_ffi::buttons::DPAD_DOWN) != 0 {
-                            overlay.push_nav(MenuNavAction::Down);
-                        }
-                        if (rising & hp2_ffi::buttons::DPAD_LEFT) != 0 {
-                            overlay.push_nav(MenuNavAction::Left);
-                        }
-                        if (rising & hp2_ffi::buttons::DPAD_RIGHT) != 0 {
-                            overlay.push_nav(MenuNavAction::Right);
-                        }
-                        if pa && !self.prev_pad_a {
-                            overlay.push_nav(MenuNavAction::Confirm);
-                        }
-                        if pb_btn && !self.prev_pad_b {
-                            overlay.push_nav(MenuNavAction::Back);
-                        }
-                        if plb && !self.prev_pad_lb {
-                            overlay.push_nav(MenuNavAction::PrevTab);
-                        }
-                        if prb && !self.prev_pad_rb {
-                            overlay.push_nav(MenuNavAction::NextTab);
-                        }
+                if let Some(overlay) = self.overlay.as_mut() {
+                    // Start picks on the title and leaves everywhere else, as Back does.
+                    let start = if overlay.on_title() { MenuNavAction::Confirm } else { MenuNavAction::Back };
+                    for action in self.pad_nav.step(&pad.gamepad, start, dt) {
+                        overlay.push_nav(action);
                     }
                 }
-                self.prev_pad_buttons = pb;
-                self.prev_pad_a = pa;
-                self.prev_pad_b = pb_btn;
-                self.prev_pad_lb = plb;
-                self.prev_pad_rb = prb;
+                self.muted.apply(&mut pad.gamepad, overlay_open);
                 #[cfg(feature = "link-xboxrecomp")]
                 if dyaw != 0.0 || dpitch != 0.0 {
                     if let Ok(mut pending) = PENDING_MOUSE_LOOK.lock() {
@@ -826,12 +987,6 @@ impl ApplicationHandler for App {
                             }
                             self.last_display_mode = self.settings.display_mode;
                         }
-                        if !self.settings.mouse_capture && self.cursor_captured {
-                            if let Some(window) = self.window.as_ref() {
-                                set_cursor_captured(window, false);
-                            }
-                            self.cursor_captured = false;
-                        }
                         #[cfg(feature = "link-xboxrecomp")]
                         apply_guest_aspect(self.settings.aspect);
                         #[cfg(feature = "link-xboxrecomp")]
@@ -853,14 +1008,7 @@ impl ApplicationHandler for App {
                 #[cfg(feature = "link-xboxrecomp")]
                 if let Some(st) = SHARED_INPUT.get() {
                     if let Ok(mut guard) = st.lock() {
-                        *guard = if overlay_open {
-                            hp2_ffi::XboxInputState {
-                                packet_number: pad.packet_number,
-                                gamepad: hp2_ffi::XboxGamepad::default(),
-                            }
-                        } else {
-                            pad
-                        };
+                        *guard = pad;
                     }
                 }
                 #[cfg(not(feature = "link-xboxrecomp"))]
@@ -965,7 +1113,7 @@ fn main() {
     crash::install();
     log::info!("=== HP2-Recompiled (Linux / Rust host) ===");
     let game_dir = find_game_dir();
-    let settings = Settings::load_from(&PathBuf::from("hpcos.toml"));
+    let settings = Settings::load_from(&config_path());
     #[cfg(feature = "link-xboxrecomp")]
     let (preloaded_xbe, audio) = match init_guest_memory_early(&game_dir, &settings) {
         Ok((data, audio)) => {
@@ -1132,5 +1280,46 @@ fn main() {
         #[cfg(feature = "link-xboxrecomp")]
         preloaded_xbe,
     );
-    event_loop.run_app(&mut app).expect("run event loop");
+    let ran = event_loop.run_app(&mut app);
+    #[cfg(feature = "link-xboxrecomp")]
+    bridge::shut_down();
+    ran.expect("run event loop");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hp2_ffi::{analog, buttons, XboxGamepad};
+
+    #[test]
+    fn a_held_direction_repeats_and_a_button_does_not() {
+        let mut nav = PadNav::default();
+        let mut g = XboxGamepad { thumb_ly: -32000, ..Default::default() };
+        g.analog_buttons[analog::A] = 255;
+        let back = MenuNavAction::Back;
+        assert_eq!(nav.step(&g, back, 0.016), [MenuNavAction::Down, MenuNavAction::Confirm]);
+        assert!(nav.step(&g, back, 0.2).is_empty());
+        assert_eq!(nav.step(&g, back, 0.3), [MenuNavAction::Down]);
+        g = XboxGamepad { buttons: buttons::START, ..Default::default() };
+        assert_eq!(nav.step(&g, back, 0.016), [back]);
+    }
+
+    #[test]
+    fn the_press_that_closed_a_menu_never_reaches_the_game() {
+        let mut muted = Muted::default();
+        let pressed = || {
+            let mut g = XboxGamepad { buttons: buttons::START, ..Default::default() };
+            g.analog_buttons[analog::A] = 200;
+            g
+        };
+        let mut g = pressed();
+        muted.apply(&mut g, true);
+        g = pressed();
+        muted.apply(&mut g, false);
+        assert_eq!((g.buttons, g.analog_buttons[analog::A]), (0, 0));
+        muted.apply(&mut XboxGamepad::default(), false);
+        g = pressed();
+        muted.apply(&mut g, false);
+        assert_eq!((g.buttons, g.analog_buttons[analog::A]), (buttons::START, 200));
+    }
 }

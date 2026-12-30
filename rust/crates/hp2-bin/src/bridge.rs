@@ -17,7 +17,7 @@ const SCREEN_TITLE: u32 = 2;
 const SCREEN_TITLE_SAVE: u32 = 4;
 const SCREEN_PAUSE: u32 = 8;
 /// A screen counts as up this long after the guest last ran it.
-const SCREEN_MS: u32 = 200;
+const SCREEN_MS: u32 = 400;
 static SCREEN: AtomicU32 = AtomicU32::new(0);
 static SCREEN_AT: AtomicU32 = AtomicU32::new(0);
 
@@ -89,10 +89,6 @@ pub fn send(cmd: GameCommand) {
 /// Stop or resume the whole guest: its render thread waits in the flip, its audio thread in the submit.
 pub fn set_paused(on: bool) {
     PAUSED.store(on, Relaxed);
-}
-
-pub fn is_paused() -> bool {
-    PAUSED.load(Relaxed)
 }
 
 /// Let threads parked by the pause run again before the process leaves.
