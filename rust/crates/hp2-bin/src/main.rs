@@ -18,8 +18,6 @@ use std::sync::{Arc, Mutex};
 #[cfg(feature = "link-xboxrecomp")]
 static SHARED_INPUT: OnceLock<Mutex<hp2_ffi::XboxInputState>> = OnceLock::new();
 #[cfg(feature = "link-xboxrecomp")]
-static PENDING_MOUSE_LOOK: Mutex<(f32, f32)> = Mutex::new((0.0, 0.0));
-#[cfg(feature = "link-xboxrecomp")]
 static AUDIO_SUBMITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static AUDIO_PEAK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 #[cfg(feature = "link-xboxrecomp")]
@@ -100,17 +98,10 @@ pub extern "C" fn hp2_nv2a_gpu_draw(
     });
 }
 
+/// The mouse in the cameras port/src/hle_mousecam.c does not run: first person, and the few that circle Harry their
+/// own way.
 #[cfg(feature = "link-xboxrecomp")]
 fn apply_free_mouse_look() {
-    let (dyaw, dpitch) = {
-        let Ok(mut pending) = PENDING_MOUSE_LOOK.lock() else { return };
-        let d = *pending;
-        *pending = (0.0, 0.0);
-        d
-    };
-    if dyaw.abs() < 1e-6 && dpitch.abs() < 1e-6 {
-        return;
-    }
     const TAU: f32 = std::f32::consts::TAU;
     // SAFETY: guest RAM is mapped and initialized before flips run; addresses match HP2 camera state
     // in sub_00021750 / sub_00022320 (0x50C0E8 struct).
@@ -120,6 +111,18 @@ fn apply_free_mouse_look() {
             return;
         }
         let flags = std::ptr::read_unaligned((base + 0x0050_C348) as *const u32);
+        // The camera's mode, picked as the title does (0x282C4): 5 is hle_mousecam.c's, 7 a cutscene.
+        let mode = [0x0050_C2E4usize, 0x0050_C2E0, 0x0050_C2DC, 0x0050_C2D8]
+            .iter()
+            .map(|a| std::ptr::read_unaligned((base + a) as *const u32))
+            .find(|m| *m != 0);
+        if (flags & 2) == 0 && mode == Some(5) {
+            return;
+        }
+        let (dyaw, dpitch) = bridge::take_mouse_look();
+        if ((flags & 2) == 0 && mode == Some(7)) || (dyaw == 0.0 && dpitch == 0.0) {
+            return;
+        }
         if (flags & 2) != 0 {
             // Free-look (sub_00021750): target = cam + (-cos(yaw)*sin(pitch), cos(pitch), -sin(yaw)*sin(pitch)) * dist,
             // so decreasing yaw turns right and decreasing pitch (polar angle around π/2) looks up.
@@ -835,6 +838,12 @@ impl ApplicationHandler for App {
             let overlay_open = self.overlay.as_ref().map(|o| o.is_open()).unwrap_or(false);
             if self.cursor_captured && self.settings.mouse_capture && !overlay_open {
                 self.input.add_mouse_delta(dx as f32, dy as f32);
+                // Straight to the guest: waiting for the window's next frame would add its time to the camera's.
+                let turn = self.input.consume_mouse_look(&self.settings, false);
+                #[cfg(feature = "link-xboxrecomp")]
+                bridge::add_mouse_look(turn);
+                #[cfg(not(feature = "link-xboxrecomp"))]
+                let _ = turn;
             }
         }
     }
@@ -937,7 +946,6 @@ impl ApplicationHandler for App {
                 if !self.script.0.is_empty() {
                     pad.gamepad = self.script.0.pad_at(self.script.1.elapsed().as_millis());
                 }
-                let (dyaw, dpitch) = self.input.consume_mouse_look(&self.settings, overlay_open);
                 if let Some(overlay) = self.overlay.as_mut() {
                     // Start picks on the title and leaves everywhere else, as Back does.
                     let start = if overlay.on_title() { MenuNavAction::Confirm } else { MenuNavAction::Back };
@@ -946,15 +954,6 @@ impl ApplicationHandler for App {
                     }
                 }
                 self.muted.apply(&mut pad.gamepad, overlay_open);
-                #[cfg(feature = "link-xboxrecomp")]
-                if dyaw != 0.0 || dpitch != 0.0 {
-                    if let Ok(mut pending) = PENDING_MOUSE_LOOK.lock() {
-                        pending.0 += dyaw;
-                        pending.1 += dpitch;
-                    }
-                }
-                #[cfg(not(feature = "link-xboxrecomp"))]
-                let _ = (dyaw, dpitch);
                 if let Some(overlay) = self.overlay.as_mut() {
                     overlay.set_active_device(self.input.active_device);
                     if overlay.take_quit_request() {

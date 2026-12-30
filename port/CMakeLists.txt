@@ -90,6 +90,7 @@ set(GAME_SOURCES
     src/hle_switch.c
     # The title's 2D sprites, placed for true 16:9.
     src/hle_hud.c
+    src/hle_mousecam.c
     # Cutscene shots that 16:9 shows more of than 4:3 should, zoomed to the 4:3 width (RECOMP_SHOT_ZOOM=0 = wide).
     src/hle_shots.c
     # The debug trainer's game side (hpcos_trainer.exe): noclip, health, spells, cards, beans, levels.
@@ -107,6 +108,7 @@ set(GAME_SOURCES
     #   --exclude-manual ../hpcos/src/hle_input.c
     #   --exclude-manual ../hpcos/src/hle_debug.c
     #   --exclude-manual ../hpcos/src/hle_hud.c
+    #   --exclude-manual ../hpcos/src/hle_mousecam.c
     #   --exclude-manual ../hpcos/src/hle_shots.c
     #   --exclude-manual ../hpcos/src/hle_gringotts.c
     #   --exclude-manual ../hpcos/src/hle_fade.c

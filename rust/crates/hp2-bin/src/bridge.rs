@@ -5,7 +5,7 @@
 use hp2_config::{AspectMode, MoveMode, Settings};
 use hp2_ui::{GameCommand, GameScreen};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering::Relaxed};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const SETTINGS: usize = 7;
@@ -20,6 +20,9 @@ const SCREEN_PAUSE: u32 = 8;
 const SCREEN_MS: u32 = 400;
 static SCREEN: AtomicU32 = AtomicU32::new(0);
 static SCREEN_AT: AtomicU32 = AtomicU32::new(0);
+
+static MOUSE_CAMERA: AtomicBool = AtomicBool::new(false);
+static MOUSE_LOOK: Mutex<(f32, f32)> = Mutex::new((0.0, 0.0));
 
 static COMMAND: AtomicI32 = AtomicI32::new(0);
 static RUMBLE: AtomicU32 = AtomicU32::new(0);
@@ -58,9 +61,22 @@ pub fn publish(s: &Settings, kbm_active: bool) {
         NATIVE_MENU.load(Relaxed) as i32,
         kbm_active as i32,
     ];
+    MOUSE_CAMERA.store(kbm_active && s.kbm && s.mouse_capture, Relaxed);
     for (slot, v) in VALUES.iter().zip(values) {
         slot.store(v, Relaxed);
     }
+}
+
+/// Turn the camera by this much (yaw, pitch; radians) on the guest's next step.
+pub fn add_mouse_look((yaw, pitch): (f32, f32)) {
+    if let Ok(mut look) = MOUSE_LOOK.lock() {
+        look.0 += yaw;
+        look.1 += pitch;
+    }
+}
+
+pub fn take_mouse_look() -> (f32, f32) {
+    MOUSE_LOOK.lock().map(|mut look| std::mem::take(&mut *look)).unwrap_or_default()
 }
 
 /// Whether the Rust menu stands in for the game's title and pause rows (`RECOMP_NATIVE_MENU=0`: never).
@@ -112,6 +128,16 @@ pub fn rumble() -> (u16, u16) {
 #[no_mangle]
 pub extern "C" fn hp2_setting(id: i32) -> i32 {
     VALUES.get(id as usize).map_or(0, |v| v.load(Relaxed))
+}
+
+/// # Safety
+/// `yaw` and `pitch` point to writable floats.
+#[no_mangle]
+pub unsafe extern "C" fn hp2_mouse_look(yaw: *mut f32, pitch: *mut f32) -> i32 {
+    let look = take_mouse_look();
+    // SAFETY: the caller's two locals.
+    unsafe { (*yaw, *pitch) = look };
+    MOUSE_CAMERA.load(Relaxed) as i32
 }
 
 #[no_mangle]

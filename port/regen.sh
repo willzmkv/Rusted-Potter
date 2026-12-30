@@ -36,6 +36,7 @@ python3 -m tools.recomp "$xbe" --all --split 1000 --gen-dir "$port/src/recomp/ge
     --exclude-manual "$(src src/hle_gringotts.c)" \
     --exclude-manual "$(src src/hle_hud.c)" \
     --exclude-manual "$(src src/hle_input.c)" \
+    --exclude-manual "$(src src/hle_mousecam.c)" \
     --exclude-manual "$(src src/hle_rain.c)" \
     --exclude-manual "$(src src/hle_shots.c)" \
     --exclude-manual "$(src src/hle_switch.c)" \

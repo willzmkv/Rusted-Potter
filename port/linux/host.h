@@ -16,6 +16,9 @@ enum { HP2_CMD_NEW_GAME = 1, HP2_CMD_CONTINUE, HP2_CMD_OPTIONS,
        HP2_CMD_PAUSE_RESUME, HP2_CMD_PAUSE_QUIT, HP2_CMD_PAUSE_OPTIONS };
 extern int hp2_menu_command(int title);
 
+/* the mouse's turn of the camera since the last call, in radians; 0 when the mouse does not hold the camera */
+extern int hp2_mouse_look(float *yaw, float *pitch);
+
 extern int hp2_input_get_state(uint32_t port, void *state);
 extern int hp2_input_is_connected(uint32_t port);
 extern void hp2_input_rumble(uint32_t left, uint32_t right);
