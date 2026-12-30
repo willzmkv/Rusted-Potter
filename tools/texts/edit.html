@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Game texts</title>
+<style>
+@font-face { font-family: Cinzel; src: url(/fonts/Cinzel-Regular.ttf) }
+@font-face { font-family: Crimson; src: url(/fonts/CrimsonText-Regular.ttf) }
+@font-face { font-family: Crimson; font-weight: 600; src: url(/fonts/CrimsonText-SemiBold.ttf) }
+:root { color-scheme: dark; --ink: #070914; --night: #0d1124; --gold: #e6bf62; --deep: #8e6524; --light: #ffeeb8; --text: #f3ead6; --dim: #bdb5a8; --rule: rgb(142 101 36 / .38) }
+* { box-sizing: border-box }
+body { margin: 0; background: var(--ink); color: var(--text); font: 19px/1.4 Crimson, Georgia, serif }
+header { position: sticky; top: 0; z-index: 1; padding: 20px 32px 16px; background: var(--ink); border-bottom: 2px solid var(--deep) }
+.top { display: flex; align-items: baseline; gap: 24px; flex-wrap: wrap }
+h1 { margin: 0; font: 30px/1.2 Cinzel, serif; color: var(--gold) }
+#state { margin-left: auto; color: var(--dim) }
+#state.bad { color: #ffab8f; font-weight: 600 }
+.tools { display: flex; gap: 12px; margin-top: 16px; flex-wrap: wrap; align-items: center }
+input, select, textarea, button { font: inherit; color: inherit; background: var(--night); border: 1px solid var(--rule); border-radius: 4px; padding: 8px 12px }
+#find { flex: 1 1 280px }
+:is(input, select, textarea, button):focus-visible { outline: 2px solid var(--gold); outline-offset: 1px }
+::placeholder { color: var(--dim); opacity: 1 }
+label { display: flex; gap: 8px; align-items: center; color: var(--dim) }
+input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--gold) }
+main { padding: 0 32px 80px }
+.row { display: grid; grid-template-columns: 236px minmax(0, 1fr); gap: 32px; padding: 20px 0; border-bottom: 1px solid var(--rule); content-visibility: auto; contain-intrinsic-size: auto 190px }
+.row[hidden] { display: none }
+.who input { width: 100%; font-weight: 600; color: var(--gold); background: none; border-color: transparent; border-bottom-color: var(--rule); border-radius: 0; padding: 4px 0 }
+.who input::placeholder { color: var(--gold); font-weight: 600 }
+.who input.none::placeholder { color: var(--dim); font-weight: 400 }
+.who small { display: block; margin-top: 8px; font-size: 16px; color: var(--dim) }
+.line p { margin: 0 0 6px; white-space: pre-wrap; overflow-wrap: anywhere }
+.line .disc { color: var(--dim) }
+.line textarea { display: block; width: 100%; max-width: 78ch; margin-top: 10px; resize: vertical; field-sizing: content; min-height: 44px }
+.line textarea.own { border-color: var(--deep); color: var(--light) }
+.line button { margin-top: 8px; padding: 4px 12px; color: var(--gold); background: none; cursor: pointer }
+.line button:hover { background: var(--night) }
+.line .warn { color: #ffab8f; margin: 8px 0 0 }
+#none { padding: 64px 0; color: var(--dim) }
+@media (max-width: 760px) { header, main { padding-inline: 16px } header { position: static } .row { grid-template-columns: 1fr; gap: 12px } }
+</style>
+<header>
+  <div class="top"><h1 data-t="title"></h1><span id="count"></span><span id="state" role="status"></span></div>
+  <div class="tools">
+    <input id="find" type="search">
+    <select id="who"></select>
+    <label><input id="missing" type="checkbox"><span data-t="missing"></span></label>
+    <label><input id="guesses" type="checkbox"><span data-t="guesses"></span></label>
+  </div>
+</header>
+<main><p id="none" hidden></p></main>
+<datalist id="names"></datalist>
+<script>
+const pt = navigator.language.startsWith('pt');
+const T = Object.fromEntries(Object.entries({
+  title: ['Game texts', 'Textos do jogo'], missing: ['Only without mine', 'Só sem o meu'], guesses: ['Only unsure speakers', 'Só falante incerto'],
+  find: ['Search the texts or a number', 'Buscar nos textos ou um número'], all: ['Everyone', 'Todos'], nobody: ['No speaker', 'Sem falante'],
+  who: ['Who speaks', 'Quem fala'], guess: ['a guess', 'palpite'], mine: ['Your text; blank keeps the Portuguese', 'O seu texto; vazio mantém o português'],
+  copy: ['Start from the Portuguese', 'Partir do português'], none: ['No text matches.', 'Nenhum texto corresponde.'],
+  saving: ['Saving', 'Salvando'], saved: ['Saved in ', 'Salvo em '], file: ['Goes to ', 'Vai para '],
+  changed: ['The file was changed elsewhere. Reload the page to see it; what you typed since is not saved.', 'O arquivo mudou por fora. Recarregue a página para vê-lo; o que você digitou depois não foi salvo.'],
+  failed: ['Not saved, will try again: ', 'Não salvo, vou tentar de novo: '], gone: ['edit.py is not running', 'o edit.py não está rodando'],
+  marks: ['Not the same marks as the English: ', 'Marcas diferentes do inglês: '], long: ['Longer than the game takes (2,000 letters); the end is cut.', 'Maior do que o jogo aceita (2.000 letras); o fim é cortado.'],
+}).map(([k, v]) => [k, v[+pt]]));
+document.documentElement.lang = pt ? 'pt-BR' : 'en';
+document.title = T.title;
+const $ = id => document.getElementById(id);
+for (const e of document.querySelectorAll('[data-t]')) e.textContent = T[e.dataset.t];
+$('find').placeholder = T.find; $('find').setAttribute('aria-label', T.find); $('who').setAttribute('aria-label', T.who); $('none').textContent = T.none;
+
+const make = (tag, props, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e };
+const plain = s => s.normalize('NFD').replace(/\p{M}/gu, '').replace(/[‘’]/g, "'").toLowerCase();
+const marks = s => (s.match(/%[a-z]|\[(?:A|B|X|Y|L|R|BACK|HAND)\]/g) || []).sort().join(' ');
+let rows = [], stamp, timer, busy = false, dirty = false, stopped = false;
+
+function say(text, bad) { $('state').textContent = text; $('state').className = bad ? 'bad' : '' }
+
+function check(r) {
+  const mine = r.box.value, own = !!mine.trim();
+  r.box.classList.toggle('own', own);
+  r.copy.hidden = own || !r.disc;
+  const wrong = !own ? '' : mine.length > 2000 ? T.long : marks(mine) !== marks(r.english) ? T.marks + (marks(r.english) || '–') : '';
+  r.warn.textContent = wrong; r.warn.hidden = !wrong;
+  r.plain = plain([r.n, r.english, r.disc, mine, r.name.value || r.said].join('\n'));
+}
+
+function filter() {
+  const words = plain($('find').value.trim()), who = $('who').value;
+  let shown = 0;
+  for (const r of rows) {
+    const speaker = r.name.value.trim() || r.said;
+    r.el.hidden = !(r.plain.includes(words) && (!who || (who === '-' ? !speaker : speaker === who))
+      && !($('missing').checked && r.box.value.trim()) && !($('guesses').checked && (r.name.value.trim() || (r.said && !r.guess))));
+    shown += !r.el.hidden;
+  }
+  $('none').hidden = shown > 0;
+  count(shown);
+}
+let last = 0;
+function count(shown = last) {
+  last = shown;
+  const f = n => n.toLocaleString(document.documentElement.lang), done = rows.filter(r => r.box.value.trim()).length;
+  $('count').textContent = pt ? `${f(shown)} de ${f(rows.length)} textos, ${f(done)} seus` : `${f(shown)} of ${f(rows.length)} texts, ${f(done)} yours`;
+}
+
+function touched() {
+  if (stopped) return;
+  dirty = true; say(T.saving); clearTimeout(timer); timer = setTimeout(save, 700);
+}
+async function save() {
+  if (busy || !dirty || stopped) return;
+  busy = true; dirty = false;
+  const part = f => Object.fromEntries(rows.filter(r => r[f].value.trim()).map(r => [r.n, r[f].value]));
+  try {
+    const a = await fetch('/save', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ texts: part('box'), speakers: part('name'), stamp }) });
+    if (a.status === 409) { stopped = true; say(T.changed, true) }
+    else if (!a.ok) throw Error((await a.json()).error || a.status);
+    else { stamp = (await a.json()).stamp; if (!dirty) say(T.saved + file) }
+  } catch (e) {
+    dirty = true; say(T.failed + (e instanceof TypeError ? T.gone : e.message), true);
+  }
+  busy = false;
+  if (dirty) { clearTimeout(timer); timer = setTimeout(save, 2000) }
+}
+addEventListener('beforeunload', e => { if (dirty || busy || stopped) e.preventDefault() });
+
+let file = '';
+fetch('/texts').then(r => r.json()).then(d => {
+  ({ stamp, file } = d);
+  const names = new Set();
+  rows = d.rows.map(([n, code, guess, english, disc, named, own]) => {
+    const said = code && d.names[code][+pt];
+    if (said) names.add(said);
+    if (named) names.add(named);
+    const r = { n, english, disc, said, guess };
+    r.name = make('input', { value: named, placeholder: said || T.who, className: said ? '' : 'none', oninput() { check(r); touched() } });
+    r.name.setAttribute('list', 'names'); r.name.setAttribute('aria-label', `${T.who}, ${n}`);
+    r.box = make('textarea', { value: own, rows: 1, placeholder: T.mine, spellcheck: true, oninput() { check(r); count(); touched() } });
+    r.box.setAttribute('aria-label', `${T.mine}, ${n}`);
+    r.copy = make('button', { type: 'button', textContent: T.copy, onclick() { r.box.value = disc; check(r); count(); touched(); r.box.focus() } });
+    r.warn = make('p', { className: 'warn' });
+    r.el = make('section', { className: 'row' },
+      make('div', { className: 'who' }, r.name, make('small', { textContent: n + (guess ? ` (${T.guess})` : '') })),
+      make('div', { className: 'line' }, make('p', { textContent: english, lang: 'en' }), make('p', { textContent: disc, className: 'disc', lang: 'pt-BR' }), r.box, r.copy, r.warn));
+    check(r);
+    return r;
+  });
+  document.querySelector('main').append(...rows.map(r => r.el));
+  const sorted = [...names].sort((a, b) => a.localeCompare(b));
+  $('names').append(...sorted.map(value => make('option', { value })));
+  $('who').append(new Option(T.all, ''), ...sorted.map(v => new Option(v, v)), new Option(T.nobody, '-'));
+  for (const id of ['find', 'who', 'missing', 'guesses']) $(id).addEventListener('input', filter);
+  filter(); say(T.file + file);
+}).catch(e => say(String(e), true));
+</script>
+</html>
