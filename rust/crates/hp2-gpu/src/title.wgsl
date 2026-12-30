@@ -60,8 +60,8 @@ fn night(dir: vec3<f32>) -> vec3<f32> {
 // covers where the models meet and lets towers and hilltops stand out of it.
 const MIST_TOP: f32 = 78.0;
 fn mist_at(p: vec3<f32>, t: f32) -> f32 {
-    let q = vec2<f32>(p.x * 0.021 + t * 0.016, p.z * 0.021 - t * 0.022);
-    let billow = noise(q + p.y * 0.05) * 0.6 + noise(q * 2.7 - t * 0.013 + p.y * 0.09) * 0.4;
+    let q = vec2<f32>(p.x * 0.021 + t * 0.045, p.z * 0.021 - t * 0.075);
+    let billow = noise(q + p.y * 0.05) * 0.6 + noise(q * 2.7 - vec2<f32>(t * 0.07, t * 0.03) + p.y * 0.09) * 0.4;
     // Higher round the rock than over the water in front
     let top = 40.0 + 13.0 * smoothstep(-190.0, -70.0, p.x) + 26.0 * (billow - 0.5);
     return smoothstep(top + 13.0, top - 9.0, p.y) * (0.12 + 2.3 * billow * billow);
@@ -95,7 +95,7 @@ fn misted(color: vec3<f32>, world: vec3<f32>, glows: bool, pixel: vec2<f32>) -> 
     let air = night(vec3<f32>(dir.x, max(dir.y, 0.02), dir.z));
     let open = exp(-far * 0.0011);
     // Light is only dimmed on its way
-    if (glows) { return color * open * (0.12 + 0.88 * clear); }
+    if (glows) { return color * open * clear; }
     let hazed = mix(air, color, open);
     let bank = vec3<f32>(0.18, 0.215, 0.3) * (0.75 + 0.5 * pow(max(dot(dir, g.moon.xyz), 0.0), 2.0))
         + vec3<f32>(0.12, 0.14, 0.19) * g.right.w;
@@ -157,11 +157,22 @@ fn lit(i: Varying, base: vec3<f32>) -> vec3<f32> {
     return mix(stone, painted * vec3<f32>(1.25, 0.8, 0.42), torch * 0.8) + struck;
 }
 
+// The glass in a wall's picture, which is blue where the stone is yellow: in some rooms there is light.
+fn panes(i: Varying, t: vec3<f32>) -> vec3<f32> {
+    if (i.color.a > 0.002 || m.kind.x > 0.5) { return vec3<f32>(0.0); }
+    let glass = smoothstep(0.0, 0.07, t.b - t.r);
+    let window = vec2<f32>(floor(i.uv.x) * 2.0 + step(0.46, fract(i.uv.x)), floor(i.uv.y));
+    let room = hash(window * 1.37 + floor(i.world.xz / 48.0) * 5.1 + 3.0);
+    let flicker = 0.93 + 0.07 * noise(vec2<f32>(g.eye.w * 1.7, room * 91.0));
+    return vec3<f32>(1.0, 0.6, 0.2) * glass * step(0.5, room) * (0.45 + 0.9 * room) * flicker * (0.45 + 0.9 * dot(t, vec3<f32>(0.33)));
+}
+
 @fragment
 fn solid(i: Varying) -> @location(0) vec4<f32> {
     let t = textureSample(tex, smp, i.uv);
     if (t.a < 0.4) { discard; }
-    return vec4<f32>(graded(misted(lit(i, t.rgb), i.world, false, i.clip.xy)), 1.0);
+    return vec4<f32>(graded(misted(lit(i, t.rgb), i.world, false, i.clip.xy))
+        + misted(panes(i, t.rgb), i.world, true, i.clip.xy), 1.0);
 }
 
 @fragment
@@ -222,9 +233,9 @@ fn sky(i: SkyVarying) -> @location(0) vec4<f32> {
     var c = night(dir);
     // Ragged storm clouds in two layers, the lower driven faster
     let over = dir.xz / (max(dir.y, 0.0) + 0.2);
-    let bank = clouds(over * 1.15 + vec2<f32>(t * 0.012, t * 0.005));
+    let bank = clouds(over * 1.15 + vec2<f32>(t * 0.035, t * 0.014));
     let warp = vec2<f32>(bank, clouds(over * 1.7 + 9.0)) * 1.3;
-    let torn = clouds(over * vec2<f32>(2.0, 2.6) + warp - vec2<f32>(t * 0.028, 0.0));
+    let torn = clouds(over * vec2<f32>(2.0, 2.6) + warp - vec2<f32>(t * 0.075, t * 0.01));
     let body = smoothstep(0.3, 0.8, bank * 0.6 + torn * 0.5);
     let rim = smoothstep(0.42, 0.62, torn) * (1.0 - smoothstep(0.62, 0.86, torn));
     let near_moon = pow(max(dot(dir, g.moon.xyz), 0.0), 9.0);

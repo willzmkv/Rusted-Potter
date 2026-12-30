@@ -113,6 +113,7 @@ pub struct TitleScene {
     glow: wgpu::RenderPipeline,
     target: Option<Target>,
     flight: Flight,
+    struck: Option<usize>,
 }
 
 /// What a level keeps for the game and not for the eye, and what only its own code can place or move.
@@ -138,8 +139,19 @@ impl Builder {
             pos: place(v.pos),
             normal: turn(v.normal),
             uv: v.uv,
-            color: if model.name.contains("_LIT") || model.name.contains("LITWINDOW") { CANDLES } else { v.color },
+            color: match v.color {
+                _ if model.name.contains("_LIT") || model.name.contains("LITWINDOW") => CANDLES,
+                [r, g, b, a] => [r, g, b, a.max(1)],
+            },
         }));
+        // The walls with windows in their picture again, marked for the shader, which lights the panes
+        let windowed = |t: Option<usize>| t.is_some_and(|t| geo.textures[t].name.contains("GL_HEX_window"));
+        let marked = self.vertices.len() as u32;
+        if model.strips.iter().any(|s| windowed(s.texture.filter(|t| *t < geo.textures.len()))) {
+            let (from, to) = (base as usize, marked as usize);
+            self.vertices.extend_from_within(from..to);
+            self.vertices[to..].iter_mut().for_each(|v| v.color[3] = 0);
+        }
         for s in &model.strips {
             let texture = s.texture.filter(|t| *t < geo.textures.len());
             let alpha = texture.is_some_and(|t| geo.textures[t].has_alpha);
@@ -152,7 +164,8 @@ impl Builder {
             };
             let ink = if model.name.contains("GLASS") { Ink::Blend } else { ink };
             let list = self.indices.entry((ink, texture.map_or(0, |t| t + 1))).or_default();
-            list.extend(s.triangles.iter().flatten().map(|i| i + base));
+            let first = if windowed(texture) { marked } else { base };
+            list.extend(s.triangles.iter().flatten().map(|i| i + first));
         }
     }
 
@@ -419,7 +432,31 @@ impl TitleScene {
             glow: gpu.pipeline(&shader, "glow", Some(Ink::Glow)),
             target: None,
             flight: Flight::default(),
+            struck: None,
         })
+    }
+
+    /// The car as heard from the camera: how near (0 to 1), on which side (-1 to 1), and its engine's pace, which
+    /// follows its speed and rises as it comes and falls as it goes.
+    pub fn engine(&self) -> (f32, f32, f32) {
+        let (at, way) = (self.flight.at(), unit(Flight::curve(self.flight.along).1));
+        let from = sub(at, EYE);
+        let far = dot(from, from).sqrt().max(1.0);
+        let [right, _, _] = axes(EYE, LOOK);
+        let going = dot(way, mul(from, 1.0 / far)) * self.flight.speed;
+        let pace = 1.05 + (self.flight.speed / 34.0).min(1.5) * 0.45;
+        (1.0 / (1.0 + (far / 17.0).powf(1.7)), dot(from, right) / far, pace / (1.0 + going * 2.0 / 343.0))
+    }
+
+    /// The lightning that has struck since the last call.
+    pub fn take_stroke(&mut self) -> Option<Stroke> {
+        let (n, since) = stroke(self.flight.time);
+        if since < 0.0 || self.struck == Some(n) {
+            return None;
+        }
+        self.struck = Some(n);
+        let k = (n % 97) as f32;
+        Some(Stroke { n, seen: shader_hash(k, 1.3) >= 0.45, side: shader_hash(k, 3.7) * 1.9 - 1.15 })
     }
 
     /// The picture as last drawn.
@@ -577,12 +614,32 @@ impl Camera {
     }
 }
 
-/// The storm: how bright its lightning is, 0 to 1, and which stroke it is. One flickers and dies away every ten seconds
+/// The stroke of this while, and how long ago it fell; less than nothing before it does.
+fn stroke(time: f32) -> (usize, f32) {
+    const EVERY: f32 = 6.0;
+    let n = (time / EVERY) as usize;
+    (n, time - n as f32 * EVERY - 0.5 - 4.0 * chance(n * 2 + 11))
+}
+
+/// `hash` of the shader, for what the picture and the sound must agree on.
+fn shader_hash(x: f32, y: f32) -> f32 {
+    let (x, y) = ((x * 0.1031).fract(), (y * 0.1030).fract());
+    let d = x * (y + 33.33) + y * (x + 33.33);
+    ((x + y + 2.0 * d) * (x + d)).fract()
+}
+
+/// Lightning that has just struck: which, whether its bolt is seen, and on which side, -1 to 1.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Stroke {
+    pub n: usize,
+    pub seen: bool,
+    pub side: f32,
+}
+
+/// The storm: how bright its lightning is, 0 to 1, and which stroke it is. One flickers and dies away every six seconds
 /// or so; two flickers at most, for the eyes' sake.
 fn lightning(time: f32) -> (f32, f32) {
-    const EVERY: f32 = 10.0;
-    let n = (time / EVERY) as usize;
-    let since = time - n as f32 * EVERY - 2.0 - 6.0 * chance(n * 2 + 11);
+    let (n, since) = stroke(time);
     let pulse = |at: f32, high: f32, fade: f32| if since < at { 0.0 } else { high * (-(since - at) * fade).exp() };
     (pulse(0.0, 0.7, 9.0).max(pulse(0.36, 1.0, 4.0)), (n % 97) as f32)
 }
@@ -601,7 +658,7 @@ const POINTS: usize = 10;
 
 /// The laps to choose from, in metres from the eye: ahead, to the right, up. Each comes in low past the camera's left
 /// and leaves by the right, as the next one needs.
-const LAPS: [[V3; POINTS]; 4] = [
+const LAPS: [[V3; POINTS]; 7] = [
     // Out over the lake, back along the castle's wall, off to the hills
     [
         [14.0, -20.0, -3.6],
@@ -654,7 +711,48 @@ const LAPS: [[V3; POINTS]; 4] = [
         [118.0, -84.0, 34.0],
         [40.0, -46.0, 5.0],
     ],
+    // From here on the laps close by. Two circles before the camera
+    [
+        [14.0, -20.0, -3.0],
+        [12.0, -5.0, -2.5],
+        [14.0, 8.0, -1.0],
+        [25.0, 17.0, 2.0],
+        [38.0, 7.0, 5.0],
+        [34.0, -11.0, 5.0],
+        [21.0, -15.0, 2.0],
+        [14.0, -3.0, -1.5],
+        [19.0, 12.0, -2.5],
+        [40.0, -8.0, 3.0],
+    ],
+    // Out a little way, and back at the camera
+    [
+        [14.0, -20.0, -3.4],
+        [12.0, -6.0, -3.0],
+        [16.0, 9.0, -2.0],
+        [32.0, 21.0, 2.0],
+        [58.0, 13.0, 9.0],
+        [60.0, -12.0, 11.0],
+        [40.0, -14.0, 7.0],
+        [19.0, -3.0, 1.8],
+        [18.0, 11.0, 0.0],
+        [40.0, -7.0, 3.0],
+    ],
+    // Weaving low over the mist
+    [
+        [14.0, -19.0, -3.5],
+        [13.0, -4.0, -3.5],
+        [19.0, 11.0, -4.0],
+        [33.0, 10.0, -6.0],
+        [36.0, -9.0, -6.0],
+        [26.0, -19.0, -3.0],
+        [15.0, -7.0, 0.0],
+        [15.0, 8.0, 1.5],
+        [30.0, 19.0, 4.0],
+        [46.0, -8.0, 4.0],
+    ],
 ];
+/// How many of them go far, the first ones.
+const FAR_LAPS: usize = 4;
 
 /// The same number for the same `n`, 0 to 1.
 fn chance(n: usize) -> f32 {
@@ -667,8 +765,11 @@ impl Flight {
     /// The curve's points, without end: one lap after another, each a little off its plan.
     fn point(n: usize) -> V3 {
         let (lap, i) = (n / POINTS, n % POINTS);
-        // Never the same one twice running
-        let pick = |lap: usize| (lap + (chance(lap / 2) * 2.0) as usize * 2) % LAPS.len();
+        // One close by, one far off, and none of either twice running
+        let pick = |lap: usize| match lap / 2 {
+            turn if lap % 2 == 0 => FAR_LAPS + turn % (LAPS.len() - FAR_LAPS),
+            turn => (turn + (chance(turn / 2) * 2.0) as usize * 2) % FAR_LAPS,
+        };
         let off = |k: usize| (chance(n * 3 + k) - 0.5) * 2.0;
         let [ahead, side, high] = LAPS[pick(lap)][i];
         let loose = if (3..9).contains(&i) { ahead.abs() * 0.05 } else { 0.4 };
@@ -743,7 +844,8 @@ mod tests {
     fn the_lightning_comes_and_goes() {
         let bright: Vec<bool> = (0..6000).map(|i| lightning(i as f32 / 100.0).0 > 0.3).collect();
         let strokes = bright.windows(2).filter(|w| !w[0] && w[1]).count();
-        assert!((6..=12).contains(&strokes), "{strokes} in a minute");
+        assert!((16..=22).contains(&strokes), "{strokes} in a minute");
+        // Two flickers to a stroke
         assert!(bright.iter().filter(|b| **b).count() < 600);
     }
 
@@ -751,6 +853,7 @@ mod tests {
     fn the_flight_goes_on_and_stays_clear_of_the_castle() {
         let mut f = Flight::default();
         let (mut near, mut far) = (f32::MAX, 0.0f32);
+        let mut close = 0;
         let (mut gone, mut longest, mut gaps) = (0.0f32, 0.0f32, Vec::new());
         let [right, _, forward] = axes(EYE, LOOK);
         for _ in 0..60 * 600 {
@@ -761,6 +864,7 @@ mod tests {
             near = near.min(dot(from, from).sqrt());
             far = far.max(dot(from, from).sqrt());
             let seen = dot(from, forward) > 1.0 && dot(from, right).abs() < dot(from, forward) * VIEW * 16.0 / 9.0;
+            close += usize::from(seen && dot(from, from) < 45.0 * 45.0);
             if seen && gone > 0.0 {
                 gaps.push((f.time - gone, gone, f.along));
             }
@@ -770,6 +874,8 @@ mod tests {
             assert!(!((-100.0..110.0).contains(&at[0]) && (-110.0..70.0).contains(&at[2]) && at[1] < 100.0), "{at:?}");
         }
         println!("{gaps:.1?}");
+        println!("close {:.0} % of the time", close as f32 / 360.0);
+        assert!(close > 60 * 600 / 3, "close by for {close} of 36000 pictures");
         assert!(longest < 7.0, "out of the picture for {longest} s");
         assert!(f.along > 40.0 && near > 2.0 && far > 300.0, "{} {near} {far}", f.along);
     }
