@@ -215,6 +215,7 @@ struct GuestHud {
     chosen: i32,
     pellets: i32,
     balloons: i32,
+    in_match: i32,
 }
 
 #[cfg(feature = "link-xboxrecomp")]
@@ -231,6 +232,7 @@ pub fn take_play() -> hp2_ui::Overlay2d {
         // SAFETY: a local the guest side fills from its own memory.
         unsafe { hp2_hud_state(&mut g) };
         (hud.slots, hud.broom, hud.owned, hud.chosen) = (g.slots, g.broom != 0, g.owned, g.chosen.max(0) as usize);
+        hud.in_match = g.in_match != 0;
         (hud.pellets, hud.balloons) = (g.pellets as u32, g.balloons as u32);
     }
     play

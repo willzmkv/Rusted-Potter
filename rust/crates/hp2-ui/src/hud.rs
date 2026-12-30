@@ -47,6 +47,8 @@ pub struct Hud {
     /// On B, Y and X; negative for none.
     pub slots: [i32; 3],
     pub broom: bool,
+    /// A Quidditch match: only what the buttons do is shown.
+    pub in_match: bool,
     /// Bit n: `THINGS[n]` is Harry's to use.
     pub owned: u32,
     pub chosen: usize,
@@ -357,7 +359,9 @@ impl HudView {
         if h.chosen != self.chosen {
             (self.chosen, self.changed_at) = (h.chosen, now);
         }
-        let below = if device == PromptDevice::KeyboardMouse && !h.page && !h.broom {
+        let below = if h.in_match {
+            place.picture.top() + 20.0 * place.unit()
+        } else if device == PromptDevice::KeyboardMouse && !h.page && !h.broom {
             self.by_number(p, place, &h, s, now)
         } else {
             by_button(&mut self.signs, p, place, &h, s, device)

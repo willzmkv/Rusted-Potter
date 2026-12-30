@@ -144,6 +144,7 @@ void hp2_hud_state(Hp2Hud *out)
         out->slots[i] = id;
     }
     out->broom = broom;
+    out->match = MEM32(0x527B78) == 3;  /* on the Quidditch pitch: nothing to cast */
     out->owned = hp2_owned_things();
     out->chosen = hp2_chosen_spell();
     out->pellets = MEM16(0x527E08);

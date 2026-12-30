@@ -205,6 +205,7 @@ static int element_side(const uint32_t *chain, int depth, uint32_t sprite, uint3
         /* the broom race's countdown (2, 1, GO!: 128.5 px square at x 225.5, y 160.5) comes through here too: it
          * stays in the middle (it was taken for the counter's icon and moved to the bottom left) */
         if (cx > 200.0f && cx < 440.0f && top > 100.0f && top < 300.0f) return CENTRE;
+        if (cx < 320.0f && top < 300.0f) return CENTRE;  /* a task's tick box, on the inventory's scroll */
         return cx < 320.0f ? COUNTER : RIGHT;  /* the left one is the counter's icon */
     }
     return CENTRE;
@@ -217,7 +218,6 @@ static int button_cluster(const uint32_t *chain, int depth, uint32_t s)
     int page = in_chain(chain, depth, 0x0004B474u);
     float left, right, top, bottom;
     if ((!page && !in_chain(chain, depth, 0x0004B3EDu)) || in_chain(chain, depth, 0x0001BE13u)) return HP2_SPRITE_ANY;
-    if (MEM32(LEVEL_INDEX) == LEVEL_QUIDDITCH) return HP2_SPRITE_ANY;
     sprite_span(s, 0, &left, &right);
     sprite_span(s, 4, &top, &bottom);
     if ((left + right) * 0.5f < 440.0f || top >= 180.0f || right - left > 200.0f) return HP2_SPRITE_ANY;

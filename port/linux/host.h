@@ -50,7 +50,7 @@ extern void hp2_text_run(int style, int prompt, uint32_t colour, uint32_t edge, 
                          const uint16_t *text, int n);
 extern void hp2_text_button(int code, uint32_t alpha, float x0, float y0, float x1, float y1);
 extern void hp2_cluster_seen(uint32_t alpha, int page);
-typedef struct { int32_t slots[3]; int32_t broom; uint32_t owned; int32_t chosen, pellets, balloons; } Hp2Hud;
+typedef struct { int32_t slots[3]; int32_t broom; uint32_t owned; int32_t chosen, pellets, balloons, match; } Hp2Hud;
 void hp2_hud_state(Hp2Hud *out);
 
 extern int hp2_input_get_state(uint32_t port, void *state);
