@@ -519,7 +519,7 @@ translate:
 
 static char s_game_dir[MAX_PATH];
 static char s_save_dir[MAX_PATH];
-static char s_user_dir[MAX_PATH];  /* <cwd>/saves: E:\\UDATA and E:\\TDATA */
+static char s_user_dir[MAX_PATH];  /* <save dir>/saves: E:\\UDATA and E:\\TDATA */
 static BOOL s_initialized = FALSE;
 
 /*
@@ -766,7 +766,8 @@ void xbox_path_init(const char* game_dir, const char* save_dir)
 
     strip_trailing_slash(s_game_dir);
     strip_trailing_slash(s_save_dir);
-    snprintf(s_user_dir, sizeof(s_user_dir), "saves");  /* beside the executable: the run directory */
+    /* One place whatever folder the game is started from, and out of the build tree */
+    snprintf(s_user_dir, sizeof(s_user_dir), "%s/saves", s_save_dir);
 
     s_initialized = TRUE;
     xbox_log(XBOX_LOG_INFO, XBOX_LOG_PATH, "Path init: game=%s, save=%s",
