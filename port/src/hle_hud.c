@@ -54,6 +54,7 @@ static int call_chain(uint32_t sp, uint32_t *out, int n)
 enum { CENTRE, LEFT, RIGHT, BY_HALF, WIDE, BACKDROP, FRONT, COUNTER, BY_HEIGHT, QUIDDITCH_RIGHT, QUIDDITCH_MIDDLE };
 /* out to a 16:9 side: 80 / 0.75 = 106.67 rounded to whole pixels (the squeeze leaves it 0.25 px past the side) */
 #ifdef __linux__  /* the Rust host's picture can be wider still: the same for its aspect */
+#include "../linux/host.h"
 extern float hp2_aspect(void);
 #define SQUEEZE (4.0f / 3.0f / hp2_aspect())
 #define SIDE_SHIFT roundf(320.0f / SQUEEZE - 320.0f)
@@ -75,8 +76,10 @@ static const struct { uint32_t ret, also; int side; } k_elements[] = {
     /* the life meters, icon and bar, through the HUD's own sprite submitter (0x1BE13 in sub_0001BC70, called by the
      * HUD code only): Harry's at the top left (gameplay and inventory), an enemy's at the bottom right */
     {0x0001BE13u, 0, BY_HEIGHT},
+#ifndef __linux__  /* there the inventory itself is wide, and its arrows are where they say they are (host.c) */
     {0x000A9A20u, 0, LEFT},     /* the inventory's L button, under its green arrow */
     {0x000A9A80u, 0, RIGHT},    /* the inventory's R button */
+#endif
     {0x000AD634u, 0, RIGHT},    /* the button cluster's prompt ("Dodge", "Talk To") */
     {0x000AD6AAu, 0, RIGHT},    /* the X button's prompt beside the cluster ("Decline") */
     {0x000AD80Fu, 0, COUNTER},  /* the counter's number (sickles, cards, Remembrall) */
@@ -206,6 +209,21 @@ static int element_side(const uint32_t *chain, int depth, uint32_t sprite, uint3
     }
     return CENTRE;
 }
+
+#ifdef __linux__
+/* the four buttons at the top right with what is on them, already moved to the side */
+static int button_cluster(const uint32_t *chain, int depth, uint32_t s)
+{
+    int page = in_chain(chain, depth, 0x0004B474u);
+    float left, right, top, bottom;
+    if ((!page && !in_chain(chain, depth, 0x0004B3EDu)) || in_chain(chain, depth, 0x0001BE13u)) return HP2_SPRITE_ANY;
+    if (MEM32(LEVEL_INDEX) == LEVEL_QUIDDITCH) return HP2_SPRITE_ANY;
+    sprite_span(s, 0, &left, &right);
+    sprite_span(s, 4, &top, &bottom);
+    if ((left + right) * 0.5f < 440.0f || top >= 180.0f || right - left > 200.0f) return HP2_SPRITE_ANY;
+    return page ? HP2_SPRITE_CLUSTER_PAGE : HP2_SPRITE_CLUSTER;
+}
+#endif
 
 /* Widened by 4 / 3 about the centre: the squeeze brings it back to its 4:3 layout over the 16:9 width. The strips
  * overlap by half a pixel (0 to 256, then 255.5 on), which no 640x480 pixel centre falls in; widened, one can (a seam
@@ -365,6 +383,17 @@ void sub_0001A360(void)
             }
         }
     }
+#ifdef __linux__
+    {
+        /* what the Rust host draws in the window's own resolution leaves the picture */
+        uint32_t s = SPRITE_POOL + index * SPRITE_BYTES;
+        int what = in_chain(chain, depth, 0x000AD634u) ? HP2_SPRITE_PROMPT_A
+                 : in_chain(chain, depth, 0x000AD6AAu) ? HP2_SPRITE_PROMPT_X
+                 : button_cluster(chain, depth, s);
+        if (hp2_sprite_taken(s, what))
+            for (int v = 0; v < 4; v++) MEMF(s + v * VERTEX_BYTES) = MEMF(s + v * VERTEX_BYTES + 4) = -10000.0f;
+    }
+#endif
     if (trace) {
         uint32_t s = SPRITE_POOL + index * SPRITE_BYTES;
         float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;

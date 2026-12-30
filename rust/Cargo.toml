@@ -29,6 +29,7 @@ egui = "0.31"
 egui-wgpu = "0.31"
 egui-winit = "0.31"
 pollster = "0.4"
+resvg = { version = "0.45", default-features = false }
 bytemuck = { version = "1", features = ["derive"] }
 
 hp2-config = { path = "crates/hp2-config" }

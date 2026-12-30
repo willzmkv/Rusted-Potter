@@ -88,6 +88,26 @@ pub fn add_mouse_look((yaw, pitch): (f32, f32)) {
     }
 }
 
+/// The spell keys since the guest last asked, and whether the key that casts is held.
+static SPELL_PICK: AtomicI32 = AtomicI32::new(0);
+static SPELL_CAST: AtomicBool = AtomicBool::new(false);
+
+pub fn set_spell_keys((pick, cast): (i32, bool)) {
+    if pick != 0 {
+        SPELL_PICK.store(pick, Relaxed);
+    }
+    SPELL_CAST.store(cast, Relaxed);
+}
+
+/// # Safety
+/// `pick` points to a writable int.
+#[no_mangle]
+pub unsafe extern "C" fn hp2_spell_input(pick: *mut i32) -> i32 {
+    // SAFETY: the caller's local.
+    unsafe { *pick = SPELL_PICK.swap(0, Relaxed) };
+    SPELL_CAST.load(Relaxed) as i32
+}
+
 pub fn take_mouse_look() -> (f32, f32) {
     MOUSE_LOOK.lock().map(|mut look| std::mem::take(&mut *look)).unwrap_or_default()
 }
@@ -119,6 +139,106 @@ pub extern "C" fn hp2_loading(part: f32) {
 
 pub fn loading() -> f32 {
     LOADING.load(Relaxed) as f32 / 1000.0
+}
+
+/// The words, buttons and HUD of the picture the game is making, and of the one it last showed.
+static PLAY_NEXT: Mutex<Option<hp2_ui::Overlay2d>> = Mutex::new(None);
+static PLAY: Mutex<Option<hp2_ui::Overlay2d>> = Mutex::new(None);
+
+fn play_next(add: impl FnOnce(&mut hp2_ui::Overlay2d)) {
+    add(PLAY_NEXT.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default());
+}
+
+/// The game's colours double as they are drawn: 0x80 is full.
+fn argb(c: u32) -> hp2_ui::egui::Color32 {
+    let twice = |shift: u32| ((c >> shift & 0xFF) * 2).min(255) as u8;
+    hp2_ui::egui::Color32::from_rgba_unmultiplied(twice(16), twice(8), twice(0), (c >> 24) as u8)
+}
+
+fn guest_rect(x0: f32, y0: f32, x1: f32, y1: f32) -> hp2_ui::egui::Rect {
+    hp2_ui::egui::Rect::from_min_max(hp2_ui::egui::pos2(x0, y0), hp2_ui::egui::pos2(x1, y1))
+}
+
+/// # Safety
+/// `text` has `n` characters.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn hp2_text_run(
+    style: i32, prompt: i32, colour: u32, edge: u32, x0: f32, y0: f32, x1: f32, y1: f32, text: *const u16, n: i32,
+) {
+    let chars = (0..n.max(0) as usize).map(|i| unsafe { text.add(i).read_unaligned() });
+    // The edge's colour comes without an opacity of its own: it takes the letters'.
+    let edge = argb((edge & 0xFF_FFFF) | (colour & 0xFF00_0000));
+    let words = hp2_ui::Words {
+        text: char::decode_utf16(chars).map(|c| c.unwrap_or(' ')).collect(),
+        at: guest_rect(x0, y0, x1, y1),
+        color: argb(colour),
+        edge: match style {
+            s if s & 16 != 0 => hp2_ui::Edge::Outline(edge),
+            s if s & 8 != 0 => hp2_ui::Edge::Shadow(edge),
+            _ => hp2_ui::Edge::None,
+        },
+        lettering: style & 1 != 0,
+        prompt: prompt as u8,
+    };
+    log::debug!("[TEXT] {words:?}");
+    play_next(|o| o.words.push(words));
+}
+
+#[no_mangle]
+pub extern "C" fn hp2_text_button(code: i32, alpha: u32, x0: f32, y0: f32, x1: f32, y1: f32) {
+    let mark = hp2_ui::ButtonMark { code: code as u16, at: guest_rect(x0, y0, x1, y1), alpha: alpha as u8 };
+    log::debug!("[TEXT] {mark:?}");
+    play_next(|o| o.buttons.push(mark));
+}
+
+/// A part of the game's button cluster was drawn; its opacity is the HUD's.
+#[no_mangle]
+pub extern "C" fn hp2_cluster_seen(alpha: u32, page: i32) {
+    play_next(|o| {
+        let hud = o.hud.get_or_insert_default();
+        hud.alpha = hud.alpha.max(alpha as u8);
+        hud.page = page != 0;
+    });
+}
+
+/// In step with `Hp2Hud` in port/linux/host.h.
+#[cfg(feature = "link-xboxrecomp")]
+#[repr(C)]
+#[derive(Default)]
+struct GuestHud {
+    slots: [i32; 3],
+    broom: i32,
+    owned: u32,
+    chosen: i32,
+    pellets: i32,
+    balloons: i32,
+}
+
+#[cfg(feature = "link-xboxrecomp")]
+extern "C" {
+    fn hp2_hud_state(out: *mut GuestHud);
+}
+
+/// The game shows the picture it made. Called on the guest's own thread.
+#[cfg(feature = "link-xboxrecomp")]
+pub fn show_play() {
+    let mut play = PLAY_NEXT.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
+    if let Some(hud) = &mut play.hud {
+        let mut g = GuestHud::default();
+        // SAFETY: a local the guest side fills from its own memory.
+        unsafe { hp2_hud_state(&mut g) };
+        (hud.slots, hud.broom, hud.owned, hud.chosen) = (g.slots, g.broom != 0, g.owned, g.chosen.max(0) as usize);
+        (hud.pellets, hud.balloons) = (g.pellets as u32, g.balloons as u32);
+    }
+    *PLAY.lock().unwrap_or_else(|e| e.into_inner()) = Some(play);
+}
+
+pub fn play(aspect: AspectMode) -> hp2_ui::Overlay2d {
+    let mut play = PLAY.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
+    play.squeeze = 4.0 / 3.0 / aspect_ratio(aspect);
+    play.aspect = (aspect != AspectMode::Stretch).then(|| aspect_ratio(aspect));
+    play
 }
 
 #[no_mangle]

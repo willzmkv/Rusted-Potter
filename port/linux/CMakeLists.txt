@@ -8,7 +8,7 @@ set(HLE_SRCS)
 foreach(h crc gringotts fade switch rain shots skip debug hud mousecam)
     list(APPEND HLE_SRCS "${REPO}/port/src/hle_${h}.c")
 endforeach()
-add_library(hp2_gen STATIC ${GEN_SRCS} ${HLE_SRCS} gen_fallbacks.c host.c frontend.c)
+add_library(hp2_gen STATIC ${GEN_SRCS} ${HLE_SRCS} gen_fallbacks.c host.c frontend.c spells.c hud.c)
 target_include_directories(hp2_gen PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/compat"
     "${REPO}/src/platform"

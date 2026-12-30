@@ -1,0 +1,134 @@
+/**
+ * The game's words and its button cluster, handed to the Rust host, which draws them in the window's own resolution.
+ *
+ * Every word ends in sub_00033870, a line of text at the font's pen, and there in sub_0001A360 (port/src/hle_hud.c),
+ * one sprite a letter, already where it belongs on a wide screen. The letters' sprites are measured and moved off the
+ * picture; the pen, the width and the breaking of lines stay the game's. RECOMP_NATIVE_MENU=0 leaves it all as it was.
+ */
+#include <stdint.h>
+#include <string.h>
+
+#define RECOMP_GENERATED_CODE
+#include "recomp/gen/recomp_types.h"
+#include "host.h"
+
+#define ARG(i) MEM32(g_esp + 4 + 4 * (i))
+
+enum {
+    kColour = 0x78, kReady = 0x7C, kDesc = 0x80, kGlyphs = 0x84, kUpper = 0x88, kTilt = 0x9C,
+    kShadow = 0xB8, kShadowColour = 0xC4, kOutline = 0xC8, kOutlineColour = 0xCC,
+    kLettering = 0x5471F8, kGlyphBytes = 12,
+    kPoolBytes = 0x70, kVertexBytes = 0x1C, kVertexColour = 0x10,
+};
+
+extern void sub_00033870_gen(void);
+int hp2_reading_page(void);  /* frontend.c: the line is a menu page's, and was handed over */
+int hp2_text_hidden(void);
+
+typedef struct { float x0, y0, x1, y1; } Rect;
+static struct { int on, n, prompt; Rect at[1024]; } g_line;
+
+static Rect rect_of(uint32_t sprite)
+{
+    Rect r = {1e9f, 1e9f, -1e9f, -1e9f};
+    for (int v = 0; v < 4; v++) {
+        float x = MEMF(sprite + v * kVertexBytes), y = MEMF(sprite + v * kVertexBytes + 4);
+        if (x < r.x0) r.x0 = x;
+        if (x > r.x1) r.x1 = x;
+        if (y < r.y0) r.y0 = y;
+        if (y > r.y1) r.y1 = y;
+    }
+    return r;
+}
+
+/* a 2D sprite was added; whether the Rust host draws it instead. what: HP2_SPRITE_* */
+int hp2_sprite_taken(uint32_t sprite, int what)
+{
+    if (!hp2_setting(HP2_SET_NATIVE_MENU)) return 0;
+    if (g_line.on) {
+        g_line.prompt = what;
+        if (g_line.n < (int)(sizeof(g_line.at) / sizeof(g_line.at[0]))) g_line.at[g_line.n++] = rect_of(sprite);
+        return 1;
+    }
+    if (what != HP2_SPRITE_CLUSTER && what != HP2_SPRITE_CLUSTER_PAGE) return 0;
+    hp2_cluster_seen(MEM32(sprite + kVertexColour) >> 24, what == HP2_SPRITE_CLUSTER_PAGE);
+    return 1;
+}
+
+static int has_glyph(uint32_t font, uint16_t c)
+{
+    uint32_t desc = MEM32(font + kDesc), g = MEM32(font + kGlyphs);
+    if (MEM8(font + kUpper) && c >= 'a' && c <= 'z') c -= 0x20;
+    for (int n = desc && g ? MEM16(desc + 0xA) : 0; n > 0; n--, g += kGlyphBytes)
+        if (MEM16(g) == c) return 1;
+    return 0;
+}
+
+/* a line of text (this = font; text, characters or 0 for all) at the font's pen */
+void sub_00033870(void)
+{
+    uint32_t font = g_ecx, va = ARG(0);
+    uint32_t most = ARG(1) ? ARG(1) : 0x400;
+    if (!va || !MEM8(font + kReady) || hp2_reading_page() || hp2_text_hidden() || MEMF(font + kTilt) != 0.0f ||
+        !hp2_setting(HP2_SET_NATIVE_MENU)) {
+        sub_00033870_gen();
+        return;
+    }
+    static uint16_t text[0x401];
+    uint32_t len = 0;
+    for (; len < most && len < 0x400 && (text[len] = MEM16(va + 2 * len)) != 0; len++) {}
+    text[len] = 0;
+
+    uint8_t shadow = MEM8(font + kShadow), outline = MEM8(font + kOutline);
+    uint32_t edge = outline ? MEM32(font + kOutlineColour) : MEM32(font + kShadowColour);
+    int style = (font == kLettering ? HP2_TEXT_LETTERING : 0) | (outline ? HP2_TEXT_OUTLINE : shadow ? HP2_TEXT_SHADOW : 0);
+    uint32_t colour = MEM32(font + kColour);
+    MEM8(font + kShadow) = MEM8(font + kOutline) = 0;  /* one sprite a letter */
+    g_line.on = 1, g_line.n = g_line.prompt = 0;
+    sub_00033870_gen();
+    g_line.on = 0;
+    MEM8(font + kShadow) = shadow, MEM8(font + kOutline) = outline;
+
+    /* a run of words is what stands between line breaks and pictures of buttons */
+    int k = 0;
+    uint32_t from = 0;
+    Rect run = {0};
+    int open = 0;
+    for (uint32_t i = 0; i <= len; i++) {
+        uint16_t c = text[i];
+        int button = (c & 0xFF00) == 0x1700, drawn = c && c != '\n' && c != ' ' && has_glyph(font, c);
+        if (!c || c == '\n' || button) {
+            if (open)
+                hp2_text_run(style, g_line.prompt, colour, edge, run.x0, run.y0, run.x1, run.y1, text + from, (int)(i - from));
+            open = 0;
+            from = i + 1;
+            if (button && drawn && k < g_line.n) {
+                Rect r = g_line.at[k++];
+                hp2_text_button(c, colour >> 24, r.x0, r.y0, r.x1, r.y1);
+            }
+            continue;
+        }
+        if (!drawn || k >= g_line.n) continue;
+        Rect r = g_line.at[k++];
+        if (!open) run = r, open = 1;
+        if (r.x1 > run.x1) run.x1 = r.x1;
+        if (r.y0 < run.y0) run.y0 = r.y0;
+        if (r.y1 > run.y1) run.y1 = r.y1;
+    }
+}
+
+/* what is on the buttons, for the HUD; called as a picture is shown */
+void hp2_hud_state(Hp2Hud *out)
+{
+    memset(out, 0, sizeof(*out));
+    int broom = MEM32(0x53032C) == 2;
+    for (int i = 0; i < 3; i++) {
+        int16_t id = SMEM16((broom ? 0x527F02 : 0x527EFC) + 2 * i);
+        out->slots[i] = id;
+    }
+    out->broom = broom;
+    out->owned = hp2_owned_things();
+    out->chosen = hp2_chosen_spell();
+    out->pellets = MEM16(0x527E08);
+    out->balloons = MEM16(0x527EDA);
+}

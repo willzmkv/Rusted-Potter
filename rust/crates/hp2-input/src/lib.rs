@@ -81,32 +81,6 @@ impl MouseAim {
     }
 }
 
-/// Resolved on-screen prompt badge pairing a logical Xbox control with the active device's label.
-pub fn active_prompt_badges(settings: &Settings, device: PromptDevice) -> Vec<(&'static str, String)> {
-    match device {
-        PromptDevice::KeyboardMouse => vec![
-            ("A", vk_name(settings.keys[0])),
-            ("B", vk_name(settings.keys[1])),
-            ("X", vk_name(settings.keys[2])),
-            ("Y", vk_name(settings.keys[3])),
-            ("Move", format!("{}{}{}{}", vk_name(settings.keys[16]), vk_name(settings.keys[18]), vk_name(settings.keys[17]), vk_name(settings.keys[19]))),
-            ("Cam", if settings.mouse_capture { "MOUSE".into() } else { "ARROWS".into() }),
-            ("Start", vk_name(settings.keys[12])),
-            ("Menu", "F10".into()),
-        ],
-        PromptDevice::Gamepad => vec![
-            ("A", "A".into()),
-            ("B", "B".into()),
-            ("X", "X".into()),
-            ("Y", "Y".into()),
-            ("Move", "LS".into()),
-            ("Cam", "RS".into()),
-            ("Start", "START".into()),
-            ("Menu", "F10".into()),
-        ],
-    }
-}
-
 /// Apply radial deadzone, sensitivity scaling, and clamping to a stick axis pair.
 pub fn shape_stick(raw_x: f32, raw_y: f32, deadzone_pct: u32, sensitivity_pct: u32) -> (i16, i16) {
     let dz = (deadzone_pct.min(90) as f32) / 100.0;
@@ -194,6 +168,7 @@ pub fn scale_rumble(left: u16, right: u16, enabled: bool, strength_pct: u32) -> 
 pub struct InputManager {
     gilrs: Option<Gilrs>,
     pressed_vks: HashSet<u32>,
+    spell_pick: i32,
     mouse_aim: MouseAim,
     packet: u32,
     rumble: (u16, u16),
@@ -217,6 +192,7 @@ impl InputManager {
         Self {
             gilrs,
             pressed_vks: HashSet::new(),
+            spell_pick: 0,
             mouse_aim: MouseAim::default(),
             packet: 1,
             rumble: (0, 0),
@@ -233,6 +209,24 @@ impl InputManager {
         } else {
             self.pressed_vks.remove(&vk);
         }
+    }
+
+    /// A key that chooses a spell went down; the wheel's turns are -1 (next) and -2 (last).
+    pub fn choose_spell(&mut self, settings: &Settings, vk: u32) {
+        if let Some(i) = settings.spell_keys.iter().position(|&k| k == vk && k != 0) {
+            self.spell_pick = i as i32 + 1;
+        }
+    }
+
+    pub fn turn_wheel(&mut self, down: bool) {
+        self.spell_pick = if down { -1 } else { -2 };
+    }
+
+    /// What was chosen since the last call (0 nothing) and whether the key that casts is held.
+    pub fn take_spell_keys(&mut self, settings: &Settings) -> (i32, bool) {
+        let pick = std::mem::take(&mut self.spell_pick);
+        let cast = settings.cast_key != 0 && self.pressed_vks.contains(&settings.cast_key);
+        if settings.kbm { (pick, cast) } else { (0, false) }
     }
 
     /// Let go of every key: a window that loses focus never hears of their release.
@@ -518,15 +512,19 @@ mod tests {
     }
 
     #[test]
-    fn vk_name_and_prompt_badges_follow_binds() {
+    fn the_spell_keys_choose_once_and_cast_while_held() {
         assert_eq!(vk_name(0x01), "LMB");
         assert_eq!(vk_name(0x20), "SPACE");
         assert_eq!(vk_name('E' as u32), "E");
         let s = Settings::default();
-        let kb = active_prompt_badges(&s, PromptDevice::KeyboardMouse);
-        assert!(kb.iter().any(|(b, l)| *b == "A" && l == "SPACE"));
-        assert!(kb.iter().any(|(b, l)| *b == "X" && l == "LMB"));
-        let gp = active_prompt_badges(&s, PromptDevice::Gamepad);
-        assert!(gp.iter().any(|(b, l)| *b == "Cam" && l == "RS"));
+        let mut im = InputManager::new(true);
+        im.set_vk(0x01, true);
+        im.choose_spell(&s, 0x01);
+        im.choose_spell(&s, '3' as u32);
+        assert_eq!(im.take_spell_keys(&s), (3, true));
+        im.set_vk(0x01, false);
+        im.turn_wheel(true);
+        assert_eq!(im.take_spell_keys(&s), (-1, false));
+        assert_eq!(im.take_spell_keys(&s), (0, false));
     }
 }

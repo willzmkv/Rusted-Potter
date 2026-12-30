@@ -12,39 +12,28 @@ pub const PAD_INPUT_NAMES: [&str; PAD_INPUTS] = [
     "Back", "LThumb", "RThumb",
 ];
 
-pub const KEY_BIND_NAMES: [&str; KEY_BINDS] = [
-    "A",
-    "B",
-    "X",
-    "Y",
-    "Black",
-    "White",
-    "LT",
-    "RT",
-    "D-pad up",
-    "D-pad down",
-    "D-pad left",
-    "D-pad right",
-    "Start",
-    "Back",
-    "Left stick click",
-    "Right stick click",
-    "Move forward",
-    "Move back",
-    "Move left",
-    "Move right",
-    "Camera up",
-    "Camera down",
-    "Camera left",
-    "Camera right",
-];
-
 /// Default key bindings using Windows VK codes so `hpcos.toml` stays compatible with Windows builds.
 pub const DEFAULT_KEYS: [u32; KEY_BINDS] = [
+    0x20, 'E' as u32, 'F' as u32, 'G' as u32, 'R' as u32, 'Q' as u32, 0x02, 0x11,
+    'I' as u32, 'K' as u32, 'J' as u32, 'L' as u32, 0x1B, 0x09, 'C' as u32, 0x04,
+    'W' as u32, 'S' as u32, 'A' as u32, 'D' as u32,
+    0x26, 0x28, 0x25, 0x27,
+];
+
+/// The keys before the mouse cast spells and the number keys chose them.
+const KEYS_BEFORE_SPELLS: [u32; KEY_BINDS] = [
     0x20, 'E' as u32, 0x01, 0x02, 'R' as u32, 'Q' as u32, 0x10, 0x11,
     '1' as u32, '2' as u32, '3' as u32, '4' as u32, 0x1B, 0x09, 'C' as u32, 0x04,
     'W' as u32, 'S' as u32, 'A' as u32, 'D' as u32,
     0x26, 0x28, 0x25, 0x27,
+];
+
+/// Spells and things to throw that have a key of their own: 1 to 9, then 0 (`k_things` in port/linux/spells.c).
+pub const SPELL_KEYS: usize = 10;
+/// Every key that can be changed: the pad's, then the one that casts, then the ones that choose a spell.
+pub const ALL_BINDS: usize = KEY_BINDS + 1 + SPELL_KEYS;
+const DEFAULT_SPELL_KEYS: [u32; SPELL_KEYS] = [
+    '1' as u32, '2' as u32, '3' as u32, '4' as u32, '5' as u32, '6' as u32, '7' as u32, '8' as u32, '9' as u32, '0' as u32,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -228,6 +217,8 @@ pub struct Settings {
     pub vibration_strength: u32,
     pub pad_map: [u32; PAD_INPUTS],
     pub keys: [u32; KEY_BINDS],
+    pub cast_key: u32,
+    pub spell_keys: [u32; SPELL_KEYS],
     pub ui_scale: UiScale,
     pub ui_language: UiLanguage,
 }
@@ -287,6 +278,8 @@ impl Default for Settings {
             vibration_strength: 100,
             pad_map: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
             keys: DEFAULT_KEYS,
+            cast_key: 0x01,
+            spell_keys: DEFAULT_SPELL_KEYS,
             ui_scale: UiScale::Standard,
             ui_language: UiLanguage::En,
         }
@@ -317,9 +310,38 @@ impl Settings {
             text => text?,
         };
         let mut s: Settings = toml::from_str(&text).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        if !text.lines().any(|l| l.trim_start().starts_with("cast_key")) {
+            s.make_room_for_spells();
+        }
         s.apply_env_overrides(|k| env::var(k).ok());
         s.clamp();
         Ok(Some(s))
+    }
+
+    /// A file from before the spells' keys: what the player never changed moves out of their way.
+    fn make_room_for_spells(&mut self) {
+        for ((key, before), now) in self.keys.iter_mut().zip(KEYS_BEFORE_SPELLS).zip(DEFAULT_KEYS) {
+            if *key == before {
+                *key = now;
+            }
+        }
+    }
+
+    /// The key at `slot` of `ALL_BINDS`.
+    pub fn bind_mut(&mut self, slot: usize) -> Option<&mut u32> {
+        match slot {
+            0..KEY_BINDS => self.keys.get_mut(slot),
+            KEY_BINDS => Some(&mut self.cast_key),
+            _ => self.spell_keys.get_mut(slot - KEY_BINDS - 1),
+        }
+    }
+
+    pub fn binds(&self) -> impl Iterator<Item = u32> + '_ {
+        self.keys.iter().copied().chain([self.cast_key]).chain(self.spell_keys)
+    }
+
+    pub fn reset_binds(&mut self) {
+        (self.keys, self.cast_key, self.spell_keys) = (DEFAULT_KEYS, 0x01, DEFAULT_SPELL_KEYS);
     }
 
     pub fn save_to(&self, path: &Path) -> io::Result<()> {
@@ -577,6 +599,34 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
+    #[test]
+    fn an_old_file_gives_way_to_the_spells_keys_and_keeps_what_was_changed() {
+        let dir = std::env::temp_dir().join(format!("hp2-keys-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("hpcos.toml");
+        let mut keys = KEYS_BEFORE_SPELLS;
+        keys[2] = 'Z' as u32;
+        fs::write(&path, format!("keys = {keys:?}\n")).unwrap();
+        let mut s = Settings::read_from(&path).unwrap().unwrap();
+        assert_eq!((s.keys[2], s.keys[3], s.keys[6]), ('Z' as u32, 'G' as u32, 0x02));
+        // Once saved, a key the player puts back where it was stays there.
+        s.keys[8] = '1' as u32;
+        s.save_to(&path).unwrap();
+        assert_eq!(Settings::read_from(&path).unwrap().unwrap().keys[8], '1' as u32);
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn every_bind_has_its_place_and_no_two_defaults_share_a_key() {
+        let mut s = Settings::default();
+        for slot in 0..ALL_BINDS {
+            *s.bind_mut(slot).unwrap() = 500 + slot as u32;
+        }
+        assert!(s.bind_mut(ALL_BINDS).is_none());
+        assert!(s.binds().enumerate().all(|(i, k)| k == 500 + i as u32));
+        s.reset_binds();
+        let keys: std::collections::HashSet<_> = s.binds().collect();
+        assert_eq!(keys.len(), ALL_BINDS);
+    }
     #[test]
     fn ultrawide_fills_the_screens_sold_as_such() {
         assert_eq!(AspectMode::Ultrawide.ratio(3440, 1440), 3440.0 / 1440.0);

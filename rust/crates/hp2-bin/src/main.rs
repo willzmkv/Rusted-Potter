@@ -183,6 +183,7 @@ pub extern "C" fn hp2_nv2a_gpu_flip(color_base: u32) {
         let Some(lock) = SHARED_NV2A.get() else { return };
         let Ok(mut nv) = lock.lock() else { return };
         nv.flip(color_base);
+        bridge::show_play();
         let flips = nv.flips;
         NV2A_FLIPS.store(flips, std::sync::atomic::Ordering::Relaxed);
         if flips == 1 || flips % 300 == 0 {
@@ -262,7 +263,7 @@ pub extern "C" fn hp2_audio_submit_samples(samples: *const i16, num_frames: i32)
 use std::time::Instant;
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
-use winit::event::{DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton, WindowEvent};
+use winit::event::{DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
@@ -834,6 +835,7 @@ impl App {
             overlay.set_page(bridge::page());
         }
         overlay.set_loading(bridge::loading());
+        overlay.set_play(bridge::play(self.settings.aspect));
         overlay.set_screen(screen);
         if let Some(command) = overlay.take_command() {
             bridge::send(command);
@@ -976,6 +978,18 @@ impl ApplicationHandler for App {
                         }
                     }
                     self.input.set_vk(vk, down);
+                    if down {
+                        self.input.choose_spell(&self.settings, vk);
+                    }
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } if !self.menu_open() => {
+                let turn = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y,
+                    MouseScrollDelta::PixelDelta(p) => p.y as f32,
+                };
+                if turn != 0.0 {
+                    self.input.turn_wheel(turn < 0.0);
                 }
             }
             WindowEvent::KeyboardInput {
@@ -1023,6 +1037,9 @@ impl ApplicationHandler for App {
                     }
                 } else if let Some(vk) = keycode_to_vk(code).filter(|_| !repeat) {
                     self.input.set_vk(vk, down);
+                    if down {
+                        self.input.choose_spell(&self.settings, vk);
+                    }
                 }
             }
             WindowEvent::RedrawRequested => {
@@ -1033,6 +1050,11 @@ impl ApplicationHandler for App {
                 self.follow_game();
                 let overlay_open = self.menu_open();
                 let mut pad = self.input.poll_with_dt(&self.settings, dt, overlay_open);
+                let spell_keys = self.input.take_spell_keys(&self.settings);
+                #[cfg(feature = "link-xboxrecomp")]
+                bridge::set_spell_keys(if overlay_open { (0, false) } else { spell_keys });
+                #[cfg(not(feature = "link-xboxrecomp"))]
+                let _ = spell_keys;
                 #[cfg(feature = "link-xboxrecomp")]
                 if !self.script.0.is_empty() {
                     pad.gamepad = self.script.0.pad_at(self.script.1.elapsed().as_millis());

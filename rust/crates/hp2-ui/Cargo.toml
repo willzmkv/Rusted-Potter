@@ -11,6 +11,7 @@ egui-winit.workspace = true
 hp2-config.workspace = true
 hp2-input.workspace = true
 wgpu.workspace = true
+resvg.workspace = true
 winit.workspace = true
 
 [dev-dependencies]

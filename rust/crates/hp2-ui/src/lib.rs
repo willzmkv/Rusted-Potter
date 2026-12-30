@@ -2,6 +2,7 @@
 //!
 //! The hub's entries are the game's own rows (`GameCommand`) plus the port's; see port/linux/frontend.c.
 
+mod hud;
 mod page;
 mod rows;
 mod theme;
@@ -12,8 +13,9 @@ use egui::{
 };
 use egui_wgpu::{Renderer, ScreenDescriptor};
 use egui_winit::State as WinitState;
-use hp2_config::{AaMode, Page, Settings, UiLanguage, KEY_BINDS, KEY_BIND_NAMES};
-use hp2_input::{active_prompt_badges, PromptDevice};
+use hp2_config::{AaMode, Page, Settings, UiLanguage, KEY_BINDS};
+use hp2_input::PromptDevice;
+use hud::HudView;
 use rows::{Act, Kind, Row};
 use std::collections::VecDeque;
 use std::path::Path;
@@ -22,7 +24,8 @@ use wgpu::{CommandEncoder, Device, Queue, TextureFormat, TextureView};
 use winit::event::WindowEvent;
 use winit::window::Window;
 
-pub use egui::ColorImage;
+pub use egui::{self, ColorImage};
+pub use hud::{ButtonMark, Edge, Hud, Overlay2d, Words};
 pub use page::{guest_string, GamePage, PageInput, PageLine};
 
 const RES_PRESETS: [(u32, u32); 7] = [
@@ -110,27 +113,36 @@ fn step_index(cur: usize, len: usize, dir: i32) -> usize {
     ((cur as i32 + dir).rem_euclid(len as i32)) as usize
 }
 
-fn key_bind_label(idx: usize, lang: UiLanguage) -> &'static str {
-    if lang == UiLanguage::En {
-        return KEY_BIND_NAMES[idx];
-    }
-    match idx {
-        8 => "Direcional cima",
-        9 => "Direcional baixo",
-        10 => "Direcional esquerda",
-        11 => "Direcional direita",
-        14 => "Clique analógico esq.",
-        15 => "Clique analógico dir.",
-        16 => "Mover frente",
-        17 => "Mover trás",
-        18 => "Mover esquerda",
-        19 => "Mover direita",
-        20 => "Câmera cima",
-        21 => "Câmera baixo",
-        22 => "Câmera esquerda",
-        23 => "Câmera direita",
-        _ => KEY_BIND_NAMES[idx],
-    }
+fn key_bind_label(slot: usize, lang: UiLanguage) -> &'static str {
+    let (en, pt) = match slot {
+        0 => ("A · Act, jump, roll", "A · Agir, pular, rolar"),
+        1 => ("B · First spell", "B · Primeiro feitiço"),
+        2 => ("X · Second spell", "X · Segundo feitiço"),
+        3 => ("Y · Third spell", "Y · Terceiro feitiço"),
+        4 => ("Black button", "Botão preto"),
+        5 => ("White button", "Botão branco"),
+        6 => ("L · Keep looking at a foe", "L · Mirar em um inimigo"),
+        7 => ("R · Look through Harry's eyes", "R · Olhar pelos olhos do Harry"),
+        8 => ("D-pad up", "Direcional cima"),
+        9 => ("D-pad down", "Direcional baixo"),
+        10 => ("D-pad left", "Direcional esquerda"),
+        11 => ("D-pad right", "Direcional direita"),
+        12 => ("Start · Pause", "Start · Pausa"),
+        13 => ("Back · Inventory", "Back · Inventário"),
+        14 => ("Left stick click", "Clique analógico esq."),
+        15 => ("Right stick click", "Clique analógico dir."),
+        16 => ("Move forward", "Mover frente"),
+        17 => ("Move back", "Mover trás"),
+        18 => ("Move left", "Mover esquerda"),
+        19 => ("Move right", "Mover direita"),
+        20 => ("Camera up", "Câmera cima"),
+        21 => ("Camera down", "Câmera baixo"),
+        22 => ("Camera left", "Câmera esquerda"),
+        23 => ("Camera right", "Câmera direita"),
+        KEY_BINDS => ("Cast the chosen spell", "Lançar o feitiço escolhido"),
+        n => return hud::thing_name(n - KEY_BINDS - 1, lang),
+    };
+    tr(lang, en, pt)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -212,6 +224,9 @@ struct MenuState {
     loading: f32,
     loading_shown: f32,
     loading_since: f64,
+    /// What the game's picture carries, and how the HUD shows it.
+    play: Overlay2d,
+    hud: HudView,
 }
 
 impl MenuState {
@@ -450,6 +465,7 @@ impl MenuState {
             return false;
         }
         if self.screen == GameScreen::Picture && !self.settings_open {
+            self.play_overlay(ctx, s);
             return false;
         }
         let mut changed = false;
@@ -495,35 +511,15 @@ impl MenuState {
     }
 
     /// The frame counter and the button hints over the running game.
-    fn play_overlay(&self, ctx: &Context, s: &Settings) {
+    fn play_overlay(&mut self, ctx: &Context, s: &Settings) {
         let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, "hp2-play".into()));
         let screen = ctx.screen_rect();
+        self.hud.draw(&p, screen, &self.play, s, self.active_device, self.now);
         if s.fps_counter {
-            let at = screen.right_top() + vec2(-16.0, 12.0);
+            let at = screen.left_bottom() + vec2(16.0, -12.0);
             for (d, c) in [(1.5, alpha(INK, 220)), (0.0, GOLD)] {
-                text(&p, at + vec2(d, d), Align2::RIGHT_TOP, format!("{:.0} FPS", self.fps), 18.0, strong(), c);
+                text(&p, at + vec2(d, d), Align2::LEFT_BOTTOM, format!("{:.0} FPS", self.fps), 18.0, strong(), c);
             }
-        }
-        if s.show_prompts && self.screen == GameScreen::Playing {
-            let mut right = screen.right_bottom() + vec2(-28.0, -30.0);
-            let end = right.x;
-            let plate = p.add(egui::Shape::Noop);
-            let pad = self.active_device == PromptDevice::Gamepad;
-            for (action, key) in active_prompt_badges(s, self.active_device).into_iter().rev() {
-                if pad && action == "Menu" {
-                    continue; // a key, which the pad's player does not have at hand
-                }
-                let action = match action {
-                    "Start" => tr(s.ui_language, "Pause", "Pausa"),
-                    "Menu" => tr(s.ui_language, "Settings", "Configurações"),
-                    "Move" => tr(s.ui_language, "Move", "Mover"),
-                    "Cam" => tr(s.ui_language, "Camera", "Câmera"),
-                    other => other,
-                };
-                right.x -= prompt(&p, right, &key, action, self.active_device == PromptDevice::Gamepad) + 18.0;
-            }
-            let behind = Rect::from_min_max(pos2(right.x + 6.0, right.y - 20.0), pos2(end + 12.0, right.y + 20.0));
-            p.set(plate, egui::Shape::rect_filled(behind, 6.0, alpha(INK, 165)));
         }
     }
 
@@ -895,6 +891,11 @@ impl SettingsOverlay {
         self.menu.set_page(page);
     }
 
+    /// What the game's picture carries: its words, its buttons, the spells at hand.
+    pub fn set_play(&mut self, play: Overlay2d) {
+        self.menu.play = play;
+    }
+
     pub fn set_loading(&mut self, part: f32) {
         self.menu.loading = part;
     }
@@ -990,8 +991,8 @@ impl SettingsOverlay {
 
     pub fn finish_rebind(&mut self, settings: &mut Settings, vk: u32, config_path: &Path) -> bool {
         let Some(slot) = self.menu.listening_bind.take() else { return false };
-        if slot < KEY_BINDS {
-            settings.keys[slot] = vk;
+        if let Some(key) = settings.bind_mut(slot) {
+            *key = vk;
             self.save(settings, config_path);
         }
         true
@@ -1027,7 +1028,7 @@ impl SettingsOverlay {
         config_path: &Path,
         boot_status: &str,
     ) {
-        if !self.menu.is_open() && self.menu.screen != GameScreen::Loading && !settings.fps_counter && !settings.show_prompts {
+        if !self.menu.is_open() && self.menu.screen != GameScreen::Loading && !settings.fps_counter && self.menu.play.is_empty() {
             self.menu.was_open = false;
             return;
         }

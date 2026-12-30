@@ -2,8 +2,8 @@
 
 use crate::{key_bind_label, tr, RES_PRESETS};
 use hp2_config::{
-    AaMode, AspectMode, ColorBlindMode, DisplayMode, MoveMode, Page, Settings, UiLanguage, UiScale,
-    UpscalerMode, DEFAULT_KEYS,
+    AaMode, AspectMode, ColorBlindMode, DisplayMode, MoveMode, Page, Settings, UiLanguage, UiScale, KEY_BINDS,
+    UpscalerMode,
 };
 use hp2_input::vk_name;
 
@@ -327,7 +327,10 @@ pub fn build(page: Page, s: &Settings, height: u32, status: &str, config: &str) 
                 tr(l, "Puts every key back as it was.", "Devolve todas as teclas ao padrão."),
                 Kind::Action { verb: tr(l, "Restore", "Restaurar"), act: Act::ResetKeys },
             );
-            for (slot, &vk) in s.keys.iter().enumerate() {
+            for (slot, vk) in s.binds().enumerate() {
+                if slot == KEY_BINDS {
+                    p.section("Spells", "Feitiços");
+                }
                 p.push(
                     key_bind_label(slot, l),
                     tr(l, "Choose it, then press the new key or mouse button.", "Escolha e pressione a nova tecla ou botão do mouse."),
@@ -417,5 +420,5 @@ pub fn reset_video(s: &mut Settings) {
 }
 
 pub fn reset_keys(s: &mut Settings) {
-    s.keys = DEFAULT_KEYS;
+    s.reset_binds();
 }

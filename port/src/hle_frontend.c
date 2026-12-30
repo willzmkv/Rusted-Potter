@@ -798,15 +798,19 @@ void sub_0004E9B0(void)
     g_pause_draw = 0;
 }
 
-/* port/linux/frontend.c replaces these four. The Windows build runs the game's own bodies; they are defined here so
+/* port/linux/frontend.c and its neighbours replace these. The Windows build runs the game's own bodies; they are defined here so
  * that one recompile, which wraps every sub_X defined in the files it scans, serves both builds. */
+extern void sub_00028060_gen(void);
 extern void sub_00033870_gen(void);
 extern void sub_0004B090_gen(void);
 extern void sub_0004B290_gen(void);
 extern void sub_0004EC10_gen(void);
 extern void sub_0004EFA0_gen(void);
+extern void sub_000A98F0_gen(void);
+void sub_00028060(void) { sub_00028060_gen(); }  /* a camera made ready */
 void sub_00033870(void) { sub_00033870_gen(); }  /* text draw */
 void sub_0004B090(void) { sub_0004B090_gen(); }  /* loading picture */
 void sub_0004B290(void) { sub_0004B290_gen(); }  /* a frame of the level: load, run */
 void sub_0004EC10(void) { sub_0004EC10_gen(); }  /* pause menu: options */
 void sub_0004EFA0(void) { sub_0004EFA0_gen(); }  /* pause menu: level selector */
+void sub_000A98F0(void) { sub_000A98F0_gen(); }  /* a place in the inventory on the screen */

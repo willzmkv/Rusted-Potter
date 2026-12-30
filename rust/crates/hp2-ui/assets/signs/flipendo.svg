@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+<defs><radialGradient id="g" gradientUnits="userSpaceOnUse" cx="345" cy="365" r="340"><stop offset="0" stop-color="#00B2BC"/><stop offset="0.45" stop-color="#048A92"/><stop offset="1" stop-color="#0A5E62"/></radialGradient></defs>
+<path d="M202 64Q204 45 224 45Q239 46 245 66L270 146L320 272Q335 300 358 305Q384 292 392 250Q401 215 438 213Q474 214 471 233Q440 264 428 312Q414 352 412 408Q406 434 380 442L272 478Q202 493 166 480Q126 436 78 335Q112 288 162 255Q206 230 243 208L214 118Z" fill="#050302" stroke="#050302" stroke-width="30" stroke-linejoin="round" fill-rule="evenodd"/>
+<path d="M55 160Q63 154 69 168L105 274L76 308Q40 262 40 216Q42 182 55 160Z" fill="#050302" stroke="#050302" stroke-width="30" stroke-linejoin="round" fill-rule="evenodd"/>
+<path d="M80 131Q98 92 114 94Q121 98 124 116L140 176L164 232L126 260L100 206Z" fill="#050302" stroke="#050302" stroke-width="30" stroke-linejoin="round" fill-rule="evenodd"/>
+<path d="M137 87Q152 58 172 60Q180 62 183 78L194 122L221 212L183 229L154 158Z" fill="#050302" stroke="#050302" stroke-width="30" stroke-linejoin="round" fill-rule="evenodd"/>
+<path d="M202 64Q204 45 224 45Q239 46 245 66L270 146L320 272Q335 300 358 305Q384 292 392 250Q401 215 438 213Q474 214 471 233Q440 264 428 312Q414 352 412 408Q406 434 380 442L272 478Q202 493 166 480Q126 436 78 335Q112 288 162 255Q206 230 243 208L214 118Z" fill="url(#g)" fill-rule="evenodd"/>
+<path d="M55 160Q63 154 69 168L105 274L76 308Q40 262 40 216Q42 182 55 160Z" fill="url(#g)" fill-rule="evenodd"/>
+<path d="M80 131Q98 92 114 94Q121 98 124 116L140 176L164 232L126 260L100 206Z" fill="url(#g)" fill-rule="evenodd"/>
+<path d="M137 87Q152 58 172 60Q180 62 183 78L194 122L221 212L183 229L154 158Z" fill="url(#g)" fill-rule="evenodd"/>
+<path d="M330 290Q258 282 257 334L257 390" fill="none" stroke="#050302" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

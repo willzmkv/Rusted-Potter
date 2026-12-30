@@ -37,6 +37,8 @@ pub fn configure_theme(ctx: &Context) {
     add("cinzel-bold", include_bytes!("../assets/fonts/Cinzel-Bold.ttf"));
     add("crimson", include_bytes!("../assets/fonts/CrimsonText-Regular.ttf"));
     add("crimson-semibold", include_bytes!("../assets/fonts/CrimsonText-SemiBold.ttf"));
+    add("icons", include_bytes!("../assets/fonts/RustedIcons.ttf"));
+    fonts.families.insert(FontFamily::Name("icons".into()), vec!["icons".to_owned()]);
     // egui's own faces stay behind ours for the odd missing glyph.
     let fallback = fonts.families[&FontFamily::Proportional].clone();
     for (family, face) in [

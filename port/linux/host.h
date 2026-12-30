@@ -19,7 +19,7 @@ extern int hp2_menu_command(int title);
 /* one of the game's own menu pages, as it draws it: its lines of text (utf-16, up to n characters, 0 for all), then the
  * row its cursor is on. The Rust menu draws the page in the game's place. */
 enum { HP2_PAGE_TITLE = 1, HP2_PAGE_PAUSE = 2 };
-enum { HP2_TEXT_LETTERING = 1, HP2_TEXT_SMALL = 2, HP2_TEXT_CENTRED = 4 };
+enum { HP2_TEXT_LETTERING = 1, HP2_TEXT_SMALL = 2, HP2_TEXT_CENTRED = 4, HP2_TEXT_SHADOW = 8, HP2_TEXT_OUTLINE = 16 };
 extern void hp2_page_begin(int kind);
 extern void hp2_page_text(int style, int y, const uint16_t *text, int n);
 extern void hp2_page_end(int row);
@@ -30,6 +30,26 @@ extern int hp2_page_row(void);
 
 /* the mouse's turn of the camera since the last call, in radians; 0 when the mouse does not hold the camera */
 extern int hp2_mouse_look(float *yaw, float *pitch);
+
+/* the mouse's and the number keys' part in casting: whether the cast button is held; pick: 1 to HP2_THINGS a key,
+ * -1 / -2 the wheel's next and last, 0 none, given once */
+enum { HP2_THINGS = 10 };
+extern int hp2_spell_input(int *pick);
+void hp2_spell_keys(void *gamepad);  /* spells.c, once for each reading of the pad */
+int hp2_chosen_spell(void);
+uint32_t hp2_owned_things(void);
+
+/* hud.c. A sprite of the 2D layer, by what the game draws with it: the prompts beside the buttons A and X, the button
+ * cluster over the game and over the inventory. */
+enum { HP2_SPRITE_ANY, HP2_SPRITE_PROMPT_A, HP2_SPRITE_PROMPT_X, HP2_SPRITE_CLUSTER, HP2_SPRITE_CLUSTER_PAGE };
+int hp2_sprite_taken(uint32_t sprite, int what);
+/* words and buttons in them, where the game puts them on its 640 x 480; colours are ARGB */
+extern void hp2_text_run(int style, int prompt, uint32_t colour, uint32_t edge, float x0, float y0, float x1, float y1,
+                         const uint16_t *text, int n);
+extern void hp2_text_button(int code, uint32_t alpha, float x0, float y0, float x1, float y1);
+extern void hp2_cluster_seen(uint32_t alpha, int page);
+typedef struct { int32_t slots[3]; int32_t broom; uint32_t owned; int32_t chosen, pellets, balloons; } Hp2Hud;
+void hp2_hud_state(Hp2Hud *out);
 
 extern int hp2_input_get_state(uint32_t port, void *state);
 extern int hp2_input_is_connected(uint32_t port);

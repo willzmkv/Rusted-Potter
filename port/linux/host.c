@@ -78,6 +78,30 @@ static void wide_aspect_tick(void)
     MEMF(FRUSTUM + 4) = side;
 }
 
+/* a camera made ready (this = camera): the inventory's, the book's. The title says 4 by 3, which came out stretched;
+ * the picture's own shape shows more at the sides instead. Its caller works the frustum out from it. */
+extern void sub_00028060_gen(void);
+void sub_00028060(void)
+{
+    uint32_t cam = g_ecx;
+    sub_00028060_gen();
+    if (!hpcos_Widescreen()) return;
+    MEMF(cam + (ASPECT_NUM - FRUSTUM)) = hp2_aspect();
+    MEMF(cam + (ASPECT_DEN - FRUSTUM)) = 1.0f;
+}
+
+/* where a thing in the inventory stands on the screen (out, in, width, height of what is written there): over the
+ * whole wide picture now, while what is written there is narrowed about the middle to keep its shape */
+extern void sub_000A98F0_gen(void);
+void sub_000A98F0(void)
+{
+    uint32_t out = MEM32(g_esp + 4), in = MEM32(g_esp + 8);
+    float half = (float)((int32_t)MEM32(g_esp + 12) / 2);
+    sub_000A98F0_gen();
+    if (out && in && hpcos_Widescreen())
+        MEMF(out) = 320.0f + (MEMF(out) + half - 320.0f) * hp2_aspect() * 0.75f - half;
+}
+
 /* Harry's update, once a frame while the game itself runs */
 extern void sub_00053710_gen(void);
 void sub_00053710(void)
@@ -99,6 +123,7 @@ void hp2_pad_fixups(void *gamepad)
 {
     XBOX_GAMEPAD *g = gamepad;
     static int casting, held_at_start;
+    hp2_spell_keys(g);
     hpcos_SkipPad(g);
     InterlockedExchange(&g_xbox_host_speed, hpcos_FastForward());
 

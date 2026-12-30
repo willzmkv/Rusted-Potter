@@ -56,19 +56,19 @@ void sub_00033D40(void)
     sub_00033D40_gen();
 }
 
-extern void sub_00033870_gen(void);
 static int g_reading;  /* a page of the game's is drawing itself for the Rust menu */
 
-/* a line of text (this = font; text, characters or 0 for all) at the font's pen: every text draw ends here */
-void sub_00033870(void)
+int hp2_text_hidden(void) { return g_hide_text; }
+
+/* a line of text at the font's pen, given to the page being read (hud.c) */
+int hp2_reading_page(void)
 {
-    if (g_reading && ARG(0)) {
-        uint32_t font = g_ecx, n = ARG(1);
-        hp2_page_text((font == kLettering ? HP2_TEXT_LETTERING : 0) | (MEMF(font + 0x98) < 0.75f ? HP2_TEXT_SMALL : 0) |
-                          (n ? HP2_TEXT_CENTRED : 0),
-                      (int)MEMF(font + 0xA4), (const uint16_t *)XBOX_PTR(ARG(0)), (int)n);
-    }
-    sub_00033870_gen();
+    if (!g_reading) return 0;
+    uint32_t font = g_ecx, n = ARG(1);
+    hp2_page_text((font == kLettering ? HP2_TEXT_LETTERING : 0) | (MEMF(font + 0x98) < 0.75f ? HP2_TEXT_SMALL : 0) |
+                      (n ? HP2_TEXT_CENTRED : 0),
+                  (int)MEMF(font + 0xA4), (const uint16_t *)XBOX_PTR(ARG(0)), (int)n);
+    return 1;
 }
 
 /* one frame of A on pad 0 as a new press, whatever the pad says; put back by the caller */
