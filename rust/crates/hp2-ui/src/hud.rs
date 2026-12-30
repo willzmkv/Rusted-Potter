@@ -135,15 +135,17 @@ impl Signs {
         p.image(texture.id(), Rect::from_min_size(corner.to_pos2(), vec2(side, side)), whole, Color32::WHITE.gamma_multiply(a));
     }
 
-    /// A thing's sign in its gilt frame; without one, the empty frame.
-    fn medallion(&mut self, p: &Painter, at: Pos2, r: f32, sign: Option<Sign>, a: f32, chosen: bool, flash: f32) {
-        glow(p, at, vec2(r, r) * (1.4 + 0.5 * flash), fade(INK, 0.5 * a));
-        if chosen {
-            glow(p, at, vec2(r, r) * (1.5 + 0.6 * flash), fade(GOLD_LIGHT, (0.35 + 0.5 * flash) * a));
+    /// A thing's sign over a soft shade, as the game has it in play. The gilt frame belongs to the inventory (`framed`).
+    fn thing(&mut self, p: &Painter, at: Pos2, r: f32, sign: Option<Sign>, a: f32, framed: bool, lit: f32) {
+        glow(p, at, vec2(r, r) * 1.5, fade(INK, 0.6 * a));
+        if lit > 0.0 {
+            glow(p, at, vec2(r, r) * (1.4 + 0.4 * lit), fade(GOLD_LIGHT, 0.55 * lit * a));
         }
-        self.draw(p, at, r * 2.0, FRAME, a);
+        if framed {
+            self.draw(p, at, r * 2.0, FRAME, a);
+        }
         if let Some(sign) = sign {
-            self.draw(p, at, r * 1.3, sign, a);
+            self.draw(p, at, r * if framed { 1.3 } else { 1.9 }, sign, a);
         }
     }
 }
@@ -390,7 +392,7 @@ impl HudView {
         let mid = pos2(place.picture.right() - 20.0 * u - r, place.picture.top() + 20.0 * u + r);
         let chosen = THINGS.get(h.chosen).unwrap_or(&THINGS[0]);
         let fresh = 1.0 - ((now - self.changed_at) as f32 / 0.35).clamp(0.0, 1.0);
-        self.signs.medallion(p, mid, r, Some(chosen.sign), a, false, fresh);
+        self.signs.thing(p, mid, r, Some(chosen.sign), a, false, fresh);
         count(p, mid + vec2(r * 0.74, -r * 0.74), h, chosen.id, 13.0 * u, a);
         if s.show_prompts {
             cap(p, mid + vec2(-r * 0.84, r * 0.8), 19.0 * u, Cap::Key(s.cast_key), a);
@@ -402,7 +404,7 @@ impl HudView {
             for &i in owned.iter().rev() {
                 let at = pos2(x, mid.y - 5.0 * u);
                 let on = i == h.chosen;
-                self.signs.medallion(p, at, small, Some(THINGS[i].sign), a * if on { 1.0 } else { 0.85 }, on, 0.0);
+                self.signs.thing(p, at, small, Some(THINGS[i].sign), a * if on { 1.0 } else { 0.8 }, false, if on { 0.7 } else { 0.0 });
                 count(p, at + vec2(small * 0.8, -small * 0.8), h, THINGS[i].id, 8.5 * u, a);
                 let tag = at + vec2(0.0, small + 8.0 * u);
                 for (d, c) in [(1.0 * u, fade(INK, 0.9 * a)), (0.0, fade(if on { GOLD_LIGHT } else { PARCHMENT_DIM }, a))] {
@@ -448,10 +450,10 @@ fn by_button(signs: &mut Signs, p: &Painter, place: Place, h: &Hud, s: &Settings
         let at = mid + d * step;
         let id = h.slots[slot];
         if id >= 0 {
-            signs.medallion(p, at, r, sign_of(id, h.broom), a, false, 0.0);
+            signs.thing(p, at, r, sign_of(id, h.broom), a, h.page, 0.0);
             count(p, at + vec2(r * 0.8, -r * 0.8), h, id, 10.0 * u, a);
         } else {
-            signs.medallion(p, at, r, None, a * 0.6, false, 0.0);
+            signs.thing(p, at, r, None, a * 0.6, h.page, 0.0);
         }
         if s.show_prompts || id < 0 {
             cap(p, at + vec2(0.0, r + 1.0 * u), 11.0 * u, cap_for(s, device, input), a);
