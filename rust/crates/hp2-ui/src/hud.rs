@@ -306,7 +306,8 @@ fn words(p: &Painter, place: Place, w: &Words) {
     };
     let size = r.height() * LINE_TO_SIZE;
     let natural = lay(size, 0.0).size().x.max(1.0);
-    let size = size * (r.width() / natural).clamp(0.7, 1.12);
+    // The game sets its lines 24 apart for boxes of 29: taller, an accented capital runs into the line above
+    let size = size * (r.width() / natural).clamp(0.7, 0.9);
     let spare = r.width() - lay(size, 0.0).size().x;
     let g = lay(size, if n > 1 { (spare / (n - 1) as f32).clamp(-0.06 * size, 0.12 * size) } else { 0.0 });
     let at = r.center() - g.size() * 0.5;
