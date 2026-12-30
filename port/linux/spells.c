@@ -8,6 +8,7 @@
  * It also tells the Rust host what is on the buttons, for the HUD drawn there.
  */
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <windows.h>
 
@@ -40,6 +41,21 @@ static void give_all(void)
     for (int n = 0; k_things[n] != kIdPellets; n++) MEM32(kKnown) |= 1u << k_things[n];
     if (!MEM16(kPellets)) MEM16(kPellets) = 9;
     if (!MEM16(kBalloons)) MEM16(kBalloons) = 5;
+}
+
+/* HP2_LEVEL=level,start[,day]: there as soon as Harry is anywhere, as the developers' level selector goes (0x4F269).
+ * The day is the story's (6, 8 and 10 have a match with 3,0) */
+static void go_to_level(void)
+{
+    enum { kHarry = 0x530408, kNextLevel = 0x527B94, kNextStart = 0x527DFC, kDay = 0x527B7C };
+    static int waits = 60;
+    const char *at = waits ? getenv("HP2_LEVEL") : NULL;
+    int level, start, day = -1;
+    if (!at) waits = 0;
+    if (!waits || !MEM32(kHarry) || --waits) return;
+    if (sscanf(at, "%i,%i,%i", &level, &start, &day) < 2) return;
+    MEM16(kNextLevel) = (uint16_t)level, MEM16(kNextStart) = (uint16_t)start;
+    if (day >= 0) MEM32(kDay) = (uint32_t)day;
 }
 
 static int owned(int n)
@@ -99,6 +115,7 @@ void hp2_spell_keys(void *gamepad)
     XBOX_GAMEPAD *g = gamepad;
     int pick = 0, cast = hp2_spell_input(&pick);
     give_all();
+    go_to_level();
     if (!cast) held = -1;
     if (held < 0) {
         if (pick > 0 && pick <= HP2_THINGS && owned(pick - 1)) g_chosen = pick - 1;
