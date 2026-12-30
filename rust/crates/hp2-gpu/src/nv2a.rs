@@ -436,6 +436,30 @@ pub struct Nv2aBackend {
     readback_buf: wgpu::Buffer,
 }
 
+/// Whether a batch lays texture stage `t` out over and over, like a floor or a wall: a good part of its triangles run
+/// over a whole repeat. The title leaves every texture on "wrap", characters too, whose texture is a sheet of parts
+/// used once each: mixing neighbours there puts the jumper's green in the hair.
+fn repeats(verts: &[Nv2aGpuVertex], indices: &[u32], t: usize) -> bool {
+    let uv = |i: u32, axis: usize| {
+        let c = verts.get(i as usize).map_or([0.0; 4], |v| v.tex[t]);
+        c[axis] / if c[3] != 0.0 { c[3] } else { 1.0 }
+    };
+    let wide = |tri: &&[u32]| {
+        (0..2).any(|axis| {
+            let [a, b, c] = [uv(tri[0], axis), uv(tri[1], axis), uv(tri[2], axis)];
+            a.max(b).max(c) - a.min(b).min(c) > 0.99
+        })
+    };
+    // A look at some forty of them is enough.
+    let step = (indices.len() / 3 / 40).max(1);
+    let (mut seen, mut over) = (0, 0);
+    for tri in indices.chunks_exact(3).step_by(step) {
+        seen += 1;
+        over += usize::from(wide(&tri));
+    }
+    over * 4 >= seen && over > 0
+}
+
 impl Nv2aBackend {
     pub fn new(device: Arc<wgpu::Device>, queue: Arc<wgpu::Queue>, scale: u32) -> Self {
         let scale = scale.clamp(1, 4);
@@ -1468,10 +1492,13 @@ impl Nv2aBackend {
                 },
                 st.alpha_ref,
                 st.clip_plane_mode
-                    | (((st.tex[0].addr_u == 1 && st.tex[0].addr_v == 1) as u32) << 16)
-                    | (((st.tex[1].addr_u == 1 && st.tex[1].addr_v == 1) as u32) << 17)
-                    | (((st.tex[2].addr_u == 1 && st.tex[2].addr_v == 1) as u32) << 18)
-                    | (((st.tex[3].addr_u == 1 && st.tex[3].addr_v == 1) as u32) << 19),
+                    | (0..4).fold(0, |bits, t| {
+                        let tiles = self.stochastic_strength > 0.0
+                            && st.tex[t].addr_u == 1
+                            && st.tex[t].addr_v == 1
+                            && repeats(verts, indices, t);
+                        bits | (tiles as u32) << (16 + t)
+                    }),
             ],
             tsz: [[1.0, 1.0, 0.0, 0.0]; 4],
             opts: [-0.5, if self.rev_z { 1.0 } else { 0.0 }, self.stochastic_strength, 0.0],
@@ -1787,6 +1814,16 @@ mod tests {
 
     fn dummy_decode(_t: &Nv2aTexture, _f: u32, _u: u32, _v: u32) -> Option<u32> {
         Some(0xFF_FF_80_40) // opaque orange-coral
+    }
+
+    #[test]
+    fn only_textures_laid_out_over_and_over_repeat() {
+        let sheet = |uv: [[f32; 2]; 3]| uv.map(|[u, v]| Nv2aGpuVertex { tex: [[u, v, 0.0, 1.0]; 4], ..Zeroable::zeroed() });
+        assert!(repeats(&sheet([[0.0, 0.0], [4.0, 0.0], [0.0, 4.0]]), &[0, 1, 2], 0));
+        // A character's parts, some of them a few sheets along.
+        let mut parts = sheet([[0.1, 0.1], [0.4, 0.1], [0.1, 0.5]]).to_vec();
+        parts.extend(sheet([[3.1, 0.1], [3.4, 0.1], [3.1, 0.5]]));
+        assert!(!repeats(&parts, &[0, 1, 2, 3, 4, 5], 0));
     }
 
     fn base_state() -> Nv2aGpuState {
