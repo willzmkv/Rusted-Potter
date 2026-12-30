@@ -3521,6 +3521,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         return;
 
     case 0x1D70:   /* BACK_END_WRITE_SEMAPHORE_RELEASE */
+        xbox_Nv2aFenceExact();
         after_drawn(xbox_Nv2aFenceReached, param);
         return;
 

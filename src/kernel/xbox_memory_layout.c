@@ -953,6 +953,12 @@ static uint32_t fence_device(void)
     return *(volatile uint32_t *)((uintptr_t)g_fence_mirrors[0].device_ptr_va + g_memory_offset);
 }
 
+/* The executor has read a release: the drawing before it may still be waiting, so the mirror has no more to say. */
+void xbox_Nv2aFenceExact(void)
+{
+    if (fence_device()) s_fence_exact = 1;
+}
+
 void xbox_Nv2aFenceReached(uint32_t number)
 {
     uint32_t dev = fence_device(), at;

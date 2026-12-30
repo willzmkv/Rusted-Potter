@@ -202,6 +202,7 @@ int xbox_ContiguousBlockOf(uint32_t va, uint32_t *start, uint32_t *size);
 /* The fence as the push buffer itself carries it, for the executor: a semaphore release (NV097 0x1D70), and software
  * method 5 (0x0100), which sets the event the title sleeps on, `event_off` into its device. */
 void xbox_Nv2aFenceEvent(uint32_t event_off);
+void xbox_Nv2aFenceExact(void);
 void xbox_Nv2aFenceReached(uint32_t number);
 void xbox_Nv2aFenceInterrupt(void);
 

@@ -222,9 +222,9 @@ extern "C" {
     fn hp2_hud_state(out: *mut GuestHud);
 }
 
-/// The game shows the picture it made. Called on the guest's own thread.
+/// What goes over the picture the game has just finished; it is shown (`show_play`) when that is drawn.
 #[cfg(feature = "link-xboxrecomp")]
-pub fn show_play() {
+pub fn take_play() -> hp2_ui::Overlay2d {
     let mut play = PLAY_NEXT.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
     if let Some(hud) = &mut play.hud {
         let mut g = GuestHud::default();
@@ -233,6 +233,11 @@ pub fn show_play() {
         (hud.slots, hud.broom, hud.owned, hud.chosen) = (g.slots, g.broom != 0, g.owned, g.chosen.max(0) as usize);
         (hud.pellets, hud.balloons) = (g.pellets as u32, g.balloons as u32);
     }
+    play
+}
+
+#[cfg(feature = "link-xboxrecomp")]
+pub fn show_play(play: hp2_ui::Overlay2d) {
     *PLAY.lock().unwrap_or_else(|e| e.into_inner()) = Some(play);
 }
 

@@ -387,6 +387,8 @@ struct Recorder {
 struct RecorderHandle {
     to: std::sync::mpsc::SyncSender<Job>,
     back: std::sync::mpsc::Receiver<Job>,
+    /// The thread has ended, and it has been said.
+    lost: bool,
     took: Arc<[AtomicU64; 2]>,
 }
 
@@ -406,7 +408,7 @@ impl Recorder {
                 }
             }
         });
-        RecorderHandle { to, back, took }
+        RecorderHandle { to, back, lost: false, took }
     }
 
     fn record(&mut self, job: &mut Job) {
@@ -606,6 +608,8 @@ pub struct Nv2aBackend {
     default_sampler: wgpu::Sampler,
     rt_w: u32,
     rt_h: u32,
+    /// The output is of a new size and has no picture yet.
+    new_output: bool,
     color_rts: HashMap<u32, CachedRt, Quick>,
     depth_rts: HashMap<u32, (u32, u32, wgpu::Texture, wgpu::TextureView), Quick>,
     textures: HashMap<TexKey, CachedTex, Quick>,
@@ -992,6 +996,7 @@ impl Nv2aBackend {
             default_sampler,
             rt_w,
             rt_h,
+            new_output: false,
             rev_z,
             depth_fmt,
             aniso: 1,
@@ -1136,6 +1141,7 @@ impl Nv2aBackend {
             return false;
         }
         self.flush();
+        self.new_output = true;
         self.rt_h = lines;
         self.rt_w = self.px(640);
         self.output_tex = self.device.create_texture(&wgpu::TextureDescriptor {
@@ -1185,7 +1191,9 @@ impl Nv2aBackend {
         job.depth_rts.clone_from(&self.depth_rts);
         job.pipelines.clone_from(&self.pipelines);
         job.bind_groups.clone_from(&self.bind_groups);
-        let _ = self.recorder.to.send(job);
+        if self.recorder.to.send(job).is_err() && !std::mem::replace(&mut self.recorder.lost, true) {
+            log::error!("[NV2A-GPU] the thread that records the picture is gone: it stands still from here on");
+        }
     }
 
     /// Waits until all that was handed over is with the GPU.
@@ -1987,6 +1995,9 @@ impl Nv2aBackend {
             copy = Some(enc);
         }
         self.hand_over(copy);
+        if std::mem::take(&mut self.new_output) {
+            self.settle(); // the window goes over to it once it counts this flip: there has to be a picture in it
+        }
         if let Ok(bdir) = std::env::var("HP2_BURST_DIR") {
             let start_f: u64 = std::env::var("HP2_BURST_START").ok().and_then(|s| s.parse().ok()).unwrap_or(580);
             let count: u64 = std::env::var("HP2_BURST_COUNT").ok().and_then(|s| s.parse().ok()).unwrap_or(10);

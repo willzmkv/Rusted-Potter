@@ -13,7 +13,8 @@ use std::sync::{Mutex, OnceLock};
 enum Step {
     Clear { st: Nv2aGpuState, param: u32, color: u32, zs: u32 },
     Draw { st: Nv2aGpuState, verts: usize, indices: usize },
-    Flip(u32),
+    /// And what the game wrote over that picture.
+    Flip(u32, hp2_ui::Overlay2d),
     Then(unsafe extern "C" fn(u32), u32),
 }
 
@@ -52,20 +53,22 @@ pub fn start(nv: Nv2aBackend) {
 fn run(work: Receiver<Work>, give: Sender<Work>) {
     for mut w in work {
         let (mut v, mut i) = (0, 0);
-        for step in &w.steps {
-            hp2_ffi::ffi_guard((), || match *step {
-                Step::Clear { ref st, param, color, zs } => with(|nv| nv.clear(st, param, color, zs)),
-                Step::Draw { ref st, verts, indices } => {
+        for step in w.steps.drain(..) {
+            hp2_ffi::ffi_guard((), || match step {
+                Step::Clear { st, param, color, zs } => with(|nv| nv.clear(&st, param, color, zs)),
+                Step::Draw { st, verts, indices } => {
                     let (from_v, from_i) = (v, i);
                     (v, i) = (v + verts, i + indices);
-                    with(|nv| nv.draw(st, &w.verts[from_v..v], &w.indices[from_i..i], c_texel_decode));
+                    with(|nv| nv.draw(&st, &w.verts[from_v..v], &w.indices[from_i..i], c_texel_decode));
                 }
-                Step::Flip(base) => flip(base),
+                Step::Flip(base, play) => {
+                    flip(base);
+                    crate::bridge::show_play(play);
+                }
                 // SAFETY: a function of the kernel's, handed over with its argument by `hp2_nv2a_gpu_then`'s caller.
                 Step::Then(f, arg) => unsafe { f(arg) },
             });
         }
-        w.steps.clear();
         w.verts.clear();
         w.indices.clear();
         let _ = give.send(w);
@@ -90,7 +93,7 @@ fn flip(base: u32) {
 
 fn push(step: Step, verts: &[Nv2aGpuVertex], indices: &[u32]) {
     let Some(Ok(mut q)) = QUEUE.get().map(Mutex::lock) else { return };
-    let at_once = matches!(step, Step::Flip(_) | Step::Then(..));
+    let at_once = matches!(step, Step::Flip(..) | Step::Then(..));
     q.now.steps.push(step);
     q.now.verts.extend_from_slice(verts);
     q.now.indices.extend_from_slice(indices);
@@ -140,8 +143,7 @@ pub extern "C" fn hp2_nv2a_gpu_flip(color_base: u32) {
     hp2_ffi::ffi_guard((), || {
         crate::bridge::wait_while_paused();
         crate::apply_free_mouse_look();
-        push(Step::Flip(color_base), &[], &[]);
-        crate::bridge::show_play();
+        push(Step::Flip(color_base, crate::bridge::take_play()), &[], &[]);
     });
 }
 
