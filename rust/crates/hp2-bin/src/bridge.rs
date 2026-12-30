@@ -277,7 +277,10 @@ pub unsafe extern "C" fn hp2_page_text(style: i32, y: i32, text: *const u16, n: 
 /// `languages` has `n` of them.
 #[no_mangle]
 pub unsafe extern "C" fn hp2_page_flags(languages: *const u32, n: i32) {
-    let all = (0..n.max(0) as usize).map(|i| unsafe { *languages.add(i) } as usize).collect();
+    static BRAZIL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let portuguese = *BRAZIL.get_or_init(|| crate::find_game_dir().join("_BRA").is_dir());
+    let games = (0..n.max(0) as usize).map(|i| unsafe { *languages.add(i) } as usize);
+    let all = games.chain(portuguese.then_some(hp2_ui::BRAZIL)).collect();
     *PAGE_FLAGS.lock().unwrap_or_else(|e| e.into_inner()) = all;
 }
 

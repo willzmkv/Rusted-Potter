@@ -4,6 +4,7 @@
 //! of them. See port/linux/frontend.c.
 
 use super::*;
+use hp2_config::GameText;
 
 /// A line of text as the game draws it, on its 640 by 480 screen.
 #[derive(Debug, Clone, Default)]
@@ -206,6 +207,52 @@ impl MenuState {
         }
     }
 
+    /// The page of the languages is up: takes note of the flag it opens on, the one whose words the game speaks.
+    pub(super) fn on_languages(&mut self, s: &Settings) -> bool {
+        let page = self.game_page.as_ref().filter(|p| !p.languages.is_empty() && matches!(self.screen, GameScreen::Page { .. }));
+        self.language = page.map(|p| {
+            let brazil = || p.languages.iter().position(|l| *l == flags::BRAZIL).filter(|_| s.game_text != GameText::Disc);
+            self.language.or_else(brazil).unwrap_or(p.at)
+        });
+        self.language.is_some()
+    }
+
+    /// The menu goes round the flags by itself, as Brazil's is not one the game knows, and tells the game when one is
+    /// chosen. Says whether the settings have changed.
+    pub(super) fn language_nav(&mut self, action: MenuNavAction, s: &mut Settings) -> bool {
+        use MenuNavAction::*;
+        let (Some(page), Some(at)) = (&self.game_page, self.language) else { return false };
+        match action {
+            Left | Right => {
+                self.language = Some(step_index(at, page.languages.len(), if action == Left { -1 } else { 1 }));
+                self.sound(Cue::Move);
+            }
+            Confirm => {
+                let before = (s.game_text, s.ui_language);
+                let chosen = page.languages[at];
+                let row = if chosen == flags::BRAZIL {
+                    s.ui_language = UiLanguage::PtBr;
+                    if s.game_text == GameText::Disc {
+                        s.game_text = GameText::PtBr; // the player's own words are Portuguese already
+                    }
+                    // What has no Portuguese is left in English
+                    page.languages.iter().position(|l| *l < 2).unwrap_or(page.at)
+                } else {
+                    s.game_text = GameText::Disc;
+                    if chosen < 2 {
+                        s.ui_language = UiLanguage::En;
+                    }
+                    at
+                };
+                self.page_input.extend([PageInput::Row(row), PageInput::Press(Confirm)]);
+                return (s.game_text, s.ui_language) != before;
+            }
+            Back => self.page_input.push(PageInput::Press(Back)),
+            _ => {}
+        }
+        false
+    }
+
     fn page_asks(&self) -> bool {
         self.game_page.as_ref().is_some_and(GamePage::asks)
     }
@@ -239,16 +286,17 @@ impl MenuState {
             }
         }
         let area = Rect::from_min_max(pos2(left + 40.0, top + 40.0), pos2(right - 40.0, bottom));
-        if let Some(i) = self.flags.ring(ui, area, &page.languages, page.at, self.now) {
-            if i == page.at {
-                self.page_input.push(PageInput::Press(MenuNavAction::Confirm));
+        let at = self.language.unwrap_or(page.at);
+        if let Some(i) = self.flags.ring(ui, area, &page.languages, at, self.now) {
+            if i == at {
+                self.pending_nav.push_back(MenuNavAction::Confirm);
             } else {
-                self.page_input.push(PageInput::Row(i));
+                self.language = Some(i);
                 self.sound(Cue::Move);
             }
         }
 
-        let (name, country) = flags::name(page.languages[page.at]);
+        let (name, country) = flags::name(page.languages[at]);
         let mid = pos2(area.center().x, bottom + if country.is_empty() { 56.0 } else { 42.0 });
         let shown = text(&p, mid, Align2::CENTER_CENTER, name, 36.0, display(), GOLD_LIGHT);
         text(&p, mid + vec2(0.0, 36.0), Align2::CENTER_CENTER, country, 21.0, FontFamily::Proportional, PARCHMENT);
@@ -257,7 +305,7 @@ impl MenuState {
             let pts = [pos2(x - 5.0 * dir, mid.y - 10.0), pos2(x + 5.0 * dir, mid.y), pos2(x - 5.0 * dir, mid.y + 10.0)];
             p.add(egui::Shape::line(pts.to_vec(), egui::Stroke::new(3.0_f32, if hit.hovered() { GOLD_LIGHT } else { GOLD })));
             if hit.clicked() {
-                self.page_input.push(PageInput::Press(press));
+                self.pending_nav.push_back(press);
             }
         }
         self.prompts(&p, pos2(screen.right() - 40.0, screen.bottom() - 40.0), &[

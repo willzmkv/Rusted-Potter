@@ -7,6 +7,31 @@ fn nav(m: &mut MenuState, s: &mut Settings, actions: &[MenuNavAction]) -> bool {
 }
 
 #[test]
+fn the_flag_of_brazil_puts_the_portuguese_over_the_games_english() {
+    use hp2_config::GameText;
+    let (mut s, mut m) = (Settings::default(), MenuState::default());
+    m.set_screen(GameScreen::Page { over_title: true });
+    m.set_page(Some(GamePage::flags(vec![0, 1, 2, BRAZIL], 0)));
+    assert!(!nav(&mut m, &mut s, &[Left]) && m.page_input.is_empty(), "the game does not know of this one");
+    assert!(nav(&mut m, &mut s, &[Confirm]));
+    assert_eq!((s.game_text, s.ui_language), (GameText::PtBr, UiLanguage::PtBr));
+    assert_eq!(std::mem::take(&mut m.page_input), [PageInput::Row(0), PageInput::Press(Confirm)]);
+
+    // It opens on Brazil's from then on; the player's own words stay
+    m.set_screen(GameScreen::Title { has_save: false });
+    nav(&mut m, &mut s, &[]);
+    s.game_text = GameText::Own;
+    m.set_screen(GameScreen::Page { over_title: true });
+    assert!(!nav(&mut m, &mut s, &[Confirm]));
+    assert_eq!(s.game_text, GameText::Own);
+
+    // French: nothing of the Portuguese is left over it
+    m.page_input.clear();
+    assert!(nav(&mut m, &mut s, &[Left, Confirm]));
+    assert_eq!((s.game_text, &m.page_input[..]), (GameText::Disc, &[PageInput::Row(2), PageInput::Press(Confirm)][..]));
+}
+
+#[test]
 fn title_offers_continue_only_with_a_save_and_sends_one_command() {
     let mut s = Settings::default();
     let mut m = MenuState::default();

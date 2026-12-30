@@ -130,8 +130,8 @@ repeat steps 2 and 3.
 <td width="50%" valign="top">
 
 ### 📜 Words
-- Subtitles and game texts in **Brazilian Portuguese**, when your disc's files have the `_BRA` folder, or in
-  [your own words](#-translate-the-game).
+- Subtitles and game texts in **Brazilian Portuguese**, when your disc's files have the `_BRA` folder: choose
+  Brazil's flag on the game's page of languages. Or in [your own words](#-translate-the-game).
 - Accents that the disc's font lacks are drawn all the same.
 - The menus speak English and Portuguese.
 - At the Burrow, Harry wears a jumper of his own.

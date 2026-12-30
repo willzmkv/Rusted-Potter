@@ -1,17 +1,23 @@
 //! The game's page of languages: its flags go round in a ring and wave, the chosen one in front.
+//! The ring is seen as on the game's own page: from below, so that the near ones are higher, and leaning back.
 
 use super::hud::rasterize;
 use super::*;
+use egui::Pos2;
 use std::f32::consts::TAU;
 
+/// The one language the game has no number for: its words are put over the English (`GameText::PtBr`).
+pub const BRAZIL: usize = 6;
+
 /// By the game's number for the language: its own name, which of its countries is meant, and the flag.
-const LANGUAGES: [(&str, &str, &str); 6] = [
+const LANGUAGES: [(&str, &str, &str); 7] = [
     ("English", "United States", include_str!("../assets/flags/us.svg")),
     ("English", "United Kingdom", include_str!("../assets/flags/uk.svg")),
     ("Français", "", include_str!("../assets/flags/fr.svg")),
     ("Deutsch", "", include_str!("../assets/flags/de.svg")),
     ("Español", "", include_str!("../assets/flags/es.svg")),
     ("Italiano", "", include_str!("../assets/flags/it.svg")),
+    ("Português", "Brasil", include_str!("../assets/flags/br.svg")),
 ];
 
 #[derive(Default)]
@@ -33,9 +39,10 @@ impl Flags {
         if self.cloth.is_empty() {
             self.cloth = LANGUAGES
                 .map(|(.., svg)| {
-                    [240, 1080].map(|w| {
-                        let size = [w as usize, w as usize * 2 / 3];
-                        let rgba = rasterize(svg, w, w * 2 / 3).unwrap_or_else(|| vec![0; size[0] * size[1] * 4]);
+                    [2, 9].map(|k| {
+                        let (w, h) = (126 * k, 78 * k);
+                        let size = [w as usize, h as usize];
+                        let rgba = rasterize(svg, w, h).unwrap_or_else(|| vec![0; size[0] * size[1] * 4]);
                         ctx.load_texture("flag", ColorImage::from_rgba_premultiplied(size, &rgba), egui::TextureOptions::LINEAR)
                     })
                 })
@@ -57,21 +64,15 @@ impl Flags {
         let front = self.front;
         let cloth = self.cloth(ui.ctx());
 
+        let view = View::new(area);
         let mut ring: Vec<(f32, usize)> = (0..languages.len()).map(|i| ((way_round(front, i as f32, n) * TAU / n).cos(), i)).collect();
         ring.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut clicked = None;
-        for (deep, i) in ring {
-            let near = (deep + 1.0) * 0.5;
-            let angle = way_round(front, i as f32, n) * TAU / n;
-            let w = (area.width() * 0.46).min(area.height() * 0.98) * (0.3 + 0.7 * near.powf(1.8));
-            let size = vec2(w, w * 2.0 / 3.0);
-            let mid = pos2(
-                area.center().x + angle.sin() * (area.width() * 0.5 - size.x * 0.42) * (0.66 + 0.45 * near).min(1.0),
-                area.top() + area.height() * (0.17 + 0.38 * near),
-            );
-            let r = Rect::from_center_size(mid, size);
+        for (_, i) in ring {
             let Some(textures) = languages.get(i).and_then(|l| cloth.get(*l)) else { continue };
-            wave(&p, r, textures[(w > 200.0) as usize].id(), 0.42 + 0.58 * near, now as f32 + i as f32 * 1.7);
+            let angle = way_round(front, i as f32, n) * TAU / n;
+            let r = Rect::from_points(&[(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].map(|(u, v)| view.at(angle, u, v, 0.0)));
+            wave(&p, &view, angle, textures[(r.width() > 260.0) as usize].id(), now as f32 + i as f32 * 1.7);
             // Those in front take the clicks of what they cover, as they come later
             if ui.interact(r, ui.id().with(("flag", i)), Sense::CLICK).clicked() {
                 clicked = Some(i);
@@ -81,22 +82,52 @@ impl Flags {
     }
 }
 
-/// The cloth in the wind, on a gilt pole: folds run from the pole to the loose end, growing, and catch the light.
-fn wave(p: &Painter, r: Rect, texture: egui::TextureId, lit: f32, t: f32) {
-    const ACROSS: usize = 28;
-    const DOWN: usize = 10;
+/// The game's camera on the ring, measured on its page of 640 by 360. The middle of the ring is 1 away from the eye.
+struct View {
+    mid: Pos2,
+    scale: f32,
+}
+
+impl View {
+    const RING: f32 = 0.583;
+    const FOCUS: f32 = 241.0;
+    const WIDE: f32 = 0.356;
+    const ABOVE: f32 = 0.175;
+    /// How far each flag leans back.
+    const LEAN: f32 = 0.47;
+    /// What the ring takes up, from the middle to each side, and above and below the eye.
+    const SPAN: [f32; 3] = [256.0, 158.0, 14.0];
+
+    fn new(area: Rect) -> Self {
+        let [side, over, under] = Self::SPAN;
+        let scale = (area.width() * 0.5 / side).min(area.height() / (over + under));
+        Self { mid: pos2(area.center().x, area.center().y + (over - under) * 0.5 * scale), scale }
+    }
+
+    /// Where a point of the flag at `angle` is seen; `out` is how far the wind has it off the flat.
+    fn at(&self, angle: f32, u: f32, v: f32, out: f32) -> Pos2 {
+        let up = (0.5 - v) * Self::WIDE * 76.0 / 124.0;
+        let (sin, cos) = Self::LEAN.sin_cos();
+        let x = Self::RING * angle.sin() + (u - 0.5) * Self::WIDE;
+        let y = Self::ABOVE + up * cos + out * sin;
+        let z = 1.0 - Self::RING * angle.cos() + up * sin - out * cos;
+        self.mid + vec2(x, -y) * (Self::FOCUS / z * self.scale)
+    }
+}
+
+/// The cloth in the wind: broad folds that run along it, bright where they face the light and dark behind.
+fn wave(p: &Painter, view: &View, angle: f32, texture: egui::TextureId, t: f32) {
+    const ACROSS: usize = 40;
+    const DOWN: usize = 12;
     let mut mesh = egui::Mesh::with_texture(texture);
     for y in 0..=DOWN {
         for x in 0..=ACROSS {
             let (u, v) = (x as f32 / ACROSS as f32, y as f32 / DOWN as f32);
-            let fold = u * 7.5 + v * 0.9 - t * 3.6;
-            let loose = 0.12 + 0.88 * u;
-            let lift = (fold.sin() * 0.055 + (fold * 0.47 + 1.0).sin() * 0.03) * loose;
-            let pull = (fold * 1.0 + 0.8).cos() * 0.016 * loose;
-            let pos = pos2(r.left() + r.width() * (u * 0.97 + pull), r.top() + r.height() * (v + lift));
-            let light = (0.80 + 0.20 * (fold + 0.6).cos() * loose.sqrt()) * lit;
-            let c = (light.clamp(0.0, 1.0) * 255.0) as u8;
-            mesh.vertices.push(egui::epaint::Vertex { pos, uv: pos2(u, v), color: Color32::from_rgb(c, c, (c as f32 * (0.96 + 0.04 * light)) as u8) });
+            let fold = u * 4.4 + v * 0.35 - t * 2.4;
+            let out = fold.sin() * 0.030 + (fold * 0.53 + 1.0).sin() * 0.012;
+            let light = (0.98 + 0.62 * (fold + 0.5).cos()).clamp(0.3, 1.0);
+            let c = (light * 255.0) as u8;
+            mesh.vertices.push(egui::epaint::Vertex { pos: view.at(angle, u, v, out), uv: pos2(u, v), color: Color32::from_gray(c) });
         }
     }
     let row = ACROSS as u32 + 1;
@@ -106,11 +137,7 @@ fn wave(p: &Painter, r: Rect, texture: egui::TextureId, lit: f32, t: f32) {
             mesh.indices.extend([a, a + 1, a + row, a + 1, a + row + 1, a + row]);
         }
     }
-    let gold = |c: Color32| fade(INK, 1.0).lerp_to_gamma(c, lit);
-    let pole = Rect::from_min_max(pos2(r.left() - r.width() * 0.016, r.top() - r.height() * 0.1), pos2(r.left() + r.width() * 0.004, r.bottom() + r.height() * 0.2));
-    shade_across(p, pole, gold(GOLD_LIGHT), gold(GOLD_DEEP));
     p.add(mesh);
-    star(p, pos2(pole.center().x, pole.top()), r.height() * 0.07, gold(GOLD_LIGHT));
 }
 
 /// The language's own name, and its country where there are two of them.
@@ -132,7 +159,9 @@ mod tests {
     #[test]
     fn every_flag_can_be_drawn() {
         for (.., svg) in LANGUAGES {
-            assert!(rasterize(svg, 60, 40).unwrap().chunks_exact(4).all(|c| c[3] == 255));
+            let cloth = rasterize(svg, 126, 78).unwrap();
+            let opaque = cloth.chunks_exact(4).filter(|c| c[3] == 255).count();
+            assert_eq!(opaque, 124 * 76);
         }
     }
 }

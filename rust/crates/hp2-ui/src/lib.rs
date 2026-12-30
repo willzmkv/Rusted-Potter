@@ -29,6 +29,7 @@ use winit::window::Window;
 pub use art::{redraw, redraw_ahead, Restore};
 pub use egui::{self, ColorImage};
 pub use hud::{ButtonMark, Edge, Hud, Overlay2d, Words};
+pub use flags::BRAZIL;
 pub use page::{guest_string, GamePage, PageInput, PageLine};
 
 const RES_PRESETS: [(u32, u32); 7] = [
@@ -233,6 +234,8 @@ struct MenuState {
     /// The row the mouse asked the game for, until the game moves.
     asked_row: Option<usize>,
     flags: flags::Flags,
+    /// The flag in front on the page of the languages.
+    language: Option<usize>,
     cue: Option<Cue>,
     answer_yes: bool,
     /// How full the game's loading bar is, and how full ours is on its way there.
@@ -425,6 +428,7 @@ impl MenuState {
     fn process_nav_queue(&mut self, s: &mut Settings, height: u32) -> bool {
         use MenuNavAction::*;
         let mut changed = false;
+        let on_languages = self.on_languages(s);
         while let Some(action) = self.pending_nav.pop_front() {
             if self.listening_bind.is_some() {
                 if action == Back {
@@ -455,6 +459,10 @@ impl MenuState {
                     Right => changed |= self.change(&rows[self.focus], s, 1, false),
                     Confirm => changed |= self.change(&rows[self.focus], s, 1, true),
                 }
+                continue;
+            }
+            if on_languages {
+                changed |= self.language_nav(action, s);
                 continue;
             }
             if matches!(self.screen, GameScreen::Page { .. } | GameScreen::Picture) {
