@@ -2326,6 +2326,8 @@ static void ws_mark_centred_rows(float lo_y, float hi_y, float y0, float h)
         s_ws_row_mid_cur[r] = 1;
 }
 
+extern volatile LONG g_xbox_host_speed;  /* kernel_bridge.c */
+
 static float ws_anchor(float lo_x, float hi_x, float lo_y, float hi_y)
 {
     float x0 = (float)s_gpu.clip_x, w = (float)s_gpu.clip_w;
@@ -2335,6 +2337,9 @@ static float ws_anchor(float lo_x, float hi_x, float lo_y, float hi_y)
         return -1.0f;
     if (lo_x <= x0 + 1.0f && hi_x >= x0 + w - 1.0f)
         return -1.0f;
+    /* A fast-forwarded cutscene has subtitles and no HUD, and draws too few frames to learn a row's layout from. */
+    if (g_xbox_host_speed > 1)
+        return x0 + w * 0.5f;
     /* Squeeze HP2's tiled full-screen backdrop strips (0..256, 256..512, 512..640)
      * as one centred 4:3 frame so Title logo, Legal, Loading and Options artwork
      * keep their exact original proportions instead of stretching to 16:9/21:9. */
@@ -2612,6 +2617,21 @@ static double prof_now_us(void) {
     return ts.tv_sec * 1e6 + ts.tv_nsec * 1e-3;
 }
 
+/* Frames for which the 2D that does not span the screen is left out (the HUD, under a menu of the host's);
+ * the title's side sets it again every frame it wants that. */
+volatile LONG g_nv2a_hide_hud;
+
+static int xf_is_hud(uint32_t n)
+{
+    float lo = s_xf[0].pos[0], hi = lo;
+    for (uint32_t i = 0; i < n; i++) {
+        if (fabsf(s_xf[i].pos[3] - 1.0f) > 1e-4f) return 0;
+        if (s_xf[i].pos[0] < lo) lo = s_xf[i].pos[0];
+        if (s_xf[i].pos[0] > hi) hi = s_xf[i].pos[0];
+    }
+    return lo > (float)s_gpu.clip_x + 1.0f || hi < (float)(s_gpu.clip_x + s_gpu.clip_w) - 1.0f;
+}
+
 static void gpu_batch(void)
 {
     static int no_vsh = -1, cprof = -1;
@@ -2647,6 +2667,7 @@ static void gpu_batch(void)
         if (cprof) { t1 = prof_now_us(); s_prof_vsh_us += (uint64_t)(t1 - t0); s_prof_verts += nv; s_prof_batches++; }
         s_gpu.batches_program++;
         s_gpu.verts_program += nv;
+        if (g_nv2a_hide_hud > 0 && xf_is_hud(nv)) return;
         if (use_ws) ws_squeeze_xf(nv);
         for (i = 0; i < nv; i++) {
             Nv2aGpuVertex *o = &s_gv[i];
@@ -2685,6 +2706,8 @@ static void gpu_batch(void)
             o->fog = 1.0f;
         }
         nv = n;
+        if (g_nv2a_hide_hud > 0 && (lo > (float)s_gpu.clip_x + 1.0f || hi < (float)(s_gpu.clip_x + s_gpu.clip_w) - 1.0f))
+            return;
         if (ws_enabled()) {
             /* Cluster nearby quads so corner HUD groups pin to their nearest edge
              * without splitting centred text sentences (e.g. title copyright) across edges. */
@@ -2766,7 +2789,6 @@ static void gpu_batch(void)
 
 /* A host that fast-forwards wants the title's steps, not its pictures: one frame in every FAST_SHOW_MS is drawn. */
 #define FAST_SHOW_MS 250u
-extern volatile LONG g_xbox_host_speed;  /* kernel_bridge.c */
 static int s_frame_skipped;
 static void frame_skip_next(void)
 {
@@ -3665,12 +3687,15 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
                 }
                 next.QuadPart += period;
             }
-            memcpy(s_ws_row_mid_prev, s_ws_row_mid_cur, sizeof(s_ws_row_mid_prev));
-            memset(s_ws_row_mid_cur, 0, sizeof(s_ws_row_mid_cur));
-            s_ws_menu_prev = s_ws_menu_cur;
-            s_ws_menu_cur = 0;
+            if (!s_frame_skipped) {  /* a skipped frame drew nothing to learn the layout from */
+                memcpy(s_ws_row_mid_prev, s_ws_row_mid_cur, sizeof(s_ws_row_mid_prev));
+                memset(s_ws_row_mid_cur, 0, sizeof(s_ws_row_mid_cur));
+                s_ws_menu_prev = s_ws_menu_cur;
+                s_ws_menu_cur = 0;
+            }
             if (done && !s_frame_skipped)
                 nv2a_gpu_flip(dma_resolve(done));
+            if (g_nv2a_hide_hud > 0) g_nv2a_hide_hud--;
             frame_skip_next();
             if (s_prof_batches >= 100 && s_gpu.flips % 15 == 0) {
                 fprintf(stderr, "[CPROF] f=%u m=%u pb=%.1fms batches=%u verts=%u vsh=%.1fms fetch=%.1fms state=%.1fms gpu_draw=%.1fms\n",

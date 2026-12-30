@@ -18,7 +18,7 @@
 
 enum {
     kMsgFrame = 0x21000004, kFrontState = 0x527B9E, kScreen = 0x527B9C, kTitleMenu = 4, kRow = 0x546F7C,
-    kFlags = 0x547030, kHasSave = 0x10, kPads = 0x51E0AC, kPadStride = 0x38,
+    kFlags = 0x547030, kHasSave = 0x10, kIdleFrames = 0x546E80, kPads = 0x51E0AC, kPadStride = 0x38,
     kBtnA = 0x40000, kMenuKeys = 0x000003 | 0x300000 | 0x40400 | 0x80800,
     kPausePage = 0x52FF40, kPauseSub = 0x52FF44, kPauseRow = 0x52FF48, kPauseOpts = 0x527F26,
 };
@@ -28,6 +28,8 @@ extern void sub_00033D40_gen(void);
 extern void sub_0004E540_gen(void);
 extern void sub_0004E9B0_gen(void);
 uint32_t xbox_HeapAlloc(uint32_t size, uint32_t alignment);
+
+extern volatile int32_t g_nv2a_hide_hud;  /* src/kernel/nv2a_pb_exec.c */
 
 static int g_hide_text;
 
@@ -68,6 +70,8 @@ void sub_000FFE60(void)
         now[i] = MEM32(p), was[i] = MEM32(p + 4);
         MEM32(p) &= ~(uint32_t)kMenuKeys;
     }
+    /* The title counts down to its demo movie when nothing is pressed; it cannot see the player in the menu over it. */
+    if ((int32_t)MEM32(kIdleFrames) > 0) MEM32(kIdleFrames)++;
     int cmd = hp2_menu_command(1);
     if (cmd) {
         uint32_t a, b;
@@ -119,6 +123,7 @@ void sub_0004E540(void)
 void sub_0004E9B0(void)
 {
     if (pause_rows_up()) {
+        g_nv2a_hide_hud = 3;  /* the scene alone behind the menu */
         g_esp += 4;  /* the drawing's ret */
         return;
     }

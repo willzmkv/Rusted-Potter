@@ -84,7 +84,8 @@ void sub_00053710(void)
     uint32_t ent = MEM32(g_esp + 4);
     if (ent && ent == MEM32(PLAYER)) {
         wide_aspect_tick();
-        hp2_screen_seen(HP2_SCREEN_GAME);
+        if (MEM32(0x50C2E4) != 7)  /* the camera mode of a cutscene, as in hle_skip.c */
+            hp2_screen_seen(HP2_SCREEN_GAME);
     }
     sub_00053710_gen();
 }
