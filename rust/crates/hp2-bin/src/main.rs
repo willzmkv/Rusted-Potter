@@ -23,7 +23,7 @@ static AUDIO_PEAK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::
 #[cfg(feature = "link-xboxrecomp")]
 static INPUT_POLLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 #[cfg(feature = "link-xboxrecomp")]
-static SHARED_AUDIO: OnceLock<hp2_audio::AudioSink> = OnceLock::new();
+static SHARED_AUDIO: std::sync::RwLock<Option<hp2_audio::AudioSink>> = std::sync::RwLock::new(None);
 #[cfg(feature = "link-xboxrecomp")]
 static SHARED_NV2A: OnceLock<Mutex<hp2_gpu::nv2a::Nv2aBackend>> = OnceLock::new();
 #[cfg(feature = "link-xboxrecomp")]
@@ -227,16 +227,24 @@ pub extern "C" fn hp2_input_get_state(port: u32, out: *mut hp2_ffi::XboxInputSta
     })
 }
 
+/// Sends the game's sound to `audio` from now on.
+#[cfg(feature = "link-xboxrecomp")]
+fn share_audio(audio: &AudioOutput) {
+    if let Ok(mut shared) = SHARED_AUDIO.write() {
+        *shared = Some(audio.sink());
+    }
+}
+
 #[cfg(feature = "link-xboxrecomp")]
 #[no_mangle]
 pub extern "C" fn hp2_audio_init() -> i32 {
-    hp2_ffi::ffi_guard(0, || if SHARED_AUDIO.get().is_some() { 1 } else { 0 })
+    hp2_ffi::ffi_guard(0, || SHARED_AUDIO.read().is_ok_and(|a| a.is_some()) as i32)
 }
 
 #[cfg(feature = "link-xboxrecomp")]
 #[no_mangle]
 pub extern "C" fn hp2_audio_is_active() -> i32 {
-    hp2_ffi::ffi_guard(0, || if SHARED_AUDIO.get().is_some() { 1 } else { 0 })
+    hp2_ffi::ffi_guard(0, || SHARED_AUDIO.read().is_ok_and(|a| a.is_some()) as i32)
 }
 
 #[cfg(feature = "link-xboxrecomp")]
@@ -246,10 +254,11 @@ pub extern "C" fn hp2_audio_submit_samples(samples: *const i16, num_frames: i32)
         if samples.is_null() || num_frames <= 0 {
             return 0;
         }
-        let Some(audio) = SHARED_AUDIO.get() else {
+        bridge::wait_while_paused();
+        let shared = SHARED_AUDIO.read();
+        let Some(audio) = shared.as_ref().ok().and_then(|a| a.as_ref()) else {
             return 0;
         };
-        bridge::wait_while_paused();
         let total = (num_frames as usize).saturating_mul(2);
         // SAFETY: C caller guarantees `num_frames` stereo i16 frames at `samples`.
         let slice = unsafe { std::slice::from_raw_parts(samples, total) };
@@ -279,16 +288,36 @@ fn mouse_btn_to_vk(btn: MouseButton) -> Option<u32> {
     })
 }
 
-fn apply_display_mode(window: &Window, mode: hp2_config::DisplayMode) {
+fn on_wayland(window: &Window) -> bool {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    window.window_handle().is_ok_and(|h| matches!(h.as_raw(), RawWindowHandle::Wayland(_)))
+}
+
+/// `size`: the monitor's own mode to ask for when the whole screen is wanted.
+fn apply_display_mode(window: &Window, mode: hp2_config::DisplayMode, size: PhysicalSize<u32>) {
     match mode {
         hp2_config::DisplayMode::Windowed => {
             window.set_fullscreen(None);
+            window.set_maximized(false);
             window.set_decorations(true);
         }
-        hp2_config::DisplayMode::Borderless | hp2_config::DisplayMode::Fullscreen => {
-            // Wayland compositors can stall surface configure if set_decorations(false)
-            // races with set_fullscreen(Borderless); Borderless fullscreen is undecorated natively.
-            window.set_fullscreen(Some(Fullscreen::Borderless(None)));
+        // Wayland leaves a program no say over the monitor: there a frameless window filling the desktop, beside its
+        // panels, is the one mode, and the whole screen the other.
+        hp2_config::DisplayMode::Borderless if on_wayland(window) => {
+            window.set_fullscreen(None);
+            window.set_decorations(false);
+            window.set_maximized(true);
+        }
+        hp2_config::DisplayMode::Borderless => window.set_fullscreen(Some(Fullscreen::Borderless(None))),
+        hp2_config::DisplayMode::Fullscreen => {
+            // The monitor to itself, in the window's size where it has such a mode
+            let monitor = window.current_monitor().filter(|_| !on_wayland(window));
+            let mode = monitor.and_then(|m| {
+                m.video_modes()
+                    .filter(|v| v.size() == size)
+                    .max_by_key(|v| (v.bit_depth(), v.refresh_rate_millihertz()))
+            });
+            window.set_fullscreen(Some(mode.map_or(Fullscreen::Borderless(None), Fullscreen::Exclusive)));
         }
     }
 }
@@ -447,7 +476,7 @@ fn init_guest_memory_early(game_dir: &PathBuf, settings: &Settings) -> Result<(V
         hp2_ffi::g_xbox_mem_offset = hp2_ffi::xbox_GetMemoryOffset();
         // Start Rust cpal audio sink BEFORE mcpx_apu_init_standalone calls xa2_init().
         audio = AudioOutput::start(settings.speakers);
-        let _ = SHARED_AUDIO.set(audio.sink());
+        share_audio(&audio);
         let _ = SHARED_INPUT.set(Mutex::new(hp2_ffi::XboxInputState::default()));
         if env::var_os("RECOMP_AC97_READY").is_some() {
             hp2_ffi::g_apu_state =
@@ -559,7 +588,11 @@ struct App {
     renderer: Option<WgpuRenderer>,
     overlay: Option<SettingsOverlay>,
     input: InputManager,
-    _audio: AudioOutput,
+    audio: AudioOutput,
+    speakers: u32,
+    audio_tried: Instant,
+    /// The window's height a frame ago: the picture's size follows once it stands still.
+    last_height: u32,
     boot_status: Arc<Mutex<String>>,
     #[cfg_attr(not(feature = "link-xboxrecomp"), allow(dead_code))]
     fb_rgba: Vec<u8>,
@@ -666,6 +699,7 @@ struct MenuArt {
     next_logo: Instant,
     last_logo: Option<hp2_ui::ColorImage>,
     title: TitleArt,
+    sounds: Option<Arc<hp2_audio::scene::Sounds>>,
 }
 
 /// The title's background, read from the game's files while the logos play.
@@ -775,13 +809,16 @@ impl App {
             format!("Waiting for game/default.xbe in {}", game_dir.display())
         };
         Self {
+            speakers: settings.speakers,
+            audio_tried: Instant::now(),
             settings,
             config_path,
             window: None,
             renderer: None,
             overlay: None,
             input: InputManager::new(true),
-            _audio: audio,
+            audio,
+            last_height: 0,
             boot_status: Arc::new(Mutex::new(initial_status)),
             fb_rgba: vec![0u8; 640 * 480 * 4],
             #[cfg(feature = "link-xboxrecomp")]
@@ -801,7 +838,7 @@ impl App {
                 Instant::now(),
             ),
             #[cfg(feature = "link-xboxrecomp")]
-            art: MenuArt { since: None, taken: false, next_logo: Instant::now(), last_logo: None, title: TitleArt::None },
+            art: MenuArt { since: None, taken: false, next_logo: Instant::now(), last_logo: None, title: TitleArt::None, sounds: None },
             #[cfg(feature = "link-xboxrecomp")]
             presses: bridge::Presses::default(),
             #[cfg(feature = "link-xboxrecomp")]
@@ -872,7 +909,7 @@ impl ApplicationHandler for App {
         let mut renderer = WgpuRenderer::new(Arc::clone(&window), &self.settings)
             .expect("initialize wgpu renderer");
         if self.settings.display_mode != hp2_config::DisplayMode::Windowed {
-            apply_display_mode(&window, self.settings.display_mode);
+            apply_display_mode(&window, self.settings.display_mode, PhysicalSize::new(self.settings.width, self.settings.height));
         }
         self.last_display_mode = self.settings.display_mode;
         #[cfg(feature = "link-xboxrecomp")]
@@ -882,6 +919,7 @@ impl ApplicationHandler for App {
                 Arc::clone(&renderer.queue),
                 self.settings.internal_scale.clamp(1, 4),
             );
+            nv.set_lines(self.settings.render_lines(window.inner_size().height));
             nv.set_aniso(self.settings.aniso);
             nv.set_msaa(self.settings.msaa);
             nv.set_stochastic(self.settings.stochastic_tiling, self.settings.stochastic_strength);
@@ -898,6 +936,12 @@ impl ApplicationHandler for App {
         {
             if let Some((image, aspect)) = scene::last() {
                 overlay.set_scene(image, aspect);
+            }
+            let sounds = hp2_audio::scene::Sounds::load(&find_game_dir()).map(Arc::new);
+            log::info!("[MENU] title sounds: {}", if sounds.is_some() { "ready" } else { "not to be had" });
+            self.art.sounds = sounds;
+            if let Some(sounds) = self.art.sounds.clone() {
+                self.audio.sink().with_scene(|p| p.set_sounds(sounds));
             }
             self.art.title = TitleArt::read(&renderer.device, &renderer.queue, find_game_dir());
         }
@@ -945,6 +989,7 @@ impl ApplicationHandler for App {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Focused(focused) => {
                 self.focused = focused;
+                self.input.focused = focused;
                 if !focused {
                     self.capture_cursor(false);
                     self.input.release_keys();
@@ -1113,14 +1158,28 @@ impl ApplicationHandler for App {
                             let _ = window.request_inner_size(PhysicalSize::new(rw as f64, rh as f64));
                         }
                     }
+                    let lost = self.audio.is_lost() && self.audio_tried.elapsed().as_secs() >= 3;
+                    if lost || self.speakers != self.settings.speakers {
+                        self.speakers = self.settings.speakers;
+                        self.audio_tried = Instant::now();
+                        self.audio.restart(self.speakers);
+                        #[cfg(feature = "link-xboxrecomp")]
+                        {
+                            share_audio(&self.audio);
+                            if let Some(sounds) = self.art.sounds.clone() {
+                                self.audio.sink().with_scene(|p| p.set_sounds(sounds));
+                            }
+                        }
+                    }
                     if overlay.settings_dirty {
+                        let size = PhysicalSize::new(self.settings.width, self.settings.height);
                         overlay.settings_dirty = false;
                         if let Some(renderer) = self.renderer.as_mut() {
                             renderer.set_vsync(self.settings.vsync);
                         }
                         if self.last_display_mode != self.settings.display_mode {
                             if let Some(window) = self.window.as_ref() {
-                                apply_display_mode(window, self.settings.display_mode);
+                                apply_display_mode(window, self.settings.display_mode, size);
                             }
                             self.last_display_mode = self.settings.display_mode;
                         }
@@ -1132,11 +1191,18 @@ impl ApplicationHandler for App {
                                 nv.set_aniso(self.settings.aniso);
                                 nv.set_msaa(self.settings.msaa);
                                 nv.set_stochastic(self.settings.stochastic_tiling, self.settings.stochastic_strength);
-                                if nv.set_scale(self.settings.internal_scale) {
-                                    // The last picture stays until the game has drawn one at the new size
-                                    self.new_output = Some(NV2A_FLIPS.load(std::sync::atomic::Ordering::Relaxed));
-                                }
                             }
+                        }
+                    }
+                }
+                #[cfg(feature = "link-xboxrecomp")]
+                if let (Some(window), Some(lock)) = (self.window.as_ref(), SHARED_NV2A.get()) {
+                    let height = window.inner_size().height;
+                    let still = std::mem::replace(&mut self.last_height, height) == height && height > 0;
+                    if let Some(mut nv) = lock.lock().ok().filter(|_| still) {
+                        if nv.set_lines(self.settings.render_lines(height)) {
+                            // The last picture stays until the game has drawn one at the new size
+                            self.new_output = Some(NV2A_FLIPS.load(std::sync::atomic::Ordering::Relaxed));
                         }
                     }
                 }
@@ -1223,13 +1289,26 @@ impl ApplicationHandler for App {
                     let snapshot = settings.clone();
                     let result = renderer.render_frame_src(&snapshot, use_nv2a, |dev, q, enc, view, _fmt, w, h| {
                         #[cfg(feature = "link-xboxrecomp")]
+                        let mut heard = (hp2_audio::scene::Heard::default(), 0.0, None);
+                        #[cfg(feature = "link-xboxrecomp")]
                         if overlay.over_title() {
                             if let Some(scene) = self.art.title.scene() {
                                 if scene.render(dev, q, enc, (w, h), dt) {
                                     overlay.set_title_view(dev, scene.view().unwrap());
                                 }
+                                let (near, side, pitch) = scene.engine();
+                                let engine = hp2_audio::scene::Heard { near, side, pitch };
+                                heard = (engine, bridge::effects_volume(), scene.take_stroke());
                             }
                         }
+                        #[cfg(feature = "link-xboxrecomp")]
+                        self.audio.sink().with_scene(|p| {
+                            p.hear(heard.0, heard.1);
+                            if let Some(s) = heard.2 {
+                                log::debug!("[MENU] thunder {s:?} engine {:?} volume {}", heard.0, heard.1);
+                                p.thunder(s.n, if s.seen { 0.15 } else { 0.8 }, s.side);
+                            }
+                        });
                         overlay.render(dev, q, enc, view, window, w, h, settings, cfg_path, &status_str);
                     });
                     match result {
@@ -1285,6 +1364,7 @@ fn main() {
             if nv2a_gpu_requested() && SHARED_NV2A.get().is_none() {
                 match hp2_gpu::nv2a::Nv2aBackend::new_headless(settings.internal_scale.clamp(1, 4)) {
                     Ok(mut nv) => {
+                        nv.set_lines(settings.render_lines(settings.height));
                         nv.set_aniso(settings.aniso);
                         nv.set_msaa(settings.msaa);
                         nv.set_stochastic(settings.stochastic_tiling, settings.stochastic_strength);

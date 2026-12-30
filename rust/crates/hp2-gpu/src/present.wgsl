@@ -11,6 +11,10 @@ struct PresentUniforms {
     texel_h: f32,
     aa_mode: u32,   // 0=off, 1=FXAA, 2=SMAA-style morphological AA
     upscaler: u32,  // 0=off, 1=FSR 1.0 (EASU + RCAS)
+    bloom: f32,
+    vibrance: f32,
+    grain: f32,
+    tick: f32,
 }
 
 @group(0) @binding(0) var fb_tex: texture_2d<f32>;
@@ -202,35 +206,53 @@ fn apply_rcas(uv: vec2<f32>, c: vec3<f32>, ts: vec2<f32>, strength: f32) -> vec3
     return clamp((c + k * (n + s + w + e)) / (1.0 + 4.0 * k), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
+// What an eye without one kind of cone sees (Machado et al. 2009), and what it misses moved to where it can see it.
 fn apply_colorblind(c: vec3<f32>, mode: u32, strength: f32) -> vec3<f32> {
     if (mode == 0u || strength <= 0.0) {
         return c;
     }
-    var m: mat3x3<f32>;
+    var seen: vec3<f32>;
     if (mode == 1u) {
-        m = mat3x3<f32>(
-            vec3<f32>(0.567, 0.433, 0.0),
-            vec3<f32>(0.558, 0.442, 0.0),
-            vec3<f32>(0.0,   0.242, 0.758),
-        );
+        seen = vec3<f32>(dot(c, vec3<f32>(0.152286, 1.052583, -0.204868)), dot(c, vec3<f32>(0.114503, 0.786281, 0.099216)),
+                         dot(c, vec3<f32>(-0.003882, -0.048116, 1.051998)));
     } else if (mode == 2u) {
-        m = mat3x3<f32>(
-            vec3<f32>(0.625, 0.375, 0.0),
-            vec3<f32>(0.7,   0.3,   0.0),
-            vec3<f32>(0.0,   0.3,   0.7),
-        );
+        seen = vec3<f32>(dot(c, vec3<f32>(0.367322, 0.860646, -0.227968)), dot(c, vec3<f32>(0.280085, 0.672501, 0.047413)),
+                         dot(c, vec3<f32>(-0.011820, 0.042940, 0.968881)));
     } else {
-        m = mat3x3<f32>(
-            vec3<f32>(0.95, 0.05,  0.0),
-            vec3<f32>(0.0,  0.433, 0.567),
-            vec3<f32>(0.0,  0.475, 0.525),
-        );
+        seen = vec3<f32>(dot(c, vec3<f32>(1.255528, -0.076749, -0.178779)), dot(c, vec3<f32>(-0.078411, 0.930809, 0.147602)),
+                         dot(c, vec3<f32>(0.004733, 0.691367, 0.303900)));
     }
-    return mix(c, m * c, clamp(strength, 0.0, 1.0));
+    let lost = c - seen;
+    let moved = select(vec3<f32>(0.0, 0.7 * lost.r + lost.g, 0.7 * lost.r + lost.b),
+                       vec3<f32>(lost.r + 0.7 * lost.b, lost.g + 0.7 * lost.b, 0.0), mode == 3u);
+    return c + moved * clamp(strength, 0.0, 1.0);
+}
+
+// The light round bright things: a wide, soft gathering of what is brighter than its surroundings should be.
+fn halo(uv: vec2<f32>, pixel: vec2<f32>, turn: f32) -> vec3<f32> {
+    var sum = vec3<f32>(0.0);
+    var all = 0.0;
+    let reach = vec2<f32>(pixel.x / pixel.y, 1.0) * 0.075;
+    for (var i = 0; i < 48; i++) {
+        let far = sqrt((f32(i) + 0.5) / 48.0);
+        let a = f32(i) * 2.399963 + turn;
+        let w = exp(-far * far * 3.0);
+        let c = sample_tex(uv + vec2<f32>(cos(a), sin(a)) * far * reach);
+        sum += c * smoothstep(0.55, 0.95, max(c.r, max(c.g, c.b))) * w;
+        all += w;
+    }
+    return sum / all;
+}
+
+fn chance(p: vec2<f32>) -> f32 {
+    var q = fract(vec3<f32>(p.xyx) * 0.1031);
+    q += dot(q, q.yzx + 33.33);
+    return fract((q.x + q.y) * q.z);
 }
 
 @fragment
 fn fs_present(in: VsOut) -> @location(0) vec4<f32> {
+    let pixel = fwidth(in.uv);
     let ts = vec2<f32>(params.texel_w, params.texel_h);
     var col: vec3<f32>;
     if (params.upscaler == 1u) {
@@ -250,6 +272,12 @@ fn fs_present(in: VsOut) -> @location(0) vec4<f32> {
     let eff_sharp = select(params.sharpen, max(params.sharpen, 0.55), params.upscaler == 1u);
     col = apply_rcas(in.uv, col, ts, eff_sharp);
 
+    if (params.bloom > 0.0) {
+        let turn = fract(52.9829189 * fract(dot(floor(in.pos.xy), vec2<f32>(0.06711056, 0.00583715)))) * 6.2832;
+        // Laid over as light, so that what is white already stays as it is
+        col = 1.0 - (1.0 - col) * (1.0 - min(halo(in.uv, pixel, turn) * params.bloom * 1.6, vec3<f32>(1.0)));
+    }
+
     // Brightness / contrast around 0.5
     let b = (params.brightness - 0.5) * 0.5;
     let ctr = params.contrast * 2.0;
@@ -258,6 +286,10 @@ fn fs_present(in: VsOut) -> @location(0) vec4<f32> {
     // Saturation
     let lv = luma(col);
     col = mix(vec3<f32>(lv), col, params.saturation);
+
+    // Dull colours more than the vivid
+    let vivid = max(col.r, max(col.g, col.b)) - min(col.r, min(col.g, col.b));
+    col = mix(vec3<f32>(luma(col)), col, 1.0 + params.vibrance * 1.2 * (1.0 - clamp(vivid, 0.0, 1.0)));
 
     // Warmth shift
     let w = (params.warmth - 0.5) * 0.2;
@@ -272,5 +304,11 @@ fn fs_present(in: VsOut) -> @location(0) vec4<f32> {
     }
 
     col = apply_colorblind(col, params.colorblind_mode, params.colorblind_strength);
+    if (params.grain > 0.0) {
+        // Most where it is neither black nor white, as on film
+        let shade = clamp(luma(col), 0.0, 1.0);
+        let speck = chance(floor(in.pos.xy) + params.tick * vec2<f32>(7.31, 3.17)) - 0.5;
+        col += speck * params.grain * 0.28 * (0.35 + 2.6 * shade * (1.0 - shade));
+    }
     return vec4<f32>(clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
 }

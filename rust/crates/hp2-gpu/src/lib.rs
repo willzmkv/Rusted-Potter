@@ -24,6 +24,11 @@ struct PresentUniforms {
     texel_h: f32,
     aa_mode: u32,
     upscaler: u32,
+    bloom: f32,
+    vibrance: f32,
+    grain: f32,
+    /// Changes with every picture, for the grain.
+    tick: f32,
 }
 
 impl PresentUniforms {
@@ -60,12 +65,17 @@ impl PresentUniforms {
             texel_h: 1.0 / src_h.max(1) as f32,
             aa_mode,
             upscaler,
+            bloom: if s.bloom { s.bloom_strength as f32 / 100.0 } else { 0.0 },
+            vibrance: s.vibrance as f32 / 100.0,
+            grain: s.grain as f32 / 100.0,
+            tick: 0.0,
         }
     }
 }
 
 /// Core Vulkan/wgpu backend mirroring `port/src/renderer/gpu/backend.h`.
 pub struct WgpuRenderer {
+    tick: u32,
     pub instance: wgpu::Instance,
     pub surface: wgpu::Surface<'static>,
     pub device: Arc<wgpu::Device>,
@@ -284,6 +294,7 @@ impl WgpuRenderer {
         }
 
         Ok(Self {
+            tick: 0,
             instance,
             surface,
             device: Arc::new(device),
@@ -451,7 +462,9 @@ impl WgpuRenderer {
         ),
     {
         let (src_w, src_h) = if use_nv2a { self.nv2a_size } else { (self.fb_width, self.fb_height) };
-        let uniforms = PresentUniforms::from_settings_sized(settings, src_w, src_h);
+        self.tick = (self.tick + 1) % 1024;
+        let mut uniforms = PresentUniforms::from_settings_sized(settings, src_w, src_h);
+        uniforms.tick = self.tick as f32;
         self.queue
             .write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&uniforms));
 

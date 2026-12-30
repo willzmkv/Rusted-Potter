@@ -3,7 +3,7 @@
 use crate::{key_bind_label, tr, RES_PRESETS};
 use hp2_config::{
     AaMode, AspectMode, ColorBlindMode, DisplayMode, MoveMode, Page, Settings, UiLanguage, UiScale, KEY_BINDS,
-    UpscalerMode,
+    UpscalerMode, PAD_INPUT_NAMES,
 };
 use hp2_input::vk_name;
 
@@ -117,7 +117,10 @@ pub fn build(page: Page, s: &Settings, height: u32, status: &str, config: &str) 
             p.section("Display", "Tela");
             p.choice(
                 ("Display mode", "Modo de tela"),
-                ("A window, or the whole screen.", "Uma janela ou a tela inteira."),
+                (
+                    "Fullscreen takes the monitor for itself, in the window's size where the system lets it.",
+                    "Tela cheia toma o monitor para si, no tamanho da janela quando o sistema permite.",
+                ),
                 s.display_mode,
                 vec![
                     (DisplayMode::Windowed, t("Windowed", "Janela")),
@@ -137,16 +140,48 @@ pub fn build(page: Page, s: &Settings, height: u32, status: &str, config: &str) 
                 sizes,
                 |s, v| (s.width, s.height) = v,
             );
+            let mut sharpness = vec![((0, 0), t("As the window", "A da janela"))];
+            sharpness.extend((1..=4).map(|n| ((0, n), format!("{n}× ({} × {})", 640 * n, 480 * n))));
+            sharpness.extend([720, 1080, 2160].map(|n| ((n, 0), format!("{n} {}", tr(l, "lines", "linhas")))));
+            if s.internal_height != 0 && ![720, 1080, 2160].contains(&s.internal_height) {
+                sharpness.push(((s.internal_height, 0), format!("{} {}", s.internal_height, tr(l, "lines", "linhas"))));
+            }
             p.choice(
                 ("Internal resolution", "Resolução interna"),
                 (
-                    "How finely the game is drawn, as a multiple of the console's 640 × 480.",
-                    "A nitidez com que o jogo é desenhado, em múltiplos dos 640 × 480 do console.",
+                    "How finely the game is drawn: as the window, as a multiple of the console's 480 lines, or a number of them.",
+                    "A nitidez do desenho: a da janela, um múltiplo das 480 linhas do console ou um número delas.",
                 ),
-                s.internal_scale,
-                (1..=4).map(|n| (n, format!("{n}× ({} × {})", 640 * n, 480 * n))).collect(),
-                |s, v| s.internal_scale = v,
+                (s.internal_height, if s.internal_height == 0 { s.internal_scale } else { 0 }),
+                sharpness,
+                |s, (lines, times)| {
+                    s.internal_height = lines;
+                    if lines == 0 {
+                        s.internal_scale = times;
+                    }
+                },
             );
+            if (s.internal_height, s.internal_scale) == (0, 0) {
+                p.slider(
+                    ("Render scale", "Escala de desenho"),
+                    ("Over 100 is finer than the window; under 100 is lighter work.", "Acima de 100 é mais nítido que a janela; abaixo é mais leve."),
+                    s.render_percent,
+                    (25, 200, 5),
+                    "%",
+                    |s, v| s.render_percent = v,
+                );
+                let mut caps = vec![0, 720, 1080, 1440, 2160];
+                if !caps.contains(&s.render_max_height) {
+                    caps.push(s.render_max_height);
+                }
+                p.choice(
+                    ("Most lines drawn", "Máximo de linhas"),
+                    ("However large the window, no more than this.", "Por maior que seja a janela, não passa disto."),
+                    s.render_max_height,
+                    caps.into_iter().map(|n| (n, if n == 0 { t("No limit", "Sem limite") } else { n.to_string() })).collect(),
+                    |s, v| s.render_max_height = v,
+                );
+            }
             p.choice(
                 ("Aspect ratio", "Proporção"),
                 (
@@ -269,6 +304,12 @@ pub fn build(page: Page, s: &Settings, height: u32, status: &str, config: &str) 
             p.slider(("Saturation", "Saturação"), ("100 is the game's own.", "100 é a do próprio jogo."), s.saturation, (0, 200, 5), "", |s, v| s.saturation = v);
             p.slider(("Warmth", "Temperatura"), ("Lower is moonlight, higher is candlelight.", "Menor é luar, maior é luz de velas."), s.warmth, (0, 100, 5), "", |s, v| s.warmth = v);
             p.slider(("Vignette", "Vinheta"), ("Darkens the corners of the picture.", "Escurece os cantos da imagem."), s.vignette, (0, 100, 5), "", |s, v| s.vignette = v);
+            p.slider(("Vibrance", "Vivacidade"), ("Colour for what is dull, sparing what is vivid.", "Cor para o que é apagado, poupando o que já é vivo."), s.vibrance, (0, 100, 5), "", |s, v| s.vibrance = v);
+            p.slider(("Film grain", "Granulação de filme"), ("A fine, moving grain over the picture.", "Um grão fino e em movimento sobre a imagem."), s.grain, (0, 100, 5), "", |s, v| s.grain = v);
+            p.toggle(("Bloom", "Brilho difuso"), ("Bright things shed a soft light around them.", "O que é claro espalha uma luz suave em volta."), s.bloom, |s, v| s.bloom = v);
+            if s.bloom {
+                p.slider(("Bloom strength", "Intensidade do brilho difuso"), ("How much light is shed.", "O quanto de luz se espalha."), s.bloom_strength, (0, 100, 5), "%", |s, v| s.bloom_strength = v);
+            }
             p.push(
                 t("Restore graphics", "Restaurar gráficos"),
                 tr(l, "Puts every setting on this page back as it was.", "Devolve todas as opções desta página ao padrão."),
@@ -280,8 +321,8 @@ pub fn build(page: Page, s: &Settings, height: u32, status: &str, config: &str) 
             p.choice(
                 ("Speakers", "Alto-falantes"),
                 (
-                    "Surround takes effect the next time the game starts.",
-                    "O surround passa a valer na próxima vez que o jogo abrir.",
+                    "Surround needs a sound output with six channels; without one the game plays in stereo.",
+                    "O surround exige uma saída de som com seis canais; sem ela o jogo toca em estéreo.",
                 ),
                 if s.speakers >= 6 { 6 } else { 2 },
                 vec![(2, t("Stereo", "Estéreo")), (6, "Surround 5.1".into())],
@@ -308,6 +349,11 @@ pub fn build(page: Page, s: &Settings, height: u32, status: &str, config: &str) 
             p.toggle(("Follow the last device", "Seguir o último dispositivo"), ("Hints change between keys and pad as you use them.", "As dicas alternam entre teclas e controle conforme o uso."), s.prompt_auto_switch, |s, v| s.prompt_auto_switch = v);
             p.slider(("Left stick deadzone", "Zona morta do analógico esquerdo"), ("Raise it if Harry walks by himself.", "Aumente se o Harry andar sozinho."), s.deadzone_left, (0, 90, 5), "%", |s, v| s.deadzone_left = v);
             p.slider(("Right stick deadzone", "Zona morta do analógico direito"), ("Raise it if the camera turns by itself.", "Aumente se a câmera girar sozinha."), s.deadzone_right, (0, 90, 5), "%", |s, v| s.deadzone_right = v);
+            p.slider(("Left stick sensitivity", "Sensibilidade do analógico esquerdo"), ("How soon Harry reaches a run.", "Quão cedo o Harry chega à corrida."), s.sensitivity_left, (10, 300, 10), "%", |s, v| s.sensitivity_left = v);
+            p.slider(("Right stick sensitivity", "Sensibilidade do analógico direito"), ("How soon the camera turns at full speed.", "Quão cedo a câmera gira na velocidade máxima."), s.sensitivity_right, (10, 300, 10), "%", |s, v| s.sensitivity_right = v);
+            p.toggle(("Invert horizontal look (pad)", "Inverter câmera horizontal (controle)"), ("Left looks right, right looks left.", "Para a esquerda olha para a direita, e vice-versa."), s.invert_x, |s, v| s.invert_x = v);
+            p.toggle(("Invert vertical look (pad)", "Inverter câmera vertical (controle)"), ("Up looks down, down looks up.", "Para cima olha para baixo, e vice-versa."), s.invert_y, |s, v| s.invert_y = v);
+            p.toggle(("Pad in the background", "Controle em segundo plano"), ("The pad goes on working while another window has the focus.", "O controle continua valendo com outra janela em foco."), s.background_pad, |s, v| s.background_pad = v);
             p.toggle(("Vibration", "Vibração"), ("For controllers that have motors.", "Para controles com motores."), s.vibration, |s, v| s.vibration = v);
             p.slider(("Vibration strength", "Força da vibração"), ("100 is the game's own.", "100 é a do próprio jogo."), s.vibration_strength, (0, 200, 10), "%", |s, v| s.vibration_strength = v);
             p.choice(
@@ -321,10 +367,20 @@ pub fn build(page: Page, s: &Settings, height: u32, status: &str, config: &str) 
                 ],
                 |s, v| s.move_mode = v,
             );
+            p.section("Pad buttons", "Botões do controle");
+            for (slot, &from) in s.pad_map.iter().enumerate() {
+                let kind = Kind::Choice {
+                    options: PAD_INPUT_NAMES.map(String::from).to_vec(),
+                    cur: from as usize,
+                    set: Box::new(move |s, v| s.pad_map[slot] = v),
+                };
+                let help = tr(l, "The pad's button that does what this one does in the game.", "O botão do controle que faz o papel deste no jogo.");
+                p.push(PAD_INPUT_NAMES[slot], help, kind);
+            }
             p.section("Keys", "Teclas");
             p.push(
                 t("Restore keys", "Restaurar teclas"),
-                tr(l, "Puts every key back as it was.", "Devolve todas as teclas ao padrão."),
+                tr(l, "Puts every key and pad button back as it was.", "Devolve todas as teclas e botões do controle ao padrão."),
                 Kind::Action { verb: tr(l, "Restore", "Restaurar"), act: Act::ResetKeys },
             );
             for (slot, vk) in s.binds().enumerate() {
@@ -398,6 +454,13 @@ pub fn reset_video(s: &mut Settings) {
         display_mode: d.display_mode,
         aspect: d.aspect,
         internal_scale: d.internal_scale,
+        internal_height: d.internal_height,
+        render_percent: d.render_percent,
+        render_max_height: d.render_max_height,
+        vibrance: d.vibrance,
+        grain: d.grain,
+        bloom: d.bloom,
+        bloom_strength: d.bloom_strength,
         fov: d.fov,
         ui_scale: d.ui_scale,
         vsync: d.vsync,
@@ -421,4 +484,5 @@ pub fn reset_video(s: &mut Settings) {
 
 pub fn reset_keys(s: &mut Settings) {
     s.reset_binds();
+    s.pad_map = Settings::default().pad_map;
 }

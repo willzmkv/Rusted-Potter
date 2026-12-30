@@ -2,7 +2,7 @@
 //! Mirrors `src/kernel/nv2a_gpu.h` and `src/kernel/nv2a_gpu_d3d11.c`.
 
 use bytemuck::{Pod, Zeroable};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 #[repr(C)]
@@ -105,6 +105,7 @@ struct DrawCB {
     misc: [u32; 4],
     tsz: [[f32; 4]; 4],
     opts: [f32; 4],
+    look: [[f32; 4]; 4],
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -378,6 +379,7 @@ struct CachedTex {
     checked: u32,
     used: u32,
     view: wgpu::TextureView,
+    look: [f32; 4],
 }
 
 pub struct Nv2aBackend {
@@ -388,7 +390,6 @@ pub struct Nv2aBackend {
     pipe_layout: wgpu::PipelineLayout,
     white_view: wgpu::TextureView,
     default_sampler: wgpu::Sampler,
-    scale: u32,
     rt_w: u32,
     rt_h: u32,
     color_rts: HashMap<u32, CachedRt>,
@@ -417,6 +418,7 @@ pub struct Nv2aBackend {
     aniso: u16,
     msaa: u32,
     stochastic_strength: f32,
+    rims: Rims,
     prof_last_flip: std::time::Instant,
     prof_draws: u64,
     prof_tex_uploads: u64,
@@ -453,14 +455,119 @@ fn repeats(verts: &[Nv2aGpuVertex], indices: &[u32], t: usize) -> bool {
     // A look at some forty of them is enough.
     let step = (indices.len() / 3 / 40).max(1);
     let (mut seen, mut over) = (0, 0);
+    let mut area = 0.0;
     for tri in indices.chunks_exact(3).step_by(step) {
         seen += 1;
         over += usize::from(wide(&tri));
+        let [a, b, c] = [tri[0], tri[1], tri[2]].map(|i| [uv(i, 0), uv(i, 1)]);
+        area += ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])).abs() * 0.5;
     }
-    over * 4 >= seen && over > 0
+    // Or the ground is cut small, and all of it together covers the texture many times: no sheet of parts does, not
+    // even with both halves of a body on one
+    (over * 4 >= seen && over > 0) || area * step as f32 > 4.0
+}
+
+/// Where the surfaces that carry a repeating texture end. Many textures are painted to meet the ones beside them (paving
+/// running into weeds), so a texture must be as it was there. A surface comes in many batches, and only when the whole
+/// frame has been drawn is it known which edges are shared; so each batch is given what the last frame found for it.
+#[derive(Default)]
+struct Rims {
+    /// Each edge of this frame, and the third corner of its triangle; `SHARED` once triangles on two sides have it.
+    edges: HashMap<[u64; 2], u64>,
+    /// This frame's batches: which each is, and the corners of its triangles as `edges` knows them.
+    batches: Vec<(u64, Vec<[u64; 3]>)>,
+    /// How many times a batch has come in this frame: a thing drawn twice is two.
+    times: HashMap<u64, u32>,
+    inside: HashMap<u64, Vec<u8>>,
+}
+
+const SHARED: u64 = u64::MAX;
+
+impl Rims {
+    /// For each triangle of a batch what of it is inside the surface, not on its rim: the three corners, then the sides
+    /// from the first to the second, the second to the third, and the third to the first, a bit each. Nothing for a
+    /// batch not seen before.
+    fn inside(&mut self, verts: &[Nv2aGpuVertex], indices: &[u32], t: usize, texture: u64) -> Vec<u8> {
+        use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+        let hasher = BuildHasherDefault::<DefaultHasher>::default();
+        // The camera moves the vertices, but not their places in the texture
+        let places: Vec<_> = verts.iter().map(|v| [v.tex[t][0], v.tex[t][1]].map(f32::to_bits)).collect();
+        let kind = hasher.hash_one((texture, &places, indices));
+        let time = self.times.entry(kind).or_default();
+        *time += 1;
+        let batch = hasher.hash_one((kind, *time));
+        let keys: Vec<u64> = (verts.iter().zip(&places))
+            .map(|(v, place)| hasher.hash_one((texture, place, [v.pos[0], v.pos[1], v.pos[2]].map(f32::to_bits))))
+            .collect();
+        let corner = |i: u32| keys.get(i as usize).copied().unwrap_or_default();
+        let corners: Vec<_> = indices.chunks_exact(3).map(|tri| [corner(tri[0]), corner(tri[1]), corner(tri[2])]).collect();
+        for &[a, b, c] in &corners {
+            if a == b || b == c || c == a {
+                continue;
+            }
+            for (a, b, third) in [(a, b, c), (b, c, a), (c, a, b)] {
+                let known = self.edges.entry([a.min(b), a.max(b)]).or_insert(third);
+                if *known != third {
+                    *known = SHARED;
+                }
+            }
+        }
+        self.batches.push((batch, corners));
+        self.inside.get(&batch).cloned().unwrap_or_else(|| vec![0; indices.len() / 3])
+    }
+
+    fn next_frame(&mut self) {
+        let edges = std::mem::take(&mut self.edges);
+        let rim: HashSet<u64> = edges.iter().filter(|e| *e.1 != SHARED).flat_map(|e| *e.0).collect();
+        let shared = |a: u64, b: u64| edges.get(&[a.min(b), a.max(b)]) == Some(&SHARED);
+        let what = |[a, b, c]: [u64; 3]| {
+            let inside = [!rim.contains(&a), !rim.contains(&b), !rim.contains(&c), shared(a, b), shared(b, c), shared(c, a)];
+            inside.iter().enumerate().fold(0, |bits, (i, inside)| bits | (*inside as u8) << i)
+        };
+        self.times.clear();
+        self.inside = self.batches.drain(..).map(|(batch, all)| (batch, all.into_iter().map(what).collect())).collect();
+    }
+}
+
+/// Bytes of a row of `w` pixels in a buffer a texture is copied to.
+fn padded_row(w: u32) -> u32 {
+    (w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+}
+
+const MIN_LINES: u32 = 240;
+const MAX_LINES: u32 = 2880;
+
+/// A texture's mean colour, and in the fourth place whether it is an even, grainy thing (grass, earth) with no lines
+/// of its own, 1, or built of rows and columns (bricks, planks, tiles), 0.
+fn look_of(rgba: &[u8], w: u32, h: u32) -> [f32; 4] {
+    let (w, h) = (w as usize, h as usize);
+    let n = (w * h) as f32;
+    let mut mean = [0.0f32; 3];
+    let (mut rows, mut cols) = (vec![0.0f32; h], vec![0.0f32; w]);
+    let mut square = 0.0f32;
+    for (i, p) in rgba.chunks_exact(4).enumerate() {
+        let c = [0, 1, 2].map(|k| p[k] as f32 / 255.0);
+        let l = c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11;
+        (0..3).for_each(|k| mean[k] += c[k] / n);
+        rows[i / w] += l / w as f32;
+        cols[i % w] += l / h as f32;
+        square += l * l / n;
+    }
+    let spread = |v: &[f32]| {
+        let m = v.iter().sum::<f32>() / v.len() as f32;
+        v.iter().map(|x| (x - m) * (x - m)).sum::<f32>() / v.len() as f32
+    };
+    let m = rows.iter().sum::<f32>() / h as f32;
+    let all = (square - m * m).max(1e-6);
+    let lined = spread(&rows).max(spread(&cols)) / all;
+    [mean[0], mean[1], mean[2], f32::from(w >= 32 && h >= 32 && lined < 0.16)]
 }
 
 impl Nv2aBackend {
+    fn px(&self, guest: u32) -> u32 {
+        (guest * self.rt_h + 240) / 480
+    }
+
     pub fn new(device: Arc<wgpu::Device>, queue: Arc<wgpu::Queue>, scale: u32) -> Self {
         let scale = scale.clamp(1, 4);
         let rt_w = 640 * scale;
@@ -555,7 +662,7 @@ impl Nv2aBackend {
         let output_view = output_tex.create_view(&wgpu::TextureViewDescriptor::default());
         let readback_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("hp2-nv2a-readback"),
-            size: (rt_w * rt_h * 4) as u64,
+            size: (padded_row(rt_w) * rt_h) as u64,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -592,7 +699,6 @@ impl Nv2aBackend {
             pipe_layout,
             white_view,
             default_sampler,
-            scale,
             rt_w,
             rt_h,
             rev_z,
@@ -600,6 +706,7 @@ impl Nv2aBackend {
             aniso: 1,
             msaa: 1,
             stochastic_strength: 0.0,
+            rims: Rims::default(),
             color_rts: HashMap::new(),
             depth_rts: HashMap::new(),
             textures: HashMap::new(),
@@ -733,15 +840,15 @@ impl Nv2aBackend {
         };
     }
 
-    pub fn set_scale(&mut self, scale: u32) -> bool {
-        let scale = scale.clamp(1, 4);
-        if self.scale == scale {
+    /// Draws the game's 480 lines as `lines` of them. True when that is a change.
+    pub fn set_lines(&mut self, lines: u32) -> bool {
+        let lines = lines.clamp(MIN_LINES, MAX_LINES);
+        if self.rt_h == lines {
             return false;
         }
         self.flush();
-        self.scale = scale;
-        self.rt_w = 640 * scale;
-        self.rt_h = 480 * scale;
+        self.rt_h = lines;
+        self.rt_w = self.px(640);
         self.output_tex = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("hp2-nv2a-output"),
             size: wgpu::Extent3d { width: self.rt_w, height: self.rt_h, depth_or_array_layers: 1 },
@@ -758,14 +865,14 @@ impl Nv2aBackend {
         self.output_view = self.output_tex.create_view(&wgpu::TextureViewDescriptor::default());
         self.readback_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("hp2-nv2a-readback"),
-            size: (self.rt_w * self.rt_h * 4) as u64,
+            size: (padded_row(self.rt_w) * self.rt_h) as u64,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
         self.color_rts.clear();
         self.depth_rts.clear();
         self.bind_groups.clear();
-        log::info!("[NV2A-GPU] internal scale changed to {}x ({}x{})", self.scale, self.rt_w, self.rt_h);
+        log::info!("[NV2A-GPU] drawing at {}x{}", self.rt_w, self.rt_h);
         true
     }
 
@@ -948,8 +1055,8 @@ impl Nv2aBackend {
         }
         let nw = gw.max(640);
         let nh = gh.max(480);
-        let tw = nw * self.scale;
-        let th = nh * self.scale;
+        let tw = self.px(nw);
+        let th = self.px(nh);
         let tex = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("hp2-nv2a-rt"),
             size: wgpu::Extent3d { width: tw, height: th, depth_or_array_layers: 1 },
@@ -989,8 +1096,8 @@ impl Nv2aBackend {
         let rt_resolve = if msaa_view.is_some() { Some(&view) } else { None };
         // Preserve previous contents if resizing an existing RT.
         if let Some(old) = self.color_rts.get(&base) {
-            let cw = (old.gw * self.scale).min(tw);
-            let ch = (old.gh * self.scale).min(th);
+            let cw = self.px(old.gw).min(tw);
+            let ch = self.px(old.gh).min(th);
             let old_tex = old.tex.clone();
             self.encoder().copy_texture_to_texture(
                 old_tex.as_image_copy(),
@@ -1109,7 +1216,7 @@ impl Nv2aBackend {
         h
     }
 
-    fn upload_texture(&self, t: &Nv2aTexture, decode: TexelDecoder) -> Option<wgpu::TextureView> {
+    fn upload_texture(&self, t: &Nv2aTexture, decode: TexelDecoder) -> Option<(wgpu::TextureView, [f32; 4])> {
         let bb = dxt_block_bytes(t.color);
         let mut levels = if is_normalised(t.color) && t.levels > 0 { t.levels.min(12) } else { 1 };
         while levels > 1 && (t.width >> (levels - 1)) == 0 && (t.height >> (levels - 1)) == 0 {
@@ -1127,6 +1234,7 @@ impl Nv2aBackend {
         });
         let mut off = 0u32;
         let mut any = false;
+        let mut look = [0.0; 4];
         let mut rgba = Vec::new();
         for lv in 0..levels {
             let w = (t.width >> lv).max(1);
@@ -1153,6 +1261,9 @@ impl Nv2aBackend {
             if lv == 0 && !lv_any {
                 return None;
             }
+            if lv == 0 {
+                look = look_of(&rgba, w, h);
+            }
             if lv_any {
                 any = true;
                 self.queue.write_texture(
@@ -1176,7 +1287,7 @@ impl Nv2aBackend {
         if !any {
             return None;
         }
-        Some(tex.create_view(&wgpu::TextureViewDescriptor::default()))
+        Some((tex.create_view(&wgpu::TextureViewDescriptor::default()), look))
     }
 
     fn get_texture_view(
@@ -1184,7 +1295,7 @@ impl Nv2aBackend {
         t: &Nv2aTexture,
         bound_rt_base: u32,
         decode: TexelDecoder,
-    ) -> Option<(u64, wgpu::TextureView, [f32; 2])> {
+    ) -> Option<(u64, wgpu::TextureView, [f32; 2], [f32; 4])> {
         if t.valid == 0 || t.width == 0 || t.height == 0 || t.width > 2048 || t.height > 2048 {
             return None;
         }
@@ -1201,7 +1312,7 @@ impl Nv2aBackend {
             if !is_normalised(t.color) {
                 coord = [1.0 / rt.gw.max(1) as f32, 1.0 / rt.gh.max(1) as f32];
             }
-            return Some((rt.view_id, rt.view.clone(), coord));
+            return Some((rt.view_id, rt.view.clone(), coord, [0.0; 4]));
         }
 
         let key = TexKey {
@@ -1215,34 +1326,34 @@ impl Nv2aBackend {
         let fid = self.frame_id;
         if let Some(entry) = self.textures.get(&key) {
             if entry.checked == fid {
-                let (vid, view) = (entry.view_id, entry.view.clone());
+                let (vid, view, look) = (entry.view_id, entry.view.clone(), entry.look);
                 if let Some(e) = self.textures.get_mut(&key) {
                     e.used = fid;
                 }
-                return Some((vid, view, coord));
+                return Some((vid, view, coord, look));
             }
             let t_h = if self.prof_enabled { Some(std::time::Instant::now()) } else { None };
             let h = self.compute_tex_hash(t);
             if let Some(t_h) = t_h { self.prof_hash_us += t_h.elapsed().as_micros() as u64; }
-            let (old_h, old_vid, old_v) = (entry.hash, entry.view_id, entry.view.clone());
+            let (old_h, old_vid, old_v, old_look) = (entry.hash, entry.view_id, entry.view.clone(), entry.look);
             if h == 0 || h == old_h {
                 if let Some(e) = self.textures.get_mut(&key) {
                     e.checked = fid;
                     e.used = fid;
                 }
-                return Some((old_vid, old_v, coord));
+                return Some((old_vid, old_v, coord, old_look));
             }
             // Guest memory changed: re-upload texture with a fresh view_id.
             let t_u = if self.prof_enabled { Some(std::time::Instant::now()) } else { None };
-            let view = self.upload_texture(t, decode)?;
+            let (view, look) = self.upload_texture(t, decode)?;
             if let Some(t_u) = t_u { self.prof_upload_us += t_u.elapsed().as_micros() as u64; }
             self.prof_tex_uploads += 1;
             let vid = self.next_view_id;
             self.next_view_id += 1;
-            self.textures.insert(key, CachedTex { view_id: vid, hash: h, checked: fid, used: fid, view: view.clone() });
+            self.textures.insert(key, CachedTex { view_id: vid, hash: h, checked: fid, used: fid, view: view.clone(), look });
             // Flush queued commands before clearing bind_groups so no in-flight Draw references an evicted BgKey.
             if self.bind_groups.len() > 2048 { self.flush(); self.bind_groups.clear(); }
-            return Some((vid, view, coord));
+            return Some((vid, view, coord, look));
         }
 
         if self.textures.len() >= 1024 {
@@ -1256,13 +1367,13 @@ impl Nv2aBackend {
         let h = self.compute_tex_hash(t);
         if let Some(t_h) = t_h { self.prof_hash_us += t_h.elapsed().as_micros() as u64; }
         let t_u = if self.prof_enabled { Some(std::time::Instant::now()) } else { None };
-        let view = self.upload_texture(t, decode)?;
+        let (view, look) = self.upload_texture(t, decode)?;
         if let Some(t_u) = t_u { self.prof_upload_us += t_u.elapsed().as_micros() as u64; }
         self.prof_tex_uploads += 1;
         let vid = self.next_view_id;
         self.next_view_id += 1;
-        self.textures.insert(key, CachedTex { view_id: vid, hash: h, checked: fid, used: fid, view: view.clone() });
-        Some((vid, view, coord))
+        self.textures.insert(key, CachedTex { view_id: vid, hash: h, checked: fid, used: fid, view: view.clone(), look });
+        Some((vid, view, coord, look))
     }
 
     fn get_pipeline(&mut self, key: PipeKey) -> &wgpu::RenderPipeline {
@@ -1406,8 +1517,8 @@ impl Nv2aBackend {
         self.clears += 1;
         let (gw, gh) = target_size(st);
         let (rt_gw, rt_gh) = self.ensure_color_rt(st.color_base, gw, gh);
-        let tw = rt_gw * self.scale;
-        let th = rt_gh * self.scale;
+        let tw = self.px(rt_gw);
+        let th = self.px(rt_gh);
         let clear_color = (param & 0xF0) != 0;
         let clear_z = (param & 0x01) != 0 && st.zeta_base != 0;
         let clear_s = (param & 0x02) != 0 && st.zeta_base != 0;
@@ -1459,8 +1570,8 @@ impl Nv2aBackend {
         }
         let (gw, gh) = target_size(st);
         let (rt_gw, rt_gh) = self.ensure_color_rt(st.color_base, gw, gh);
-        let tw = rt_gw * self.scale;
-        let th = rt_gh * self.scale;
+        let tw = self.px(rt_gw);
+        let th = self.px(rt_gh);
         let zbase = if st.zeta_base != 0 { st.zeta_base } else { st.color_base };
         self.ensure_depth_rt(zbase, tw, th);
 
@@ -1502,6 +1613,7 @@ impl Nv2aBackend {
             ],
             tsz: [[1.0, 1.0, 0.0, 0.0]; 4],
             opts: [-0.5, if self.rev_z { 1.0 } else { 0.0 }, self.stochastic_strength, 0.0],
+            look: [[0.0; 4]; 4],
         };
         for s in 0..8 {
             cb.cw[s] = [
@@ -1528,10 +1640,11 @@ impl Nv2aBackend {
             if !want && !fallback {
                 continue;
             }
-            if let Some((vid, v, coord)) = self.get_texture_view(&st.tex[i], st.color_base, decode) {
+            if let Some((vid, v, coord, look)) = self.get_texture_view(&st.tex[i], st.color_base, decode) {
                 view_ids[i] = vid;
                 views[i] = v;
                 let force_a1 = if format_has_no_alpha(st.tex[i].color) { 1.0 } else { 0.0 };
+                cb.look[i] = look;
                 cb.tsz[i] = [coord[0], coord[1], 1.0, force_a1];
                 if fallback && mode == 0 {
                     cb.ctl[1] |= 1;
@@ -1578,11 +1691,27 @@ impl Nv2aBackend {
         } else {
             verts
         };
+        let tiles: Vec<_> = (0..4).filter(|t| cb.misc[3] >> (16 + t) & 1 != 0 && view_ids[*t] != 0).collect();
+        let (mut apart, mut apart_indices) = (vec![], vec![]);
+        let (verts_slice, indices) = if tiles.is_empty() {
+            (verts_slice, indices)
+        } else {
+            // Each triangle with corners of its own, which all say what of it is inside its surface, in the third
+            // coordinate: these stages leave that alone
+            apart.extend(indices.iter().map(|i| verts_slice.get(*i as usize).copied().unwrap_or(Zeroable::zeroed())));
+            apart_indices.extend(0..indices.len() as u32);
+            for t in tiles {
+                for (tri, inside) in apart.chunks_exact_mut(3).zip(self.rims.inside(verts, indices, t, view_ids[t])) {
+                    tri.iter_mut().for_each(|v| v.tex[t][2] = inside as f32);
+                }
+            }
+            (&apart[..], &apart_indices[..])
+        };
         let t_buf = if self.prof_enabled { Some(std::time::Instant::now()) } else { None };
         let v_bytes = bytemuck::cast_slice(verts_slice);
         let i_bytes = bytemuck::cast_slice(indices);
         if self.ubuf_cpu.len() + CB_STRIDE > UBUF_CAP
-            || self.vb_cpu.len() + v_bytes.len() > VB_CAP
+            || self.vb_cpu.len() + v_bytes.len() + 2 * std::mem::size_of::<Nv2aGpuVertex>() > VB_CAP
             || self.ib_cpu.len() + i_bytes.len() > IB_CAP
         {
             self.flush();
@@ -1590,6 +1719,9 @@ impl Nv2aBackend {
         let u_off = self.ubuf_cpu.len() as u32;
         self.ubuf_cpu.extend_from_slice(bytemuck::bytes_of(&cb));
         self.ubuf_cpu.resize(u_off as usize + CB_STRIDE, 0);
+        // The shader tells a triangle's corners by the vertex's number
+        let vertex = std::mem::size_of::<Nv2aGpuVertex>();
+        self.vb_cpu.resize((self.vb_cpu.len() / vertex).next_multiple_of(3) * vertex, 0);
         let base_vert = (self.vb_cpu.len() / std::mem::size_of::<Nv2aGpuVertex>()) as i32;
         self.vb_cpu.extend_from_slice(v_bytes);
         let first_idx = (self.ib_cpu.len() / 4) as u32;
@@ -1645,10 +1777,10 @@ impl Nv2aBackend {
         };
         let _ = self.get_pipeline(pk);
         let bcol = unpack_argb(st.blend_color);
-        let sx = (st.clip_x * self.scale).min(tw);
-        let sy = (st.clip_y * self.scale).min(th);
-        let sw = (st.clip_w.max(1) * self.scale).min(tw.saturating_sub(sx));
-        let sh = (st.clip_h.max(1) * self.scale).min(th.saturating_sub(sy));
+        let sx = self.px(st.clip_x).min(tw);
+        let sy = self.px(st.clip_y).min(th);
+        let sw = self.px(st.clip_w.max(1)).min(tw.saturating_sub(sx));
+        let sh = self.px(st.clip_h.max(1)).min(th.saturating_sub(sy));
         if sw == 0 || sh == 0 {
             return;
         }
@@ -1674,12 +1806,13 @@ impl Nv2aBackend {
 
     pub fn flip(&mut self, color_base: u32) {
         self.flips += 1;
+        self.rims.next_frame();
         self.frame_id = self.frame_id.wrapping_add(1).max(1);
         self.latest_cb = color_base;
         self.flush();
         if let Some(rt) = self.color_rts.get(&color_base) {
-            let cw = (rt.gw * self.scale).min(self.rt_w);
-            let ch = (rt.gh * self.scale).min(self.rt_h);
+            let cw = self.px(rt.gw).min(self.rt_w);
+            let ch = self.px(rt.gh).min(self.rt_h);
             let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("hp2-nv2a-flip"),
             });
@@ -1792,7 +1925,7 @@ impl Nv2aBackend {
                 buffer: &self.readback_buf,
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(w * 4),
+                    bytes_per_row: Some(padded_row(w)),
                     rows_per_image: Some(h),
                 },
             },
@@ -1802,7 +1935,9 @@ impl Nv2aBackend {
         let slice = self.readback_buf.slice(..);
         slice.map_async(wgpu::MapMode::Read, |_| {});
         self.device.poll(wgpu::Maintain::Wait);
-        let data = slice.get_mapped_range().to_vec();
+        let rows = slice.get_mapped_range();
+        let data = rows.chunks_exact(padded_row(w) as usize).flat_map(|r| &r[..w as usize * 4]).copied().collect();
+        drop(rows);
         self.readback_buf.unmap();
         (w, h, data)
     }
@@ -1824,6 +1959,35 @@ mod tests {
         let mut parts = sheet([[0.1, 0.1], [0.4, 0.1], [0.1, 0.5]]).to_vec();
         parts.extend(sheet([[3.1, 0.1], [3.4, 0.1], [3.1, 0.5]]));
         assert!(!repeats(&parts, &[0, 1, 2, 3, 4, 5], 0));
+        // Three by three points, in two batches: only the middle one is not on the rim, once both are known
+        let mut grid: Vec<Nv2aGpuVertex> = vec![Zeroable::zeroed(); 9];
+        for (i, v) in grid.iter_mut().enumerate() {
+            (v.tex[0][0], v.tex[0][1]) = ((i % 3) as f32, (i / 3) as f32);
+        }
+        let row = |from: u32| [from, from + 1].iter().flat_map(|a| [*a, a + 1, a + 3, a + 1, a + 4, a + 3]).collect::<Vec<_>>();
+        let mut rims = Rims::default();
+        for frame in 0..2 {
+            for part in [0, 3] {
+                let index = row(part);
+                let inner = rims.inside(&grid, &index, 0, 1);
+                let middles = |a: u32, b: u32| ![[0, 1], [1, 2], [0, 3], [3, 6], [2, 5], [5, 8], [6, 7], [7, 8]].contains(&[a.min(b), a.max(b)]);
+                for (tri, inside) in index.chunks_exact(3).zip(inner) {
+                    let [a, b, c] = [tri[0], tri[1], tri[2]];
+                    let all = [a == 4, b == 4, c == 4, middles(a, b), middles(b, c), middles(c, a)];
+                    let expected = all.iter().enumerate().fold(0, |bits, (i, x)| bits | (*x as u8) << i);
+                    assert_eq!(inside, if frame == 1 { expected } else { 0 }, "frame {frame} {tri:?}");
+                }
+            }
+            rims.next_frame();
+        }
+        // Ground in pieces of half a sheet
+        let ground: Vec<_> = (0..40)
+            .flat_map(|i| {
+                let u = i as f32 * 0.5;
+                sheet([[u, 0.0], [u + 0.5, 0.0], [u, 0.5]])
+            })
+            .collect();
+        assert!(repeats(&ground, &(0..120).collect::<Vec<_>>(), 0));
     }
 
     fn base_state() -> Nv2aGpuState {
@@ -1981,7 +2145,7 @@ mod tests {
             let mid = ((240 * 640 + 320) * 4) as usize;
             assert!(rgba[mid] > 200, "msaa={msaa} center R={}", rgba[mid]);
         }
-        assert!(nv.set_scale(4));
+        assert!(nv.set_lines(1920));
         nv.set_msaa(2);
         let mut st = base_state();
         st.color_base = 0x0100_0000;

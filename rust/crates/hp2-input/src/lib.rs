@@ -1,5 +1,5 @@
 use gilrs::{Axis, Button, Event, Gilrs};
-use hp2_config::{MoveMode, Settings};
+use hp2_config::{MoveMode, Settings, PAD_INPUTS};
 use hp2_ffi::{analog, buttons, XboxGamepad, XboxInputState};
 use std::collections::HashSet;
 
@@ -144,6 +144,36 @@ fn merge_stick(dst_x: &mut i16, dst_y: &mut i16, ox: i16, oy: i16) {
 }
 
 /// Merges two Xbox gamepads (buttons ORed, analog max, furthest stick tilt wins).
+/// The buttons' bits in the order of `PAD_INPUT_NAMES`, after the eight that are pressed by degrees.
+const PAD_BITS: [u16; 8] = [
+    buttons::DPAD_UP,
+    buttons::DPAD_DOWN,
+    buttons::DPAD_LEFT,
+    buttons::DPAD_RIGHT,
+    buttons::START,
+    buttons::BACK,
+    buttons::LEFT_THUMB,
+    buttons::RIGHT_THUMB,
+];
+
+/// Each of the game's inputs taken from the pad's input that `map` names for it. The sticks stay.
+pub fn remap_pad(pad: &XboxGamepad, map: &[u32; PAD_INPUTS]) -> XboxGamepad {
+    let mut out = *pad;
+    out.buttons = 0;
+    for (to, from) in map.iter().map(|&m| m as usize).enumerate() {
+        let level = match from {
+            0..8 => pad.analog_buttons[from],
+            _ => PAD_BITS.get(from - 8).map_or(0, |bit| if pad.buttons & bit != 0 { 0xFF } else { 0 }),
+        };
+        if to < 8 {
+            out.analog_buttons[to] = level;
+        } else if level > 32 {
+            out.buttons |= PAD_BITS[to - 8];
+        }
+    }
+    out
+}
+
 pub fn merge_gamepad(dst: &mut XboxGamepad, src: &XboxGamepad) {
     dst.buttons |= src.buttons;
     for i in 0..8 {
@@ -175,6 +205,8 @@ pub struct InputManager {
     rumble_effect: Option<gilrs::ff::Effect>,
     pub one_player: bool,
     pub active_device: PromptDevice,
+    /// Whether the window has the focus; without it the pad rests, unless the settings say otherwise.
+    pub focused: bool,
 }
 
 impl InputManager {
@@ -199,6 +231,7 @@ impl InputManager {
             rumble_effect: None,
             one_player,
             active_device: PromptDevice::KeyboardMouse,
+            focused: true,
         }
     }
 
@@ -291,7 +324,7 @@ impl InputManager {
         let mut gp = XboxGamepad::default();
         let mut pad_touched = false;
 
-        if settings.controller {
+        if settings.controller && (self.focused || settings.background_pad) {
             if let Some(gilrs) = self.gilrs.as_mut() {
                 while let Some(Event { .. }) = gilrs.next_event() {}
                 for (_id, pad) in gilrs.gamepads() {
@@ -342,6 +375,8 @@ impl InputManager {
                     if pad.is_pressed(Button::RightThumb) {
                         p.buttons |= buttons::RIGHT_THUMB;
                     }
+
+                    p = remap_pad(&p, &settings.pad_map);
 
                     let lx = pad.value(Axis::LeftStickX);
                     let ly = pad.value(Axis::LeftStickY);
@@ -433,6 +468,20 @@ impl InputManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pads_buttons_go_where_the_map_sends_them() {
+        let mut pad = XboxGamepad { buttons: buttons::START, thumb_lx: 900, ..Default::default() };
+        pad.analog_buttons[analog::A] = 0xFF;
+        let same: [u32; PAD_INPUTS] = std::array::from_fn(|i| i as u32);
+        let kept = remap_pad(&pad, &same);
+        assert_eq!((kept.buttons, kept.analog_buttons, kept.thumb_lx), (pad.buttons, pad.analog_buttons, 900));
+        let mut map = same;
+        (map[1], map[0], map[13]) = (0, 12, 0); // B from A, A from Start, Back from A
+        let out = remap_pad(&pad, &map);
+        assert_eq!(out.analog_buttons[..2], [0xFF, 0xFF]);
+        assert_eq!(out.buttons, buttons::START | buttons::BACK);
+    }
 
     #[test]
     fn deadzone_zeroes_small_tilt() {

@@ -290,6 +290,18 @@ pub fn page() -> Option<hp2_ui::GamePage> {
     PAGE.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
+/// The game's own "sound effects volume", 0 to 1.
+pub fn effects_volume() -> f32 {
+    const AT: usize = 0x0052_7B8C;
+    // SAFETY: the guest's memory is mapped for as long as the program runs, once its offset is known.
+    unsafe {
+        match hp2_ffi::g_xbox_mem_offset {
+            0 => 1.0,
+            base => (std::ptr::read_unaligned((base as usize + AT) as *const u32) as f32 / 100.0).clamp(0.0, 1.0),
+        }
+    }
+}
+
 pub fn set_page_row(row: usize) {
     PAGE_ROW.store(row as i32, Relaxed);
 }

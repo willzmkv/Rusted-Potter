@@ -1,9 +1,12 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, Stream, StreamConfig};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 pub mod adpcm;
+pub mod bank;
+pub mod scene;
 
 pub const MIX_RATE: u32 = 48_000;
 pub const MAX_VOICES: usize = 256;
@@ -17,36 +20,53 @@ pub struct VoiceSample {
 struct SharedMixer {
     queue: VecDeque<f32>,
     channels: usize,
+    /// Whether the speakers beyond the front two are to sound.
+    surround: bool,
     dst_rate: u32,
     resample_phase: f64,
     prev_lr: [f32; 2],
     muted: bool,
     master_volume: f32,
+    scene: scene::Player,
+    /// The moment of the scene being given out, and to which channel next.
+    scene_now: [f32; 2],
+    channel: usize,
 }
 
+// Where 5.1 has its centre and rear left: ALSA puts the rear before the centre.
+const CENTRE: usize = if cfg!(target_os = "linux") { 4 } else { 2 };
+const REAR: usize = if cfg!(target_os = "linux") { 2 } else { 4 };
+
 impl SharedMixer {
-    fn new(channels: usize, dst_rate: u32) -> Self {
+    fn new(channels: usize, dst_rate: u32, surround: bool) -> Self {
         let dst_rate = dst_rate.max(8_000);
         Self {
+            surround,
             queue: VecDeque::with_capacity(dst_rate as usize * channels / 2),
             channels: channels.max(2),
             dst_rate,
             resample_phase: 0.0,
             prev_lr: [0.0; 2],
+            scene: scene::Player::default(),
+            scene_now: [0.0; 2],
+            channel: 0,
             muted: false,
             master_volume: 1.0,
         }
     }
 
+    fn next_sample(&mut self) -> f32 {
+        let game = self.queue.pop_front().unwrap_or(0.0);
+        if self.channel == 0 {
+            self.scene_now = self.scene.next(self.dst_rate as f32);
+        }
+        let scene = self.scene_now.get(self.channel).copied().unwrap_or(0.0);
+        self.channel = (self.channel + 1) % self.channels;
+        if self.muted { 0.0 } else { (game + scene) * self.master_volume }
+    }
+
     fn fill(&mut self, out: &mut [f32]) {
-        if self.muted {
-            out.fill(0.0);
-            return;
-        }
-        let vol = self.master_volume;
-        for sample in out.iter_mut() {
-            *sample = self.queue.pop_front().unwrap_or(0.0) * vol;
-        }
+        out.fill_with(|| self.next_sample());
     }
 
     fn push_frame(&mut self, l: f32, r: f32) {
@@ -58,10 +78,11 @@ impl SharedMixer {
             let val = match ch {
                 0 => l,
                 1 => r,
-                2 => 0.5 * (l + r), // center (5.1)
-                3 => 0.0,           // LFE
-                4 => l * 0.5,       // surround L
-                _ => r * 0.5,       // surround R
+                _ if !self.surround => 0.0,
+                c if c == CENTRE => 0.5 * (l + r),
+                c if c == REAR => l * 0.5,
+                c if c == REAR + 1 => r * 0.5,
+                _ => 0.0,
             };
             self.queue.push_back(val);
         }
@@ -120,12 +141,21 @@ impl AudioSink {
             m.master_volume = volume.clamp(0.0, 1.0);
         }
     }
+
+    /// The title's picture's own sounds.
+    pub fn with_scene(&self, act: impl FnOnce(&mut scene::Player)) {
+        if let Ok(mut m) = self.mixer.lock() {
+            act(&mut m.scene);
+        }
+    }
 }
 
 /// Real-time audio output backed by `cpal` (PipeWire/ALSA/Pulse on Linux).
 pub struct AudioOutput {
     mixer: Arc<Mutex<SharedMixer>>,
-    _stream: Option<Stream>,
+    stream: Option<Stream>,
+    /// Set by the stream when its device is gone.
+    lost: Arc<AtomicBool>,
     pub sample_rate: u32,
     pub channels: u16,
 }
@@ -137,8 +167,9 @@ impl AudioOutput {
         let Some(device) = host.default_output_device() else {
             log::warn!("[AUDIO] no default output device; running silent");
             return Self {
-                mixer: Arc::new(Mutex::new(SharedMixer::new(wanted_ch, MIX_RATE))),
-                _stream: None,
+                mixer: Arc::new(Mutex::new(SharedMixer::new(wanted_ch, MIX_RATE, false))),
+                stream: None,
+                lost: Arc::default(),
                 sample_rate: MIX_RATE,
                 channels: wanted_ch as u16,
             };
@@ -146,19 +177,40 @@ impl AudioOutput {
         let Ok(default_cfg) = device.default_output_config() else {
             log::warn!("[AUDIO] failed to query output config; running silent");
             return Self {
-                mixer: Arc::new(Mutex::new(SharedMixer::new(wanted_ch, MIX_RATE))),
-                _stream: None,
+                mixer: Arc::new(Mutex::new(SharedMixer::new(wanted_ch, MIX_RATE, false))),
+                stream: None,
+                lost: Arc::default(),
                 sample_rate: MIX_RATE,
                 channels: wanted_ch as u16,
             };
         };
+        // As many channels as were asked for, where the device has them at its own rate
+        let fits = |c: &cpal::SupportedStreamConfigRange| {
+            c.channels() as usize == wanted_ch
+                && c.sample_format() == default_cfg.sample_format()
+                && (c.min_sample_rate()..=c.max_sample_rate()).contains(&default_cfg.sample_rate())
+        };
+        let default_cfg = match device.supported_output_configs().ok().and_then(|mut all| all.find(fits)) {
+            Some(c) => c.with_sample_rate(default_cfg.sample_rate()),
+            None => default_cfg,
+        };
+        if wanted_ch == 6 && default_cfg.channels() < 6 {
+            log::warn!("[AUDIO] this device has no 5.1; playing in {} channels", default_cfg.channels());
+        }
         let sample_rate = default_cfg.sample_rate().0;
         let channels = default_cfg.channels();
         let config: StreamConfig = default_cfg.clone().into();
-        let mixer = Arc::new(Mutex::new(SharedMixer::new(channels as usize, sample_rate)));
+        let mixer = Arc::new(Mutex::new(SharedMixer::new(channels as usize, sample_rate, wanted_ch == 6 && channels >= 6)));
         let mixer_cb = Arc::clone(&mixer);
 
-        let err_fn = |err| log::error!("[AUDIO] stream error: {err}");
+        // A device that is gone says so without end, thousands of times a second: once is enough
+        let lost = Arc::new(AtomicBool::new(false));
+        let lost_cb = Arc::clone(&lost);
+        let err_fn = move |err| {
+            if !lost_cb.swap(true, Ordering::Relaxed) {
+                log::error!("[AUDIO] stream error: {err}");
+            }
+        };
         let stream = match default_cfg.sample_format() {
             SampleFormat::F32 => device.build_output_stream(
                 &config,
@@ -177,11 +229,7 @@ impl AudioOutput {
                 move |data: &mut [i16], _| {
                     if let Ok(mut m) = mixer_cb.lock() {
                         for s in data.iter_mut() {
-                            let v = if m.muted {
-                                0.0
-                            } else {
-                                m.queue.pop_front().unwrap_or(0.0) * m.master_volume
-                            };
+                            let v = m.next_sample();
                             *s = (v.clamp(-1.0, 1.0) * 32767.0) as i16;
                         }
                     } else {
@@ -196,11 +244,7 @@ impl AudioOutput {
                 move |data: &mut [u16], _| {
                     if let Ok(mut m) = mixer_cb.lock() {
                         for s in data.iter_mut() {
-                            let v = if m.muted {
-                                0.0
-                            } else {
-                                m.queue.pop_front().unwrap_or(0.0) * m.master_volume
-                            };
+                            let v = m.next_sample();
                             *s = ((v.clamp(-1.0, 1.0) * 0.5 + 0.5) * 65535.0) as u16;
                         }
                     } else {
@@ -214,7 +258,8 @@ impl AudioOutput {
                 log::warn!("[AUDIO] unsupported sample format; running silent");
                 return Self {
                     mixer,
-                    _stream: None,
+                    stream: None,
+                lost: Arc::default(),
                     sample_rate,
                     channels,
                 };
@@ -239,10 +284,24 @@ impl AudioOutput {
 
         Self {
             mixer,
-            _stream: stream,
+            stream,
+            lost,
             sample_rate,
             channels,
         }
+    }
+
+    /// Whether the device went away and the sound has to be started again.
+    pub fn is_lost(&self) -> bool {
+        self.lost.load(Ordering::Relaxed)
+    }
+
+    /// Started again after its device was lost; still lost if there is none to be had yet.
+    pub fn restart(&mut self, requested_speakers: u32) {
+        // The old stream first: it may hold the device
+        self.stream = None;
+        *self = Self::start(requested_speakers);
+        self.lost.fetch_or(self.stream.is_none(), Ordering::Relaxed);
     }
 
     pub fn sink(&self) -> AudioSink {
@@ -270,20 +329,24 @@ mod tests {
 
     #[test]
     fn mixer_upmixes_stereo_to_51() {
-        let mut m = SharedMixer::new(6, MIX_RATE);
+        let mut m = SharedMixer::new(6, MIX_RATE, true);
         m.push_pcm_i16(&[16384, -16384], 2);
         let mut out = [0.0f32; 6];
         m.fill(&mut out);
         assert!((out[0] - 0.5).abs() < 0.001);
         assert!((out[1] + 0.5).abs() < 0.001);
-        assert!(out[2].abs() < 0.001);
-        assert!((out[4] - 0.25).abs() < 0.001);
-        assert!((out[5] + 0.25).abs() < 0.001);
+        assert!(out[CENTRE].abs() < 0.001);
+        assert!((out[REAR] - 0.25).abs() < 0.001);
+        assert!((out[REAR + 1] + 0.25).abs() < 0.001);
+        m.surround = false;
+        m.push_pcm_i16(&[16384, -16384], 2);
+        m.fill(&mut out);
+        assert_eq!(out[2..], [0.0; 4]);
     }
 
     #[test]
     fn mixer_resamples_48k_to_44k1() {
-        let mut m = SharedMixer::new(2, 44_100);
+        let mut m = SharedMixer::new(2, 44_100, false);
         let input = vec![8192i16; 480 * 2];
         m.push_pcm_i16(&input, 2);
         let frames = m.queue.len() / 2;

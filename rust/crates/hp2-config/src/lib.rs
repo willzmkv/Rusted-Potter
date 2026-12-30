@@ -435,6 +435,19 @@ impl Settings {
         }
     }
 
+    /// How many lines the game is drawn with in a window this tall: a number of them, a multiple of the console's
+    /// 480, or, with both at 0, a share of the window's own.
+    pub fn render_lines(&self, window: u32) -> u32 {
+        match (self.internal_height, self.internal_scale) {
+            (0, 0) => {
+                let lines = window * self.render_percent / 100;
+                if self.render_max_height == 0 { lines } else { lines.min(self.render_max_height) }
+            }
+            (0, times) => 480 * times,
+            (lines, _) => lines,
+        }
+    }
+
     pub fn clamp(&mut self) {
         self.brightness = self.brightness.min(100);
         self.contrast = self.contrast.min(100);
@@ -446,7 +459,11 @@ impl Settings {
         self.vignette = self.vignette.min(100);
         self.grain = self.grain.min(100);
         self.fov = self.fov.clamp(80, 130);
-        self.internal_scale = self.internal_scale.clamp(1, 4);
+        self.internal_scale = self.internal_scale.min(4);
+        if self.internal_height != 0 {
+            self.internal_height = self.internal_height.clamp(240, 2880);
+        }
+        self.render_percent = self.render_percent.clamp(25, 200);
         self.aniso = match self.aniso {
             0 | 1 => 0,
             2 => 2,
@@ -523,6 +540,18 @@ impl Page {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_lines_follow_the_window_a_multiple_or_a_number() {
+        let mut s = Settings { internal_scale: 3, ..Default::default() };
+        assert_eq!(s.render_lines(900), 1440);
+        (s.internal_scale, s.render_percent, s.render_max_height) = (0, 150, 0);
+        assert_eq!(s.render_lines(900), 1350);
+        s.render_max_height = 1080;
+        assert_eq!(s.render_lines(900), 1080);
+        s.internal_height = 720;
+        assert_eq!(s.render_lines(900), 720);
+    }
 
     #[test]
     fn roundtrip_toml() {

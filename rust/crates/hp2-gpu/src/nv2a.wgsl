@@ -9,7 +9,8 @@ struct DrawCB {
     fogc: vec4<f32>,
     misc: vec4<u32>,       // rc_seen, alpha_test_func (0 off), alpha_ref, clip_plane_mode
     tsz: array<vec4<f32>, 4>, // xy coord scale, z usable, w force_alpha_one
-    opts: vec4<f32>,       // x half_px offset, yzw unused
+    opts: vec4<f32>,       // x half_px offset, z natural textures' strength
+    look: array<vec4<f32>, 4>, // mean colour; w 1: grainy, 0: built of rows and columns
 }
 
 @group(0) @binding(0) var<uniform> cb: DrawCB;
@@ -42,10 +43,11 @@ struct PSI {
     @location(4) t2: vec4<f32>,
     @location(5) t3: vec4<f32>,
     @location(6) fog: f32,
+    @location(7) corner: vec3<f32>,
 }
 
 @vertex
-fn vs_main(i: VSI) -> PSI {
+fn vs_main(i: VSI, @builtin(vertex_index) n: u32) -> PSI {
     var o: PSI;
     let w = select(1.0, i.p.w, i.p.w != 0.0);
     let x = (i.p.x + cb.opts.x) / cb.vp.x * 2.0 - 1.0;
@@ -64,6 +66,7 @@ fn vs_main(i: VSI) -> PSI {
     o.t2 = i.t2;
     o.t3 = i.t3;
     o.fog = i.fog;
+    o.corner = vec3<f32>(vec3<u32>(n % 3u) == vec3<u32>(0u, 1u, 2u));
     return o;
 }
 
@@ -113,47 +116,63 @@ fn hash22(p: vec2<f32>) -> vec2<f32> {
     return fract(sin(q) * 43758.5453123);
 }
 
-// Triangle-lattice stochastic texture sampling (Heitz & Neyret style) with explicit
-// derivatives so mipmaps and anisotropic filtering remain crisp.
-fn sample_stochastic(
-    uv: vec2<f32>,
-    tex: texture_2d<f32>,
-    samp: sampler,
-    strength: f32,
-) -> vec4<f32> {
+fn soft_noise(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = mix(hash22(i).x, hash22(i + vec2<f32>(1.0, 0.0)).x, u.x);
+    let b = mix(hash22(i + vec2<f32>(0.0, 1.0)).x, hash22(i + vec2<f32>(1.0, 1.0)).x, u.x);
+    return mix(a, b, u.y);
+}
+
+// A texture laid out over and over, made not to look it. Grainy ones (grass, earth) are put together anew from three
+// chance places at each point (Heitz & Neyret), keeping their contrast; those with lines of their own keep their
+// pattern. Both get wide, soft patches of lighter and darker, which the eye follows instead of the repeat.
+fn sample_stochastic(uv: vec2<f32>, tex: texture_2d<f32>, samp: sampler, look: vec4<f32>, strength: f32) -> vec4<f32> {
     let dux = dpdx(uv);
     let duy = dpdy(uv);
     let base = textureSampleGrad(tex, samp, uv, dux, duy);
-    // Keep alpha-cutout foliage, lattices, signs, and decals completely untouched.
-    if (strength <= 0.001 || base.a < 0.95 || (cb.misc.y != 0u && cb.misc.z > 4u)) {
+    // Cut-out foliage, lattices, signs and decals stay as they are.
+    if (base.a < 0.95 || (cb.misc.y != 0u && cb.misc.z > 4u)) {
         return base;
     }
-    let scale = 2.0;
-    let p = uv * scale;
-    let s = vec2<f32>(p.x + p.y * 0.57735027, p.y * 1.15470054);
-    let i = floor(s);
-    let f = fract(s);
-    let upper = (f.x + f.y) > 1.0;
-    let v0 = select(i, i + vec2<f32>(1.0, 1.0), upper);
-    let v1 = i + vec2<f32>(1.0, 0.0);
-    let v2 = i + vec2<f32>(0.0, 1.0);
-    let b = select(
-        vec3<f32>(1.0 - f.x - f.y, f.x, f.y),
-        vec3<f32>(f.x + f.y - 1.0, 1.0 - f.y, 1.0 - f.x),
-        upper,
-    );
-    let w = max(b * b, vec3<f32>(0.0001));
-    let wn = w / (w.x + w.y + w.z);
-    let c0 = textureSampleGrad(tex, samp, uv + hash22(v0) * 0.14, dux, duy);
-    let c1 = textureSampleGrad(tex, samp, uv + hash22(v1) * 0.14, dux, duy);
-    let c2 = textureSampleGrad(tex, samp, uv + hash22(v2) * 0.14, dux, duy);
-    // Skip blending if neighbor taps hit transparent cutouts (e.g. mixed atlas pages).
-    let alpha_ok = min(min(c0.a, c1.a), c2.a) > 0.95;
-    let stoch = c0 * wn.x + c1 * wn.y + c2 * wn.z;
-    return select(base, mix(base, stoch, clamp(strength, 0.0, 1.0)), alpha_ok);
+    var c = base.rgb;
+    if (look.w > 0.5) {
+        let p = uv * 1.7;
+        let s = vec2<f32>(p.x + p.y * 0.57735027, p.y * 1.15470054);
+        let i = floor(s);
+        let f = fract(s);
+        let upper = (f.x + f.y) > 1.0;
+        let v0 = select(i, i + vec2<f32>(1.0, 1.0), upper);
+        let v1 = i + vec2<f32>(1.0, 0.0);
+        let v2 = i + vec2<f32>(0.0, 1.0);
+        let b = select(vec3<f32>(1.0 - f.x - f.y, f.x, f.y), vec3<f32>(f.x + f.y - 1.0, 1.0 - f.y, 1.0 - f.x), upper);
+        let c0 = textureSampleGrad(tex, samp, uv + hash22(v0), dux, duy);
+        let c1 = textureSampleGrad(tex, samp, uv + hash22(v1), dux, duy);
+        let c2 = textureSampleGrad(tex, samp, uv + hash22(v2), dux, duy);
+        if (min(min(c0.a, c1.a), c2.a) > 0.95) {
+            let w = b * b * b / dot(b * b * b, vec3<f32>(1.0));
+            let mixed = (c0.rgb - look.rgb) * w.x + (c1.rgb - look.rgb) * w.y + (c2.rgb - look.rgb) * w.z;
+            c = mix(c, clamp(look.rgb + mixed / length(w), vec3<f32>(0.0), vec3<f32>(1.0)), min(strength * 1.5, 1.0));
+        }
+    }
+    let patches = soft_noise(uv * 0.31) * 0.65 + soft_noise(uv * 0.83 + 17.0) * 0.35 - 0.5;
+    return vec4<f32>(c * (1.0 + patches * 0.75 * strength), base.a);
 }
 
-fn sample_stage(st: u32, tc: vec4<f32>, tex: texture_2d<f32>, samp: sampler, use_stoch: bool) -> vec4<f32> {
+// How far inside its surface a place of a triangle is, 0 on the rim. `bits`: what is inside, its corners and the middles of
+// its sides; between those it goes evenly, the same from both sides of an edge.
+fn inside(at: vec3<f32>, bits: f32) -> f32 {
+    let b = u32(round(bits));
+    let corners = vec3<f32>((vec3<u32>(b) >> vec3<u32>(0u, 1u, 2u)) & vec3<u32>(1u));
+    let middles = vec3<f32>((vec3<u32>(b) >> vec3<u32>(3u, 4u, 5u)) & vec3<u32>(1u));
+    if (at.x > 0.5) { return dot(vec3<f32>(at.x * 2.0 - 1.0, at.y * 2.0, at.z * 2.0), vec3<f32>(corners.x, middles.x, middles.z)); }
+    if (at.y > 0.5) { return dot(vec3<f32>(at.y * 2.0 - 1.0, at.x * 2.0, at.z * 2.0), vec3<f32>(corners.y, middles.x, middles.y)); }
+    if (at.z > 0.5) { return dot(vec3<f32>(at.z * 2.0 - 1.0, at.x * 2.0, at.y * 2.0), vec3<f32>(corners.z, middles.z, middles.y)); }
+    return dot(vec3<f32>(1.0) - 2.0 * at.zxy, middles);
+}
+
+fn sample_stage(st: u32, tc: vec4<f32>, tex: texture_2d<f32>, samp: sampler, use_stoch: bool, corner: vec3<f32>) -> vec4<f32> {
     let mode = (cb.ctl.y >> (st * 5u)) & 31u;
     if (mode == 0u) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
     if (mode == 1u || mode == 2u) {
@@ -163,7 +182,7 @@ fn sample_stage(st: u32, tc: vec4<f32>, tex: texture_2d<f32>, samp: sampler, use
             let stoch_ok = use_stoch && ((cb.misc.w >> (16u + st)) & 1u) != 0u && cb.opts.z > 0.001;
             let c = select(
                 textureSample(tex, samp, uv),
-                sample_stochastic(uv, tex, samp, cb.opts.z),
+                sample_stochastic(uv, tex, samp, cb.look[st], cb.opts.z * smoothstep(0.0, 0.5, inside(corner, tc.z))),
                 stoch_ok,
             );
             return vec4<f32>(c.rgb, select(c.a, 1.0, cb.tsz[st].w > 0.5));
@@ -186,10 +205,10 @@ fn sample_stage(st: u32, tc: vec4<f32>, tex: texture_2d<f32>, samp: sampler, use
 fn fs_main(i: PSI) -> @location(0) vec4<f32> {
     let use_stoch = i.p.w < 0.65; // perspective 3D geometry only (1/w < 0.65 => w > 1.54)
     var t: array<vec4<f32>, 4>;
-    t[0] = sample_stage(0u, i.t0, T0, S0, use_stoch);
-    t[1] = sample_stage(1u, i.t1, T1, S1, use_stoch);
-    t[2] = sample_stage(2u, i.t2, T2, S2, use_stoch);
-    t[3] = sample_stage(3u, i.t3, T3, S3, use_stoch);
+    t[0] = sample_stage(0u, i.t0, T0, S0, use_stoch, i.corner);
+    t[1] = sample_stage(1u, i.t1, T1, S1, use_stoch, i.corner);
+    t[2] = sample_stage(2u, i.t2, T2, S2, use_stoch, i.corner);
+    t[3] = sample_stage(3u, i.t3, T3, S3, use_stoch, i.corner);
 
     // Clip-plane discard (mode 5)
     for (var st: u32 = 0u; st < 4u; st = st + 1u) {
