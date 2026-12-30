@@ -1,0 +1,9 @@
+[package]
+name = "hp2-audio"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+cpal.workspace = true
+log.workspace = true

@@ -51,3 +51,11 @@ port/saves/
 port/shadercache/
 port/hpcos.toml
 port/debug.env
+
+# Linux/Rust port: build trees, run-time state
+/build-linux*/
+/saves/
+/rust/target/
+/xbox_kernel.log
+/rust/**/xbox_kernel.log
+/.maestro-traces/

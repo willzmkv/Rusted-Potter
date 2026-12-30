@@ -1,0 +1,539 @@
+use serde::{Deserialize, Serialize};
+use std::env;
+use std::fs;
+use std::io;
+use std::path::Path;
+
+pub const PAD_INPUTS: usize = 16;
+pub const KEY_BINDS: usize = PAD_INPUTS + 8;
+
+pub const PAD_INPUT_NAMES: [&str; PAD_INPUTS] = [
+    "A", "B", "X", "Y", "Black", "White", "LT", "RT", "Up", "Down", "Left", "Right", "Start",
+    "Back", "LThumb", "RThumb",
+];
+
+pub const KEY_BIND_NAMES: [&str; KEY_BINDS] = [
+    "A",
+    "B",
+    "X",
+    "Y",
+    "Black",
+    "White",
+    "LT",
+    "RT",
+    "D-pad up",
+    "D-pad down",
+    "D-pad left",
+    "D-pad right",
+    "Start",
+    "Back",
+    "Left stick click",
+    "Right stick click",
+    "Move forward",
+    "Move back",
+    "Move left",
+    "Move right",
+    "Camera up",
+    "Camera down",
+    "Camera left",
+    "Camera right",
+];
+
+/// Default key bindings using Windows VK codes so `hpcos.toml` stays compatible with Windows builds.
+pub const DEFAULT_KEYS: [u32; KEY_BINDS] = [
+    0x20, 'E' as u32, 0x01, 0x02, 'R' as u32, 'Q' as u32, 0x10, 0x11,
+    '1' as u32, '2' as u32, '3' as u32, '4' as u32, 0x1B, 0x09, 'C' as u32, 0x04,
+    'W' as u32, 'S' as u32, 'A' as u32, 'D' as u32,
+    0x26, 0x28, 0x25, 0x27,
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum DisplayMode {
+    #[default]
+    Windowed,
+    Borderless,
+    Fullscreen,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum AspectMode {
+    #[default]
+    Standard,
+    Wide,
+    Ultrawide,
+    SuperWide,
+    Stretch,
+}
+
+impl AspectMode {
+    pub fn ratio(self, window_w: u32, window_h: u32) -> f32 {
+        match self {
+            AspectMode::Standard => 4.0 / 3.0,
+            AspectMode::Wide => 16.0 / 9.0,
+            AspectMode::Ultrawide => 21.0 / 9.0,
+            AspectMode::SuperWide => 32.0 / 9.0,
+            AspectMode::Stretch => {
+                if window_h == 0 {
+                    16.0 / 9.0
+                } else {
+                    window_w as f32 / window_h as f32
+                }
+            }
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            AspectMode::Standard => "4:3",
+            AspectMode::Wide => "16:9",
+            AspectMode::Ultrawide => "21:9 (Ultrawide)",
+            AspectMode::SuperWide => "32:9 (Super Ultrawide)",
+            AspectMode::Stretch => "Stretch",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum AaMode {
+    #[default]
+    Off,
+    Fxaa,
+    Smaa,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum UpscalerMode {
+    #[default]
+    Off,
+    Fsr1,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ColorBlindMode {
+    #[default]
+    Off,
+    Protanopia,
+    Deuteranopia,
+    Tritanopia,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum MoveMode {
+    SlowWalk,
+    Walk,
+    #[default]
+    Run,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum UiScale {
+    Smaller,
+    #[default]
+    Standard,
+    Larger,
+}
+
+impl UiScale {
+    pub const ALL: [UiScale; 3] = [UiScale::Smaller, UiScale::Standard, UiScale::Larger];
+
+    /// Mirrors HPEngine's whole-step Interface Size: `Smaller` collapses to `Standard` below 960px tall.
+    pub fn factor(self, window_height: u32) -> f32 {
+        match self {
+            UiScale::Smaller if window_height >= 960 => 0.875,
+            UiScale::Smaller | UiScale::Standard => 1.0,
+            UiScale::Larger => 1.25,
+        }
+    }
+
+    pub fn smaller_available(window_height: u32) -> bool {
+        window_height >= 960
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum UiLanguage {
+    #[default]
+    En,
+    PtBr,
+}
+
+impl UiLanguage {
+    pub const ALL: [UiLanguage; 2] = [UiLanguage::En, UiLanguage::PtBr];
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub display_mode: DisplayMode,
+    pub width: u32,
+    pub height: u32,
+    pub aspect: AspectMode,
+    pub internal_height: u32,
+    pub render_percent: u32,
+    pub render_max_height: u32,
+    pub brightness: u32,
+    pub contrast: u32,
+    pub fps_counter: bool,
+    pub bloom: bool,
+    pub bloom_strength: u32,
+    pub sharpen: u32,
+    pub saturation: u32,
+    pub vibrance: u32,
+    pub warmth: u32,
+    pub vignette: u32,
+    pub grain: u32,
+    pub fov: u32,
+    pub vsync: bool,
+    pub aniso: u32,
+    pub msaa: u32,
+    pub smaa: bool,
+    pub aa_mode: AaMode,
+    pub upscaler: UpscalerMode,
+    pub internal_scale: u32,
+    pub stochastic_tiling: bool,
+    pub stochastic_strength: u32,
+    pub controller: bool,
+    pub background_pad: bool,
+    pub intro_skip: bool,
+    pub cutscene_skip: bool,
+    pub colorblind: ColorBlindMode,
+    pub colorblind_strength: u32,
+    pub speakers: u32,
+    pub kbm: bool,
+    pub mouse_capture: bool,
+    pub show_prompts: bool,
+    pub prompt_auto_switch: bool,
+    pub mouse_sensitivity: u32,
+    pub mouse_invert_y: bool,
+    pub move_mode: MoveMode,
+    pub deadzone_left: u32,
+    pub deadzone_right: u32,
+    pub sensitivity_left: u32,
+    pub sensitivity_right: u32,
+    pub invert_x: bool,
+    pub invert_y: bool,
+    pub vibration: bool,
+    pub vibration_strength: u32,
+    pub pad_map: [u32; PAD_INPUTS],
+    pub keys: [u32; KEY_BINDS],
+    pub ui_scale: UiScale,
+    pub ui_language: UiLanguage,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            display_mode: DisplayMode::Windowed,
+            width: 1280,
+            height: 720,
+            aspect: AspectMode::Standard,
+            internal_height: 0,
+            render_percent: 100,
+            render_max_height: 1080,
+            brightness: 50,
+            contrast: 50,
+            fps_counter: false,
+            bloom: false,
+            bloom_strength: 40,
+            sharpen: 0,
+            saturation: 100,
+            vibrance: 0,
+            warmth: 50,
+            vignette: 0,
+            grain: 0,
+            fov: 100,
+            vsync: true,
+            aniso: 0,
+            msaa: 0,
+            smaa: false,
+            aa_mode: AaMode::Off,
+            upscaler: UpscalerMode::Off,
+            internal_scale: 2,
+            stochastic_tiling: false,
+            stochastic_strength: 65,
+            controller: true,
+            background_pad: true,
+            intro_skip: true,
+            cutscene_skip: true,
+            colorblind: ColorBlindMode::Off,
+            colorblind_strength: 100,
+            speakers: 2,
+            kbm: true,
+            mouse_capture: true,
+            show_prompts: true,
+            prompt_auto_switch: true,
+            mouse_sensitivity: 50,
+            mouse_invert_y: false,
+            move_mode: MoveMode::Run,
+            deadzone_left: 10,
+            deadzone_right: 10,
+            sensitivity_left: 100,
+            sensitivity_right: 100,
+            invert_x: false,
+            invert_y: false,
+            vibration: true,
+            vibration_strength: 100,
+            pad_map: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+            keys: DEFAULT_KEYS,
+            ui_scale: UiScale::Standard,
+            ui_language: UiLanguage::En,
+        }
+    }
+}
+
+impl Settings {
+    pub fn load_from(path: &Path) -> Self {
+        let mut s = fs::read_to_string(path)
+            .ok()
+            .and_then(|txt| toml::from_str::<Settings>(&txt).ok())
+            .unwrap_or_default();
+        s.apply_env_overrides(|k| env::var(k).ok());
+        s.clamp();
+        s
+    }
+
+    pub fn save_to(&self, path: &Path) -> io::Result<()> {
+        let mut copy = self.clone();
+        copy.clamp();
+        let text = toml::to_string_pretty(&copy)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)?;
+            }
+        }
+        fs::write(path, text)
+    }
+
+    pub fn apply_env_overrides<F: Fn(&str) -> Option<String>>(&mut self, get: F) {
+        if let Some(v) = get("RECOMP_DISPLAY_MODE") {
+            match v.to_ascii_lowercase().as_str() {
+                "windowed" | "0" => self.display_mode = DisplayMode::Windowed,
+                "borderless" | "1" => self.display_mode = DisplayMode::Borderless,
+                "fullscreen" | "2" => self.display_mode = DisplayMode::Fullscreen,
+                _ => {}
+            }
+        }
+        if let Some(v) = get("RECOMP_WINDOW_SIZE") {
+            if let Some((w, h)) = v.split_once('x').or_else(|| v.split_once('X')) {
+                if let (Ok(w), Ok(h)) = (w.trim().parse::<u32>(), h.trim().parse::<u32>()) {
+                    self.width = w;
+                    self.height = h;
+                }
+            }
+        }
+        if let Some(v) = get("RECOMP_ASPECT") {
+            match v.to_ascii_lowercase().as_str() {
+                "standard" | "4:3" | "0" => self.aspect = AspectMode::Standard,
+                "wide" | "16:9" | "1" => self.aspect = AspectMode::Wide,
+                "ultrawide" | "21:9" => self.aspect = AspectMode::Ultrawide,
+                "superwide" | "32:9" => self.aspect = AspectMode::SuperWide,
+                "stretch" | "2" => self.aspect = AspectMode::Stretch,
+                _ => {}
+            }
+        }
+        if let Some(v) = get("RECOMP_GPU_SCALE") {
+            if let Ok(sc) = v.parse::<u32>() {
+                self.internal_scale = sc;
+            }
+        }
+        if let Some(v) = get("RECOMP_ANISO") {
+            if let Ok(a) = v.parse::<u32>() {
+                self.aniso = a;
+            }
+        }
+        if let Some(v) = get("RECOMP_MSAA") {
+            if let Ok(m) = v.parse::<u32>() {
+                self.msaa = m;
+            }
+        }
+        if let Some(v) = get("RECOMP_AA") {
+            match v.to_ascii_lowercase().as_str() {
+                "off" | "0" => self.aa_mode = AaMode::Off,
+                "fxaa" | "1" => self.aa_mode = AaMode::Fxaa,
+                "smaa" | "2" => self.aa_mode = AaMode::Smaa,
+                _ => {}
+            }
+        }
+        if let Some(v) = get("RECOMP_UPSCALER") {
+            match v.to_ascii_lowercase().as_str() {
+                "off" | "0" => self.upscaler = UpscalerMode::Off,
+                "fsr" | "fsr1" | "1" => self.upscaler = UpscalerMode::Fsr1,
+                _ => {}
+            }
+        }
+        if let Some(v) = get("RECOMP_STOCHASTIC") {
+            self.stochastic_tiling = v != "0" && !v.eq_ignore_ascii_case("false");
+        }
+        if let Some(v) = get("RECOMP_VSYNC") {
+            self.vsync = v != "0" && !v.eq_ignore_ascii_case("false");
+        }
+        if let Some(v) = get("RECOMP_SPEAKERS") {
+            if let Ok(ch) = v.parse::<u32>() {
+                self.speakers = if ch >= 6 { 6 } else { 2 };
+            }
+        }
+        if let Some(v) = get("RECOMP_INTERNAL_HEIGHT") {
+            if let Ok(h) = v.parse::<u32>() {
+                self.internal_height = h;
+            }
+        }
+    }
+
+    pub fn clamp(&mut self) {
+        self.brightness = self.brightness.min(100);
+        self.contrast = self.contrast.min(100);
+        self.bloom_strength = self.bloom_strength.min(100);
+        self.sharpen = self.sharpen.min(100);
+        self.saturation = self.saturation.min(200);
+        self.vibrance = self.vibrance.min(100);
+        self.warmth = self.warmth.min(100);
+        self.vignette = self.vignette.min(100);
+        self.grain = self.grain.min(100);
+        self.fov = self.fov.clamp(80, 130);
+        self.internal_scale = self.internal_scale.clamp(1, 4);
+        self.aniso = match self.aniso {
+            0 | 1 => 0,
+            2 => 2,
+            3..=4 => 4,
+            5..=8 => 8,
+            _ => 16,
+        };
+        self.msaa = match self.msaa {
+            0 | 1 => 0,
+            2..=3 => 2,
+            _ => 4,
+        };
+        if self.smaa && self.aa_mode == AaMode::Off {
+            self.aa_mode = AaMode::Smaa;
+        }
+        self.stochastic_strength = self.stochastic_strength.min(100);
+        self.mouse_sensitivity = self.mouse_sensitivity.clamp(1, 100);
+        self.deadzone_left = self.deadzone_left.min(90);
+        self.deadzone_right = self.deadzone_right.min(90);
+        self.sensitivity_left = self.sensitivity_left.clamp(10, 300);
+        self.sensitivity_right = self.sensitivity_right.clamp(10, 300);
+        self.vibration_strength = self.vibration_strength.min(200);
+        self.colorblind_strength = self.colorblind_strength.min(100);
+        self.speakers = if self.speakers >= 6 { 6 } else { 2 };
+        for slot in &mut self.pad_map {
+            *slot = (*slot).min((PAD_INPUTS - 1) as u32);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Page {
+    Graphics,
+    Audio,
+    Controls,
+    Gameplay,
+    Accessibility,
+    System,
+}
+
+impl Page {
+    pub const ALL: [Page; 6] = [
+        Page::Graphics,
+        Page::Audio,
+        Page::Controls,
+        Page::Gameplay,
+        Page::Accessibility,
+        Page::System,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Page::Graphics => "Video",
+            Page::Audio => "Audio",
+            Page::Controls => "Controls",
+            Page::Gameplay => "Gameplay",
+            Page::Accessibility => "Accessibility",
+            Page::System => "System",
+        }
+    }
+
+    pub fn title_pt(self) -> &'static str {
+        match self {
+            Page::Graphics => "Vídeo",
+            Page::Audio => "Áudio",
+            Page::Controls => "Controles",
+            Page::Gameplay => "Jogabilidade",
+            Page::Accessibility => "Acessibilidade",
+            Page::System => "Sistema",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roundtrip_toml() {
+        let mut s = Settings::default();
+        s.width = 1920;
+        s.height = 1080;
+        s.speakers = 6;
+        s.aspect = AspectMode::Standard;
+        let encoded = toml::to_string_pretty(&s).unwrap();
+        let decoded: Settings = toml::from_str(&encoded).unwrap();
+        assert_eq!(s, decoded);
+    }
+
+    #[test]
+    fn env_overrides_and_clamp() {
+        let mut s = Settings::default();
+        s.fov = 999;
+        s.speakers = 4;
+        s.apply_env_overrides(|k| match k {
+            "RECOMP_WINDOW_SIZE" => Some("2560x1440".into()),
+            "RECOMP_VSYNC" => Some("0".into()),
+            "RECOMP_ASPECT" => Some("4:3".into()),
+            _ => None,
+        });
+        s.clamp();
+        assert_eq!((s.width, s.height), (2560, 1440));
+        assert!(!s.vsync);
+        assert_eq!(s.aspect, AspectMode::Standard);
+        assert_eq!(s.fov, 130);
+        assert_eq!(s.speakers, 2);
+        s.apply_env_overrides(|k| match k {
+            "RECOMP_ASPECT" => Some("21:9".into()),
+            "RECOMP_ANISO" => Some("16".into()),
+            "RECOMP_MSAA" => Some("4".into()),
+            "RECOMP_AA" => Some("fxaa".into()),
+            "RECOMP_UPSCALER" => Some("fsr1".into()),
+            "RECOMP_STOCHASTIC" => Some("1".into()),
+            "RECOMP_GPU_SCALE" => Some("3".into()),
+            _ => None,
+        });
+        s.clamp();
+        assert_eq!(s.aspect, AspectMode::Ultrawide);
+        assert_eq!((s.aniso, s.msaa, s.internal_scale), (16, 4, 3));
+        assert_eq!(s.aa_mode, AaMode::Fxaa);
+        assert_eq!(s.upscaler, UpscalerMode::Fsr1);
+        assert!(s.stochastic_tiling);
+    }
+
+    #[test]
+    fn old_toml_without_ui_fields_loads_defaults() {
+        let legacy = "display_mode = \"borderless\"\nwidth = 2560\nheight = 1440\n";
+        let decoded: Settings = toml::from_str(legacy).unwrap();
+        assert_eq!(decoded.ui_scale, UiScale::Standard);
+        assert_eq!(decoded.ui_language, UiLanguage::En);
+        assert_eq!(UiScale::Smaller.factor(720), 1.0);
+        assert!(!UiScale::smaller_available(720));
+        assert!(UiScale::smaller_available(1080));
+        assert!((UiScale::Smaller.factor(1440) - 0.875).abs() < 1e-4);
+        assert!((UiScale::Larger.factor(720) - 1.25).abs() < 1e-4);
+    }
+}

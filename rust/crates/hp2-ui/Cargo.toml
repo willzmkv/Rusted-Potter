@@ -1,0 +1,17 @@
+[package]
+name = "hp2-ui"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+egui.workspace = true
+egui-wgpu.workspace = true
+egui-winit.workspace = true
+hp2-config.workspace = true
+hp2-input.workspace = true
+wgpu.workspace = true
+winit.workspace = true
+
+[dev-dependencies]
+pollster.workspace = true

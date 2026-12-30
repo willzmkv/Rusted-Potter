@@ -38,6 +38,7 @@
 #include "nv2a_vsh_interp.h"
 #include "nv2a_combiner.h"
 #include "nv2a_gpu.h"
+#include <time.h>
 #if defined(_WIN32)
 #include <windows.h>
 #define NV_TLS __declspec(thread)
@@ -673,6 +674,11 @@ static void raster_triangle(const float a[2], const float b[2],
                             const float c[2], uint32_t argb,
                             const float uv[3][2]);
 
+static int edge_top_left(float dx, float dy)
+{
+    return (dy < 0.0f) || (dy == 0.0f && dx > 0.0f);
+}
+
 static int s_use_gpu;
 static void gpu_state(Nv2aGpuState *g);
 
@@ -1236,6 +1242,26 @@ static void put_pixel(uint8_t *mem, uint32_t bpp, int x, int y, uint32_t argb)
         }
         blend_factor(s_gpu.blend_sfactor, sc, dc, sf);
         blend_factor(s_gpu.blend_dfactor, sc, dc, df);
+        {
+            static int btrace = -1;
+            static uint64_t bseen[32];
+            static int bn;
+            if (btrace < 0) btrace = getenv("RECOMP_BLEND_TRACE") != NULL;
+            if (btrace) {
+                uint64_t sig = ((uint64_t)s_gpu.blend_sfactor << 48)
+                             | ((uint64_t)s_gpu.blend_dfactor << 32)
+                             | ((uint64_t)(s_gpu.blend_equation & 0xFFFF) << 16)
+                             | (s_gpu.color_mask & 0xFFFF);
+                int i;
+                for (i = 0; i < bn && bseen[i] != sig; i++) {}
+                if (i == bn && bn < 32) {
+                    bseen[bn++] = sig;
+                    fprintf(stderr, "[BLEND] sf=0x%04X df=0x%04X eq=0x%04X mask=0x%08X bcol=0x%08X sample_argb=0x%08X\n",
+                            s_gpu.blend_sfactor, s_gpu.blend_dfactor, s_gpu.blend_equation,
+                            s_gpu.color_mask, s_gpu.blend_color, argb);
+                }
+            }
+        }
         for (k = 0; k < 4; k++) {
             float a = sc[k] * sf[k], b = dc[k] * df[k];
             switch (s_gpu.blend_equation) {
@@ -1314,34 +1340,35 @@ static void raster_triangle(const float a[2], const float b[2],
         return;
     }
 
-    for (y = miny; y < maxy; y++) {
-        for (x = minx; x < maxx; x++) {
-            float px = (float)x + 0.5f, py = (float)y + 0.5f;
-            float w0 = (b[0] - a[0]) * (py - a[1]) - (b[1] - a[1]) * (px - a[0]);
-            float w1 = (c[0] - b[0]) * (py - b[1]) - (c[1] - b[1]) * (px - b[0]);
-            float w2 = (a[0] - c[0]) * (py - c[1]) - (a[1] - c[1]) * (px - c[0]);
-            if (!((w0 >= 0 && w1 >= 0 && w2 >= 0)
-               || (w0 <= 0 && w1 <= 0 && w2 <= 0)))
-                continue;
-            if (textured) {
-                /* Barycentric, straight from the edge functions already
-                 * computed: w1 is the area opposite a, w2 opposite b, w0
-                 * opposite c, and the three sum to the whole triangle.
-                 *
-                 * No perspective divide. These are screen-space vertices with
-                 * no w to divide by -- which is exactly the case a full-screen
-                 * pass is, and the only case that reaches here. */
-                uint32_t texel;
-                float su = (w1 * uv[0][0] + w2 * uv[1][0] + w0 * uv[2][0]) / area;
-                float sv = (w1 * uv[0][1] + w2 * uv[1][1] + w0 * uv[2][1]) / area;
-                if (su < 0.0f) su = 0.0f;
-                if (sv < 0.0f) sv = 0.0f;
-                if (sample_texture((uint32_t)su, (uint32_t)sv, &texel)) {
-                    put_pixel(mem, bpp, x, y, texel);
+    {
+        float sgn = area >= 0.0f ? 1.0f : -1.0f;
+        int tl0 = edge_top_left((b[0] - a[0]) * sgn, (b[1] - a[1]) * sgn);
+        int tl1 = edge_top_left((c[0] - b[0]) * sgn, (c[1] - b[1]) * sgn);
+        int tl2 = edge_top_left((a[0] - c[0]) * sgn, (a[1] - c[1]) * sgn);
+        for (y = miny; y < maxy; y++) {
+            for (x = minx; x < maxx; x++) {
+                float px = (float)x + 0.5f, py = (float)y + 0.5f;
+                float w0 = (b[0] - a[0]) * (py - a[1]) - (b[1] - a[1]) * (px - a[0]);
+                float w1 = (c[0] - b[0]) * (py - b[1]) - (c[1] - b[1]) * (px - b[0]);
+                float w2 = (a[0] - c[0]) * (py - c[1]) - (a[1] - c[1]) * (px - c[0]);
+                float nw0 = w0 * sgn, nw1 = w1 * sgn, nw2 = w2 * sgn;
+                if (!((nw0 > 0.0f || (nw0 == 0.0f && tl0))
+                   && (nw1 > 0.0f || (nw1 == 0.0f && tl1))
+                   && (nw2 > 0.0f || (nw2 == 0.0f && tl2))))
                     continue;
+                if (textured) {
+                    uint32_t texel;
+                    float su = (w1 * uv[0][0] + w2 * uv[1][0] + w0 * uv[2][0]) / area;
+                    float sv = (w1 * uv[0][1] + w2 * uv[1][1] + w0 * uv[2][1]) / area;
+                    if (su < 0.0f) su = 0.0f;
+                    if (sv < 0.0f) sv = 0.0f;
+                    if (sample_texture((uint32_t)su, (uint32_t)sv, &texel)) {
+                        put_pixel(mem, bpp, x, y, texel);
+                        continue;
+                    }
                 }
+                put_pixel(mem, bpp, x, y, argb);
             }
-            put_pixel(mem, bpp, x, y, argb);
         }
     }
     s_gpu.tris_drawn++;
@@ -1842,6 +1869,13 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
 {
     const float *a = T->a, *b = T->b, *c = T->c;
     const Nv2aVshOutput *va = T->va, *vb = T->vb, *vc = T->vc;
+    float sgn = T->inv_area >= 0.0f ? 1.0f : -1.0f;
+    float e0x = (b[0] - a[0]) * sgn, e0y = (b[1] - a[1]) * sgn;
+    float e1x = (c[0] - b[0]) * sgn, e1y = (c[1] - b[1]) * sgn;
+    float e2x = (a[0] - c[0]) * sgn, e2y = (a[1] - c[1]) * sgn;
+    int tl0 = edge_top_left(e0x, e0y);
+    int tl1 = edge_top_left(e1x, e1y);
+    int tl2 = edge_top_left(e2x, e2y);
     int x, y, k;
 
     for (y = y0; y < T->maxy; y += step) {
@@ -1850,10 +1884,12 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
             float w0 = (b[0] - a[0]) * (py - a[1]) - (b[1] - a[1]) * (px - a[0]);
             float w1 = (c[0] - b[0]) * (py - b[1]) - (c[1] - b[1]) * (px - b[0]);
             float w2 = (a[0] - c[0]) * (py - c[1]) - (a[1] - c[1]) * (px - c[0]);
+            float nw0 = w0 * sgn, nw1 = w1 * sgn, nw2 = w2 * sgn;
             float l0, l1, l2, z, col[4], pw;
             uint32_t argb;
-            if (!((w0 >= 0 && w1 >= 0 && w2 >= 0)
-               || (w0 <= 0 && w1 <= 0 && w2 <= 0)))
+            if (!((nw0 > 0.0f || (nw0 == 0.0f && tl0))
+               && (nw1 > 0.0f || (nw1 == 0.0f && tl1))
+               && (nw2 > 0.0f || (nw2 == 0.0f && tl2))))
                 continue;
             /* w1 is opposite a, w2 opposite b, w0 opposite c. */
             l0 = w1 * T->inv_area; l1 = w2 * T->inv_area; l2 = w0 * T->inv_area;
@@ -2217,48 +2253,139 @@ static void raster_xf_clipped(const Nv2aVshOutput *a, const Nv2aVshOutput *b,
  * scene, which have to cover the 16:9 image), and anything drawn into a
  * surface that is not 4:3 and display-sized (render-to-texture). */
 static int s_ws = -1;
+static float s_ws_scale = 0.75f;
+
+void nv2a_set_aspect(float aspect)
+{
+    if (aspect > 1.4f) {
+        s_ws = 1;
+        s_ws_scale = (4.0f / 3.0f) / aspect;
+    } else {
+        s_ws = 0;
+        s_ws_scale = 1.0f;
+    }
+}
 
 static int ws_enabled(void)
 {
     if (s_ws < 0) {
         const char *a = getenv("RECOMP_ASPECT");
-        s_ws = a && !strcmp(a, "16:9");
+        if (!a) {
+            s_ws = 0;
+        } else if (!strcmp(a, "16:9") || !strcmp(a, "wide") || !strcmp(a, "1")) {
+            nv2a_set_aspect(16.0f / 9.0f);
+        } else if (!strcmp(a, "21:9") || !strcmp(a, "ultrawide")) {
+            nv2a_set_aspect(21.0f / 9.0f);
+        } else if (!strcmp(a, "32:9") || !strcmp(a, "superwide")) {
+            nv2a_set_aspect(32.0f / 9.0f);
+        } else {
+            s_ws = 0;
+        }
     }
     return s_ws;
 }
 
-/* The squeeze centre for this batch, or a negative value to leave it as is. */
-static float ws_centre(float lo_x, float hi_x)
+/* The squeeze anchor for a 2D batch, or negative to leave it as is.
+ * Corner HUD clusters anchor to their nearest edge (left/right) so 16:9, 21:9
+ * and 32:9 keep the console HUD at the screen edges instead of a 4:3 centre box;
+ * centred menus/options stay anchored to the middle so label/value columns stay paired. */
+/* Track which 10px vertical bands held any centred 2D quad (x in [0.40w..0.60w])
+ * on the previous frame (modal dialogs, tutorial text, Title copyright, subtitles,
+ * Options rows). Rows with centred content stay anchored to centre so multi-draw
+ * text never splits across screen edges, while corner HUD rows pin to left/right. */
+#define WS_ROW_BINS 48
+static uint8_t s_ws_row_mid_prev[WS_ROW_BINS];
+static uint8_t s_ws_row_mid_cur[WS_ROW_BINS];
+/* When a frame draws HP2's tiled 4:3 backdrop strips (Title, Legal, Loading,
+ * New Game, Options), keep the whole screen's 2D layout inside the centred 4:3 box. */
+static int s_ws_menu_prev;
+static int s_ws_menu_cur;
+
+static int ws_row_is_centred(float lo_y, float hi_y, float y0, float h)
+{
+    int r0, r1, r;
+    if (h <= 0.0f) return 0;
+    r0 = (int)((lo_y - y0) * WS_ROW_BINS / h);
+    r1 = (int)((hi_y - y0) * WS_ROW_BINS / h);
+    if (r0 < 0) r0 = 0;
+    if (r1 >= WS_ROW_BINS) r1 = WS_ROW_BINS - 1;
+    for (r = r0; r <= r1; r++)
+        if (s_ws_row_mid_prev[r]) return 1;
+    return 0;
+}
+
+static void ws_mark_centred_rows(float lo_y, float hi_y, float y0, float h)
+{
+    int r0, r1, r;
+    if (h <= 0.0f) return;
+    r0 = (int)((lo_y - y0) * WS_ROW_BINS / h);
+    r1 = (int)((hi_y - y0) * WS_ROW_BINS / h);
+    if (r0 < 0) r0 = 0;
+    if (r1 >= WS_ROW_BINS) r1 = WS_ROW_BINS - 1;
+    for (r = r0; r <= r1; r++)
+        s_ws_row_mid_cur[r] = 1;
+}
+
+static float ws_anchor(float lo_x, float hi_x, float lo_y, float hi_y)
 {
     float x0 = (float)s_gpu.clip_x, w = (float)s_gpu.clip_w;
+    float y0 = (float)s_gpu.clip_y, h = (float)s_gpu.clip_h;
 
     if (!ws_enabled() || s_gpu.clip_w < 512 || s_gpu.clip_w * 3 != s_gpu.clip_h * 4)
         return -1.0f;
     if (lo_x <= x0 + 1.0f && hi_x >= x0 + w - 1.0f)
         return -1.0f;
+    /* Squeeze HP2's tiled full-screen backdrop strips (0..256, 256..512, 512..640)
+     * as one centred 4:3 frame so Title logo, Legal, Loading and Options artwork
+     * keep their exact original proportions instead of stretching to 16:9/21:9. */
+    if ((lo_x <= x0 + 1.0f && hi_x >= x0 + 255.0f && hi_x <= x0 + 258.0f) ||
+        (lo_x >= x0 + 255.0f && lo_x <= x0 + 258.0f && hi_x >= x0 + 511.0f && hi_x <= x0 + 514.0f) ||
+        (lo_x >= x0 + 511.0f && lo_x <= x0 + 514.0f && hi_x >= x0 + w - 1.0f)) {
+        s_ws_menu_cur = 1;
+        return x0 + w * 0.5f;
+    }
+    if (s_ws_menu_prev)
+        return x0 + w * 0.5f;
+    if (lo_x < x0 + w * 0.60f && hi_x > x0 + w * 0.40f)
+        ws_mark_centred_rows(lo_y, hi_y, y0, h);
+    if ((hi_y <= y0 + h * 0.42f || lo_y >= y0 + h * 0.72f) && !ws_row_is_centred(lo_y, hi_y, y0, h)) {
+        if (lo_x >= x0 + w * 0.58f && hi_x <= x0 + w + 4.0f)
+            return x0 + w;
+        if (lo_x >= x0 - 4.0f && hi_x <= x0 + w * 0.42f)
+            return x0;
+    }
     return x0 + w * 0.5f;
 }
 
-#define WS_SQUEEZE(x, c) ((c) + ((x) - (c)) * 0.75f)
+static float ws_centre(float lo_x, float hi_x)
+{
+    return ws_anchor(lo_x, hi_x, (float)s_gpu.clip_y + (float)s_gpu.clip_h * 0.5f,
+                     (float)s_gpu.clip_y + (float)s_gpu.clip_h * 0.5f);
+}
+
+#define WS_SQUEEZE(x, c) ((c) + ((x) - (c)) * s_ws_scale)
 
 static Nv2aVshOutput s_xf[NV_MAX_INDICES];
 
 /* The 2D squeeze for a program batch: every w is 1 (no perspective). */
 static void ws_squeeze_xf(uint32_t n)
 {
-    float lo, hi, c;
+    float lo, hi, loy, hiy, c;
     uint32_t i;
     int flat = 1;
 
     if (!ws_enabled() || !n)
         return;
     lo = hi = s_xf[0].pos[0];
+    loy = hiy = s_xf[0].pos[1];
     for (i = 0; i < n; i++) {
         if (s_xf[i].pos[0] < lo) lo = s_xf[i].pos[0];
         if (s_xf[i].pos[0] > hi) hi = s_xf[i].pos[0];
+        if (s_xf[i].pos[1] < loy) loy = s_xf[i].pos[1];
+        if (s_xf[i].pos[1] > hiy) hiy = s_xf[i].pos[1];
         if (fabsf(s_xf[i].pos[3] - 1.0f) > 1e-4f) flat = 0;
     }
-    if (flat && (c = ws_centre(lo, hi)) >= 0.0f)
+    if (flat && (c = ws_anchor(lo, hi, loy, hiy)) >= 0.0f)
         for (i = 0; i < n; i++)
             s_xf[i].pos[0] = WS_SQUEEZE(s_xf[i].pos[0], c);
 }
@@ -2266,10 +2393,16 @@ static void ws_squeeze_xf(uint32_t n)
 static int transform_vertex(uint32_t index, Nv2aVshOutput *out)
 {
     float in[NV2A_VSH_INPUTS][4];
-    uint32_t a;
+    uint16_t mask = nv2a_vsh_input_mask();
 
-    for (a = 0; a < NV2A_VSH_INPUTS; a++)
-        fetch_attr(&s_gpu.attr[a], index, in[a]);   /* absent: 0,0,0,1 */
+    for (uint32_t m = mask; m; m &= m - 1) {
+        uint32_t a = (uint32_t)__builtin_ctz(m);
+        if (s_gpu.attr[a].size)
+            fetch_attr(&s_gpu.attr[a], index, in[a]);
+        else {
+            in[a][0] = 0.0f; in[a][1] = 0.0f; in[a][2] = 0.0f; in[a][3] = 1.0f;
+        }
+    }
     return nv2a_vsh_run((const float (*)[4])in, out);
 }
 
@@ -2412,7 +2545,9 @@ static void gpu_state(Nv2aGpuState *g)
     g->alpha_ref = s_gpu.alpha_ref;
     g->fog_color = s_gpu.fog_color;
     g->rc = s_gpu.rc;
-    g->rc_seen = s_gpu.rc_seen && !getenv("RECOMP_NO_COMBINERS");
+    static int no_rc = -1;
+    if (no_rc < 0) no_rc = getenv("RECOMP_NO_COMBINERS") != NULL;
+    g->rc_seen = s_gpu.rc_seen && !no_rc;
     g->clip_plane_mode = s_gpu.clip_plane_mode;
     memcpy(g->tex, s_gpu.texs, sizeof(g->tex));
 }
@@ -2426,67 +2561,94 @@ int nv2a_tex_texel(const Texture *t, uint32_t face_offset, uint32_t u,
 static Nv2aGpuVertex s_gv[NV_MAX_INDICES];
 static uint32_t s_gidx[NV_MAX_INDICES * 6];
 
-/* The batch's primitive as a triangle list over vertices 0..n-1. */
-static uint32_t gpu_triangles(uint32_t n)
+/* The batch's primitive as a triangle list over remapped vertices. */
+static uint32_t gpu_triangles_remapped(uint32_t n, const uint32_t *remap)
 {
     uint32_t i, k = 0;
 
     switch (s_gpu.prim) {
     case NV_PRIM_TRIANGLES:
         for (i = 0; i + 2 < n; i += 3) {
-            s_gidx[k++] = i; s_gidx[k++] = i + 1; s_gidx[k++] = i + 2;
+            s_gidx[k++] = remap[i]; s_gidx[k++] = remap[i + 1]; s_gidx[k++] = remap[i + 2];
         }
         break;
     case NV_PRIM_TRIANGLE_STRIP:
         for (i = 0; i + 2 < n; i++) {
-            /* Every other triangle reversed, so all keep one winding. */
-            if (i & 1) { s_gidx[k++] = i + 1; s_gidx[k++] = i; }
-            else       { s_gidx[k++] = i; s_gidx[k++] = i + 1; }
-            s_gidx[k++] = i + 2;
+            if (i & 1) { s_gidx[k++] = remap[i + 1]; s_gidx[k++] = remap[i]; }
+            else       { s_gidx[k++] = remap[i]; s_gidx[k++] = remap[i + 1]; }
+            s_gidx[k++] = remap[i + 2];
         }
         break;
     case NV_PRIM_TRIANGLE_FAN:
     case NV_PRIM_POLYGON:
         for (i = 1; i + 1 < n; i++) {
-            s_gidx[k++] = 0; s_gidx[k++] = i; s_gidx[k++] = i + 1;
+            s_gidx[k++] = remap[0]; s_gidx[k++] = remap[i]; s_gidx[k++] = remap[i + 1];
         }
         break;
     case NV_PRIM_QUADS:
         for (i = 0; i + 3 < n; i += 4) {
-            s_gidx[k++] = i; s_gidx[k++] = i + 1; s_gidx[k++] = i + 2;
-            s_gidx[k++] = i; s_gidx[k++] = i + 2; s_gidx[k++] = i + 3;
+            s_gidx[k++] = remap[i]; s_gidx[k++] = remap[i + 1]; s_gidx[k++] = remap[i + 2];
+            s_gidx[k++] = remap[i]; s_gidx[k++] = remap[i + 2]; s_gidx[k++] = remap[i + 3];
         }
         break;
     case NV_PRIM_QUAD_STRIP:
         for (i = 0; i + 3 < n; i += 2) {
-            s_gidx[k++] = i; s_gidx[k++] = i + 1; s_gidx[k++] = i + 3;
-            s_gidx[k++] = i; s_gidx[k++] = i + 3; s_gidx[k++] = i + 2;
+            s_gidx[k++] = remap[i]; s_gidx[k++] = remap[i + 1]; s_gidx[k++] = remap[i + 3];
+            s_gidx[k++] = remap[i]; s_gidx[k++] = remap[i + 3]; s_gidx[k++] = remap[i + 2];
         }
         break;
     default:
-        break;                             /* points and lines: not yet */
+        break;
     }
     return k;
 }
 
+extern uint64_t g_prof_pb_us;
+static uint64_t s_prof_fetch_us, s_prof_vsh_us, s_prof_draw_us, s_prof_state_us;
+static uint32_t s_prof_verts, s_prof_batches, s_prof_methods;
+static double prof_now_us(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1e6 + ts.tv_nsec * 1e-3;
+}
+
 static void gpu_batch(void)
 {
-    static int no_vsh = -1;
+    static int no_vsh = -1, cprof = -1;
+    static uint32_t s_remap[NV_MAX_INDICES];
+    static uint32_t s_ht_gen[1024], s_ht_idx[1024], s_ht_slot[1024], s_gen;
     Nv2aGpuState g;
-    uint32_t i, n = s_gpu.idx_count, nidx;
+    uint32_t i, n = s_gpu.idx_count, nv = 0, nidx;
+    double t0 = 0, t1 = 0, t2 = 0;
 
-    if (no_vsh < 0)
-        no_vsh = getenv("RECOMP_NO_VSH") != NULL;
-    if (n < 3)
+    if (no_vsh < 0) no_vsh = getenv("RECOMP_NO_VSH") != NULL;
+    if (cprof < 0) cprof = getenv("HP2_CPROF") != NULL;
+    if (n < 3 || !s_gpu.prim || s_gpu.prim > NV_PRIM_QUAD_STRIP)
         return;
+    if (cprof) t0 = prof_now_us();
     if ((s_gpu.xf_mode & 3) == 2 && !no_vsh) {
-        for (i = 0; i < n; i++)
-            if (!transform_vertex(s_gpu.idx[i], &s_xf[i]))
-                return;                                /* no program loaded */
-        s_gpu.batches_program++;
-        s_gpu.verts_program += n;
-        ws_squeeze_xf(n);
+        int use_ws = ws_enabled();
+        s_gen++;
+        if (s_gen == 0) { memset(s_ht_gen, 0, sizeof s_ht_gen); s_gen = 1; }
         for (i = 0; i < n; i++) {
+            uint32_t vi = s_gpu.idx[i];
+            uint32_t h = (vi ^ (vi >> 7) ^ (vi >> 13)) & 1023u;
+            if (s_ht_gen[h] == s_gen && s_ht_idx[h] == vi) {
+                s_remap[i] = s_ht_slot[h];
+                continue;
+            }
+            if (!transform_vertex(vi, &s_xf[nv]))
+                return;                                /* no program loaded */
+            s_ht_gen[h] = s_gen;
+            s_ht_idx[h] = vi;
+            s_ht_slot[h] = nv;
+            s_remap[i] = nv++;
+        }
+        if (cprof) { t1 = prof_now_us(); s_prof_vsh_us += (uint64_t)(t1 - t0); s_prof_verts += nv; s_prof_batches++; }
+        s_gpu.batches_program++;
+        s_gpu.verts_program += nv;
+        if (use_ws) ws_squeeze_xf(nv);
+        for (i = 0; i < nv; i++) {
             Nv2aGpuVertex *o = &s_gv[i];
             memcpy(o->pos, s_xf[i].pos, sizeof(o->pos));
             memcpy(o->d0, s_xf[i].d0, sizeof(o->d0));
@@ -2496,7 +2658,7 @@ static void gpu_batch(void)
         }
     } else {
         float zmax = ((s_gpu.format >> 4) & 0xF) == 1 ? 65535.0f : 16777215.0f;
-        float lo = 0, hi = 0, c = -1.0f, p[4];
+        float lo = 0, hi = 0, loy = 0, hiy = 0, c = -1.0f, p[4];
         if (!batch_is_screen_space()) {
             s_gpu.batches_untransformed++;
             return;
@@ -2504,9 +2666,12 @@ static void gpu_batch(void)
         for (i = 0; i < n; i++) {
             Nv2aGpuVertex *o = &s_gv[i];
             uint32_t st;
+            s_remap[i] = i;
             fetch_attr(&s_gpu.attr[0], s_gpu.idx[i], p);
             if (!i || p[0] < lo) lo = p[0];
             if (!i || p[0] > hi) hi = p[0];
+            if (!i || p[1] < loy) loy = p[1];
+            if (!i || p[1] > hiy) hiy = p[1];
             o->pos[0] = p[0];
             o->pos[1] = p[1];
             o->pos[2] = p[2] <= 1.0f ? p[2] * zmax : p[2];
@@ -2519,19 +2684,82 @@ static void gpu_batch(void)
                 fetch_attr(&s_gpu.attr[9 + st], s_gpu.idx[i], o->tex[st]);
             o->fog = 1.0f;
         }
-        if (ws_enabled())
-            c = ws_centre(lo, hi);
-        if (c >= 0.0f)
-            for (i = 0; i < n; i++)
-                s_gv[i].pos[0] = WS_SQUEEZE(s_gv[i].pos[0], c);
+        nv = n;
+        if (ws_enabled()) {
+            /* Cluster nearby quads so corner HUD groups pin to their nearest edge
+             * without splitting centred text sentences (e.g. title copyright) across edges. */
+            uint32_t group = (s_gpu.prim == NV_PRIM_QUADS && (nv % 4) == 0) ? 4
+                           : (s_gpu.prim == NV_PRIM_TRIANGLES && (nv % 6) == 0) ? 6 : 0;
+            uint32_t nq = group ? (nv / group) : 0;
+            int full_w = (lo <= (float)s_gpu.clip_x + 1.0f && hi >= (float)(s_gpu.clip_x + s_gpu.clip_w) - 1.0f);
+            if (group && nq > 1 && nq <= 256 && !full_w) {
+                float qlo[256], qhi[256], qloy[256], qhiy[256];
+                uint16_t par[256];
+                uint32_t q, b;
+                for (q = 0; q < nq; q++) {
+                    uint32_t base = q * group;
+                    float x0 = s_gv[base].pos[0], x1 = x0;
+                    float y0 = s_gv[base].pos[1], y1 = y0;
+                    for (i = 1; i < group; i++) {
+                        float qx = s_gv[base + i].pos[0], qy = s_gv[base + i].pos[1];
+                        if (qx < x0) x0 = qx;
+                        if (qx > x1) x1 = qx;
+                        if (qy < y0) y0 = qy;
+                        if (qy > y1) y1 = qy;
+                    }
+                    qlo[q] = x0; qhi[q] = x1; qloy[q] = y0; qhiy[q] = y1;
+                    par[q] = (uint16_t)q;
+                }
+                for (q = 0; q < nq; q++) {
+                    for (b = q + 1; b < nq; b++) {
+                        if (qlo[q] - 48.0f <= qhi[b] && qhi[q] + 48.0f >= qlo[b] &&
+                            qloy[q] - 28.0f <= qhiy[b] && qhiy[q] + 28.0f >= qloy[b]) {
+                            uint16_t rq = q, rb = b;
+                            while (par[rq] != rq) rq = par[rq];
+                            while (par[rb] != rb) rb = par[rb];
+                            if (rq != rb) par[rb] = rq;
+                        }
+                    }
+                }
+                for (q = 0; q < nq; q++) {
+                    uint16_t rq = (uint16_t)q;
+                    while (par[rq] != rq) rq = par[rq];
+                    if (rq != q) {
+                        if (qlo[q] < qlo[rq]) qlo[rq] = qlo[q];
+                        if (qhi[q] > qhi[rq]) qhi[rq] = qhi[q];
+                        if (qloy[q] < qloy[rq]) qloy[rq] = qloy[q];
+                        if (qhiy[q] > qhiy[rq]) qhiy[rq] = qhiy[q];
+                    }
+                }
+                for (q = 0; q < nq; q++) {
+                    uint16_t rq = (uint16_t)q;
+                    while (par[rq] != rq) rq = par[rq];
+                    c = ws_anchor(qlo[rq], qhi[rq], qloy[rq], qhiy[rq]);
+                    if (c >= 0.0f) {
+                        uint32_t base = q * group;
+                        for (i = 0; i < group; i++)
+                            s_gv[base + i].pos[0] = WS_SQUEEZE(s_gv[base + i].pos[0], c);
+                    }
+                }
+            } else {
+                c = ws_anchor(lo, hi, loy, hiy);
+                if (c >= 0.0f)
+                    for (i = 0; i < nv; i++)
+                        s_gv[i].pos[0] = WS_SQUEEZE(s_gv[i].pos[0], c);
+            }
+        }
+        if (cprof) { t1 = prof_now_us(); s_prof_fetch_us += (uint64_t)(t1 - t0); }
     }
-    nidx = gpu_triangles(n);
+    nidx = gpu_triangles_remapped(n, s_remap);
     if (!nidx)
         return;
+    if (cprof) t2 = prof_now_us();
     gpu_state(&g);
     if (!g.color_base || surface_write_refused(g.color_base, 1, "draw"))
         return;
-    nv2a_gpu_draw(&g, s_gv, n, s_gidx, nidx);
+    if (cprof) { double ts = prof_now_us(); s_prof_state_us += (uint64_t)(ts - t2); t2 = ts; }
+    nv2a_gpu_draw(&g, s_gv, nv, s_gidx, nidx);
+    if (cprof) s_prof_draw_us += (uint64_t)(prof_now_us() - t2);
     s_gpu.tris_drawn += nidx / 3;
     note_drawn();
 }
@@ -2696,15 +2924,14 @@ static void draw_primitive(void)
     if (!s_gpu.prim || !s_gpu.idx_count)
         return;
     s_gpu.draws++;
-    if ((s_gpu.draws % 200) == 0)
-        fprintf(stderr, "  [GPU] draw #%u\n", s_gpu.draws);
     s_gpu.verts += s_gpu.idx_count;
 
-    /* How many batches carry coordinates at all, and what range they span.
-     * A pipeline that decodes perfectly and draws nothing is indistinguishable
-     * from one that never ran, unless the vertices themselves are measured. */
-    {
+    if (!s_use_gpu) {
+        static int verbose = -1;
         float p[4];
+        if (verbose < 0) verbose = getenv("RECOMP_PB_EXEC_VERBOSE") != NULL;
+        if (verbose && (s_gpu.draws % 200) == 0)
+            fprintf(stderr, "  [GPU] draw #%u\n", s_gpu.draws);
         if (fetch_attr(&s_gpu.attr[0], s_gpu.idx[0], p)) {
             if (p[0] != 0.0f || p[1] != 0.0f || p[2] != 0.0f) {
                 s_gpu.nonzero_draws++;
@@ -3190,6 +3417,9 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             fprintf(stderr, "[FTRACE]   m %u:%04X = %08X%c", subch, method,
                     param, 10);
     }
+    static int cprof_m = -1;
+    if (cprof_m < 0) cprof_m = getenv("HP2_CPROF") != NULL;
+    if (cprof_m) s_prof_methods++;
     if (subch == 0 && method >= NV_TEX_FIRST && method <= NV_TEX_LAST) {
         tex_stage_method(method, param);
         return;
@@ -3300,15 +3530,9 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             s_gpu.inline_count = 0;
             s_gpu.imm_count = 0;
         } else {
-            /* Three ways a batch can have arrived, and only one is in use at
-             * a time: vertices completed by SET_VERTEX4F, a payload written
-             * with INLINE_ARRAY, or indices into the title's own arrays. */
-            if (s_gpu.imm_count)
-                draw_immediate();
-            else if (s_gpu.inline_count)
-                draw_inline_array();
-            else
-                draw_primitive();
+            if (s_gpu.imm_count) draw_immediate();
+            else if (s_gpu.inline_count) draw_inline_array();
+            else draw_primitive();
             s_gpu.prim = 0;
             s_gpu.inline_count = 0;
             s_gpu.imm_count = 0;
@@ -3426,8 +3650,21 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
                 }
                 next.QuadPart += period;
             }
+            memcpy(s_ws_row_mid_prev, s_ws_row_mid_cur, sizeof(s_ws_row_mid_prev));
+            memset(s_ws_row_mid_cur, 0, sizeof(s_ws_row_mid_cur));
+            s_ws_menu_prev = s_ws_menu_cur;
+            s_ws_menu_cur = 0;
             if (done)
                 nv2a_gpu_flip(dma_resolve(done));
+            if (s_prof_batches >= 100 && s_gpu.flips % 15 == 0) {
+                fprintf(stderr, "[CPROF] f=%u m=%u pb=%.1fms batches=%u verts=%u vsh=%.1fms fetch=%.1fms state=%.1fms gpu_draw=%.1fms\n",
+                        s_gpu.flips, s_prof_methods, g_prof_pb_us * 1e-3,
+                        s_prof_batches, s_prof_verts,
+                        s_prof_vsh_us * 1e-3, s_prof_fetch_us * 1e-3,
+                        s_prof_state_us * 1e-3, s_prof_draw_us * 1e-3);
+            }
+            s_prof_vsh_us = s_prof_fetch_us = s_prof_draw_us = s_prof_state_us = g_prof_pb_us = 0;
+            s_prof_verts = s_prof_batches = s_prof_methods = 0;
             xbox_FramebufferWindowFlipped();
         } else if (s_gpu.pitch) {
             extern void xbox_FramebufferWindowPresent(uint32_t, uint32_t);

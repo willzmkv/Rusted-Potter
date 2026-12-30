@@ -282,10 +282,15 @@ void xbox_InputInit(void)
     open_controllers();
 }
 
+extern int hp2_input_get_state(uint32_t port, XBOX_INPUT_STATE *pState) __attribute__((weak));
+
 DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
 {
     if (dwPort >= XBOX_MAX_CONTROLLERS || !pState)
         return ERROR_DEVICE_NOT_CONNECTED;
+
+    if (hp2_input_get_state && hp2_input_get_state(dwPort, pState) == 0)
+        return ERROR_SUCCESS;
 
     SDL_GameController *c = g_pads[dwPort];
     if (!c || !SDL_GameControllerGetAttached(c)) {
@@ -357,9 +362,13 @@ DWORD xbox_InputSetState(DWORD dwPort, const XBOX_VIBRATION *pVibration)
     return ERROR_SUCCESS;
 }
 
+extern int hp2_input_is_connected(uint32_t port) __attribute__((weak));
+
 BOOL xbox_InputIsConnected(DWORD dwPort)
 {
     if (dwPort >= XBOX_MAX_CONTROLLERS) return FALSE;
+    if (hp2_input_is_connected && hp2_input_is_connected(dwPort))
+        return TRUE;
     return g_controller_connected[dwPort];
 }
 
@@ -368,7 +377,7 @@ DWORD xbox_InputGetCapabilities(DWORD dwPort, DWORD dwFlags, XBOX_INPUT_CAPABILI
     (void)dwFlags;
     if (dwPort >= XBOX_MAX_CONTROLLERS || !pCaps)
         return ERROR_DEVICE_NOT_CONNECTED;
-    if (!g_pads[dwPort])
+    if (!(hp2_input_is_connected && hp2_input_is_connected(dwPort)) && !g_pads[dwPort])
         return ERROR_DEVICE_NOT_CONNECTED;
 
     memset(pCaps, 0, sizeof(XBOX_INPUT_CAPABILITIES));

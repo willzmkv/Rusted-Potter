@@ -161,12 +161,18 @@ int xa2_get_buffer_size(void)
     return XA2_BUF_SAMPLES;
 }
 
-#else /* !_WIN32 -- POSIX stubs (no audio output yet) */
+#else /* !_WIN32 -- POSIX: forward to Rust hp2-audio (cpal) when linked */
 
-int  xa2_init(void)                                   { return 0; }
-void xa2_shutdown(void)                               {}
-int  xa2_is_active(void)                              { return 0; }
-int  xa2_submit_samples(const int16_t *s, int n)      { (void)s; (void)n; return 0; }
-int  xa2_get_buffer_size(void)                        { return 0; }
+extern int hp2_audio_init(void) __attribute__((weak));
+extern int hp2_audio_is_active(void) __attribute__((weak));
+extern int hp2_audio_submit_samples(const int16_t *samples, int num_samples) __attribute__((weak));
+
+int  xa2_init(void) { return hp2_audio_init ? hp2_audio_init() : 0; }
+void xa2_shutdown(void) {}
+int  xa2_is_active(void) { return hp2_audio_is_active ? hp2_audio_is_active() : 0; }
+int  xa2_submit_samples(const int16_t *s, int n) {
+    return (hp2_audio_submit_samples && s && n > 0) ? hp2_audio_submit_samples(s, n) : 0;
+}
+int  xa2_get_buffer_size(void) { return 256; }
 
 #endif /* _WIN32 */

@@ -1,0 +1,442 @@
+use gilrs::{Axis, Button, Event, Gilrs};
+use hp2_config::{MoveMode, Settings};
+use hp2_ffi::{analog, buttons, XboxGamepad, XboxInputState};
+use std::collections::HashSet;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PromptDevice {
+    #[default]
+    KeyboardMouse,
+    Gamepad,
+}
+
+/// Human-readable short keycap label for a Windows VK code (matching LCS/VCS prompt style).
+pub fn vk_name(vk: u32) -> String {
+    match vk {
+        0 => "-".into(),
+        0x01 => "LMB".into(),
+        0x02 => "RMB".into(),
+        0x04 => "MMB".into(),
+        0x05 => "M4".into(),
+        0x06 => "M5".into(),
+        0x08 => "BKSP".into(),
+        0x09 => "TAB".into(),
+        0x0D => "ENTER".into(),
+        0x10 => "SHIFT".into(),
+        0x11 => "CTRL".into(),
+        0x12 => "ALT".into(),
+        0x1B => "ESC".into(),
+        0x20 => "SPACE".into(),
+        0x25 => "LEFT".into(),
+        0x26 => "UP".into(),
+        0x27 => "RIGHT".into(),
+        0x28 => "DOWN".into(),
+        0x30..=0x39 | 0x41..=0x5A => (vk as u8 as char).to_string(),
+        0x70..=0x7B => format!("F{}", vk - 0x6F),
+        _ => format!("0x{vk:X}"),
+    }
+}
+
+/// Translates raw desktop mouse deltas directly into camera yaw/pitch radians
+/// (matching `MouseAim::consume_look_radians` in `gta-lcs-recomp/src/input/mouse_aim.cpp`).
+#[derive(Default)]
+pub struct MouseAim {
+    accum_dx: f32,
+    accum_dy: f32,
+}
+
+impl MouseAim {
+    pub fn add_delta(&mut self, dx: f32, dy: f32) {
+        self.accum_dx += dx;
+        self.accum_dy += dy;
+    }
+
+    pub fn reset(&mut self) {
+        self.accum_dx = 0.0;
+        self.accum_dy = 0.0;
+    }
+
+    pub fn consume_look_radians(
+        &mut self,
+        in_menu: bool,
+        sensitivity_pct: u32,
+        invert_y: bool,
+    ) -> (f32, f32) {
+        let dx = self.accum_dx;
+        let dy = self.accum_dy;
+        self.accum_dx = 0.0;
+        self.accum_dy = 0.0;
+        if in_menu || (dx.abs() < 0.001 && dy.abs() < 0.001) {
+            return (0.0, 0.0);
+        }
+        const LOOK_RAD_PER_COUNT: f32 = 0.0025;
+        let sens = (sensitivity_pct.clamp(1, 100) as f32) / 50.0;
+        // HP2 chase yaw (0x50C2F4) increases clockwise from above: +dx turns view right.
+        let yaw = dx * (LOOK_RAD_PER_COUNT * sens);
+        let mut pitch = -dy * (LOOK_RAD_PER_COUNT * sens);
+        if invert_y {
+            pitch = -pitch;
+        }
+        (yaw, pitch)
+    }
+}
+
+/// Resolved on-screen prompt badge pairing a logical Xbox control with the active device's label.
+pub fn active_prompt_badges(settings: &Settings, device: PromptDevice) -> Vec<(&'static str, String)> {
+    match device {
+        PromptDevice::KeyboardMouse => vec![
+            ("A", vk_name(settings.keys[0])),
+            ("B", vk_name(settings.keys[1])),
+            ("X", vk_name(settings.keys[2])),
+            ("Y", vk_name(settings.keys[3])),
+            ("Move", format!("{}{}{}{}", vk_name(settings.keys[16]), vk_name(settings.keys[18]), vk_name(settings.keys[17]), vk_name(settings.keys[19]))),
+            ("Cam", if settings.mouse_capture { "MOUSE".into() } else { "ARROWS".into() }),
+            ("Start", vk_name(settings.keys[12])),
+            ("Menu", "F10".into()),
+        ],
+        PromptDevice::Gamepad => vec![
+            ("A", "A".into()),
+            ("B", "B".into()),
+            ("X", "X".into()),
+            ("Y", "Y".into()),
+            ("Move", "LS".into()),
+            ("Cam", "RS".into()),
+            ("Start", "START".into()),
+            ("Menu", "F10".into()),
+        ],
+    }
+}
+
+/// Apply radial deadzone, sensitivity scaling, and clamping to a stick axis pair.
+pub fn shape_stick(raw_x: f32, raw_y: f32, deadzone_pct: u32, sensitivity_pct: u32) -> (i16, i16) {
+    let dz = (deadzone_pct.min(90) as f32) / 100.0;
+    let mag = (raw_x * raw_x + raw_y * raw_y).sqrt();
+    if mag <= dz || mag < f32::EPSILON {
+        return (0, 0);
+    }
+    let norm = ((mag - dz) / (1.0 - dz)).min(1.0);
+    let scaled = (norm * (sensitivity_pct as f32 / 100.0)).min(1.0);
+    let dir_x = raw_x / mag;
+    let dir_y = raw_y / mag;
+    let out_x = (dir_x * scaled * 32767.0).clamp(-32768.0, 32767.0) as i16;
+    let out_y = (dir_y * scaled * 32767.0).clamp(-32768.0, 32767.0) as i16;
+    (out_x, out_y)
+}
+
+fn merge_stick(dst_x: &mut i16, dst_y: &mut i16, ox: i16, oy: i16) {
+    let d_mag = (*dst_x as i32) * (*dst_x as i32) + (*dst_y as i32) * (*dst_y as i32);
+    let o_mag = (ox as i32) * (ox as i32) + (oy as i32) * (oy as i32);
+    if o_mag > d_mag {
+        *dst_x = ox;
+        *dst_y = oy;
+    }
+}
+
+/// Merges two Xbox gamepads (buttons ORed, analog max, furthest stick tilt wins).
+pub fn merge_gamepad(dst: &mut XboxGamepad, src: &XboxGamepad) {
+    dst.buttons |= src.buttons;
+    for i in 0..8 {
+        dst.analog_buttons[i] = dst.analog_buttons[i].max(src.analog_buttons[i]);
+    }
+    merge_stick(&mut dst.thumb_lx, &mut dst.thumb_ly, src.thumb_lx, src.thumb_ly);
+    merge_stick(&mut dst.thumb_rx, &mut dst.thumb_ry, src.thumb_rx, src.thumb_ry);
+}
+
+pub fn scale_rumble(left: u16, right: u16, enabled: bool, strength_pct: u32) -> (u16, u16) {
+    if !enabled || strength_pct == 0 {
+        return (0, 0);
+    }
+    let scale = strength_pct.min(200) as f32 / 100.0;
+    (
+        (left as f32 * scale).min(65535.0) as u16,
+        (right as f32 * scale).min(65535.0) as u16,
+    )
+}
+
+/// Host input aggregator combining `gilrs` gamepads and keyboard/mouse state.
+pub struct InputManager {
+    gilrs: Option<Gilrs>,
+    pressed_vks: HashSet<u32>,
+    mouse_aim: MouseAim,
+    packet: u32,
+    pub one_player: bool,
+    pub active_device: PromptDevice,
+}
+
+impl InputManager {
+    pub fn new(one_player: bool) -> Self {
+        let gilrs = match Gilrs::new() {
+            Ok(g) => {
+                log::info!("[INPUT] gilrs initialized");
+                Some(g)
+            }
+            Err(e) => {
+                log::warn!("[INPUT] gilrs unavailable: {e}");
+                None
+            }
+        };
+        Self {
+            gilrs,
+            pressed_vks: HashSet::new(),
+            mouse_aim: MouseAim::default(),
+            packet: 1,
+            one_player,
+            active_device: PromptDevice::KeyboardMouse,
+        }
+    }
+
+    pub fn set_vk(&mut self, vk: u32, down: bool) {
+        if down {
+            self.pressed_vks.insert(vk);
+            self.active_device = PromptDevice::KeyboardMouse;
+        } else {
+            self.pressed_vks.remove(&vk);
+        }
+    }
+
+    pub fn add_mouse_delta(&mut self, dx: f32, dy: f32) {
+        if dx.abs() > 0.01 || dy.abs() > 0.01 {
+            self.mouse_aim.add_delta(dx, dy);
+            self.active_device = PromptDevice::KeyboardMouse;
+        }
+    }
+
+    pub fn reset_mouse(&mut self) {
+        self.mouse_aim.reset();
+    }
+
+    pub fn consume_mouse_look(&mut self, settings: &Settings, in_menu: bool) -> (f32, f32) {
+        if !settings.kbm || !settings.mouse_capture {
+            self.mouse_aim.reset();
+            return (0.0, 0.0);
+        }
+        self.mouse_aim
+            .consume_look_radians(in_menu, settings.mouse_sensitivity, settings.mouse_invert_y)
+    }
+
+    pub fn poll(&mut self, settings: &Settings) -> XboxInputState {
+        self.poll_with_dt(settings, 1.0 / 60.0, false)
+    }
+
+    pub fn poll_with_dt(&mut self, settings: &Settings, _dt_sec: f32, _in_menu: bool) -> XboxInputState {
+        let mut gp = XboxGamepad::default();
+        let mut pad_touched = false;
+
+        if settings.controller {
+            if let Some(gilrs) = self.gilrs.as_mut() {
+                while let Some(Event { .. }) = gilrs.next_event() {}
+                for (_id, pad) in gilrs.gamepads() {
+                    if !pad.is_connected() {
+                        continue;
+                    }
+                    let mut p = XboxGamepad::default();
+                    let set_a = |g: &mut XboxGamepad, idx: usize, btn: Button| {
+                        if pad.is_pressed(btn) {
+                            g.analog_buttons[idx] = 0xFF;
+                        }
+                    };
+                    set_a(&mut p, analog::A, Button::South);
+                    set_a(&mut p, analog::B, Button::East);
+                    set_a(&mut p, analog::X, Button::West);
+                    set_a(&mut p, analog::Y, Button::North);
+                    set_a(&mut p, analog::BLACK, Button::RightTrigger);
+                    set_a(&mut p, analog::WHITE, Button::LeftTrigger);
+                    p.analog_buttons[analog::LT] = pad
+                        .button_data(Button::LeftTrigger2)
+                        .map(|d| (d.value().clamp(0.0, 1.0) * 255.0) as u8)
+                        .unwrap_or(0);
+                    p.analog_buttons[analog::RT] = pad
+                        .button_data(Button::RightTrigger2)
+                        .map(|d| (d.value().clamp(0.0, 1.0) * 255.0) as u8)
+                        .unwrap_or(0);
+                    if pad.is_pressed(Button::DPadUp) {
+                        p.buttons |= buttons::DPAD_UP;
+                    }
+                    if pad.is_pressed(Button::DPadDown) {
+                        p.buttons |= buttons::DPAD_DOWN;
+                    }
+                    if pad.is_pressed(Button::DPadLeft) {
+                        p.buttons |= buttons::DPAD_LEFT;
+                    }
+                    if pad.is_pressed(Button::DPadRight) {
+                        p.buttons |= buttons::DPAD_RIGHT;
+                    }
+                    if pad.is_pressed(Button::Start) {
+                        p.buttons |= buttons::START;
+                    }
+                    if pad.is_pressed(Button::Select) {
+                        p.buttons |= buttons::BACK;
+                    }
+                    if pad.is_pressed(Button::LeftThumb) {
+                        p.buttons |= buttons::LEFT_THUMB;
+                    }
+                    if pad.is_pressed(Button::RightThumb) {
+                        p.buttons |= buttons::RIGHT_THUMB;
+                    }
+
+                    let lx = pad.value(Axis::LeftStickX);
+                    let ly = pad.value(Axis::LeftStickY);
+                    let (slx, sly) = shape_stick(lx, ly, settings.deadzone_left, settings.sensitivity_left);
+                    p.thumb_lx = slx;
+                    p.thumb_ly = sly;
+
+                    let mut rx = pad.value(Axis::RightStickX);
+                    let mut ry = pad.value(Axis::RightStickY);
+                    if settings.invert_x {
+                        rx = -rx;
+                    }
+                    if settings.invert_y {
+                        ry = -ry;
+                    }
+                    let (srx, sry) = shape_stick(rx, ry, settings.deadzone_right, settings.sensitivity_right);
+                    p.thumb_rx = srx;
+                    p.thumb_ry = sry;
+
+                    if p.buttons != 0
+                        || p.analog_buttons.iter().any(|&a| a > 32)
+                        || p.thumb_lx.abs() > 0
+                        || p.thumb_ly.abs() > 0
+                        || p.thumb_rx.abs() > 0
+                        || p.thumb_ry.abs() > 0
+                    {
+                        pad_touched = true;
+                    }
+                    merge_gamepad(&mut gp, &p);
+                    if !self.one_player {
+                        break;
+                    }
+                }
+            }
+        }
+        if pad_touched && settings.prompt_auto_switch {
+            self.active_device = PromptDevice::Gamepad;
+        }
+
+        if settings.kbm {
+            let k = &settings.keys;
+            let down = |idx: usize| k[idx] != 0 && self.pressed_vks.contains(&k[idx]);
+            for i in 0..8 {
+                if down(i) {
+                    gp.analog_buttons[i] = 0xFF;
+                }
+            }
+            let dpad = [
+                (8, buttons::DPAD_UP),
+                (9, buttons::DPAD_DOWN),
+                (10, buttons::DPAD_LEFT),
+                (11, buttons::DPAD_RIGHT),
+                (12, buttons::START),
+                (13, buttons::BACK),
+                (14, buttons::LEFT_THUMB),
+                (15, buttons::RIGHT_THUMB),
+            ];
+            for (idx, mask) in dpad {
+                if down(idx) {
+                    gp.buttons |= mask;
+                }
+            }
+            let pace: f32 = match settings.move_mode {
+                MoveMode::SlowWalk => 0.35,
+                MoveMode::Walk => 0.65,
+                MoveMode::Run => 1.0,
+            };
+            let mx: f32 = (if down(19) { 1.0 } else { 0.0 }) - (if down(18) { 1.0 } else { 0.0 });
+            let my: f32 = (if down(16) { 1.0 } else { 0.0 }) - (if down(17) { 1.0 } else { 0.0 });
+            if mx != 0.0 || my != 0.0 {
+                let len = (mx * mx + my * my).sqrt();
+                let kx = ((mx / len) * pace * 32767.0) as i16;
+                let ky = ((my / len) * pace * 32767.0) as i16;
+                merge_stick(&mut gp.thumb_lx, &mut gp.thumb_ly, kx, ky);
+            }
+            let cx: f32 = (if down(23) { 1.0 } else { 0.0 }) - (if down(22) { 1.0 } else { 0.0 });
+            let cy: f32 = (if down(20) { 1.0 } else { 0.0 }) - (if down(21) { 1.0 } else { 0.0 });
+            if cx != 0.0 || cy != 0.0 {
+                let kx = (cx * 32767.0) as i16;
+                let ky = (cy * 32767.0) as i16;
+                merge_stick(&mut gp.thumb_rx, &mut gp.thumb_ry, kx, ky);
+            }
+            if !settings.mouse_capture {
+                self.mouse_aim.reset();
+            }
+        }
+
+        self.packet = self.packet.wrapping_add(1);
+        XboxInputState {
+            packet_number: self.packet,
+            gamepad: gp,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deadzone_zeroes_small_tilt() {
+        assert_eq!(shape_stick(0.05, 0.05, 10, 100), (0, 0));
+        let (x, y) = shape_stick(1.0, 0.0, 10, 100);
+        assert!(x > 32000 && y == 0);
+    }
+
+    #[test]
+    fn merge_picks_furthest_stick_and_ors_buttons() {
+        let mut a = XboxGamepad {
+            buttons: buttons::DPAD_UP,
+            thumb_lx: 1000,
+            ..Default::default()
+        };
+        let b = XboxGamepad {
+            buttons: buttons::START,
+            thumb_lx: 20000,
+            ..Default::default()
+        };
+        merge_gamepad(&mut a, &b);
+        assert_eq!(a.buttons, buttons::DPAD_UP | buttons::START);
+        assert_eq!(a.thumb_lx, 20000);
+    }
+
+    #[test]
+    fn rumble_respects_enabled_and_strength() {
+        assert_eq!(scale_rumble(10000, 20000, false, 100), (0, 0));
+        assert_eq!(scale_rumble(10000, 20000, true, 50), (5000, 10000));
+    }
+
+    #[test]
+    fn mouse_look_is_linear_radians_and_does_not_drive_stick() {
+        let mut m = MouseAim::default();
+        m.add_delta(10.0, -4.0);
+        let (yaw1, pitch1) = m.consume_look_radians(false, 50, false);
+        m.add_delta(20.0, -8.0);
+        let (yaw2, pitch2) = m.consume_look_radians(false, 50, false);
+        assert!((yaw2 - yaw1 * 2.0).abs() < 1e-6);
+        assert!((pitch2 - pitch1 * 2.0).abs() < 1e-6);
+        assert!(yaw1 > 0.0 && pitch1 > 0.0);
+        m.add_delta(0.0, -8.0);
+        let (_, pitch_inv) = m.consume_look_radians(false, 50, true);
+        assert!(pitch_inv < 0.0);
+        m.add_delta(20.0, 20.0);
+        assert_eq!(m.consume_look_radians(true, 50, false), (0.0, 0.0));
+
+        let mut im = InputManager::new(true);
+        let s = Settings::default();
+        im.add_mouse_delta(15.0, -10.0);
+        let st = im.poll(&s);
+        assert_eq!((st.gamepad.thumb_rx, st.gamepad.thumb_ry), (0, 0));
+        let (yaw, pitch) = im.consume_mouse_look(&s, false);
+        assert!(yaw > 0.0 && pitch > 0.0);
+    }
+
+    #[test]
+    fn vk_name_and_prompt_badges_follow_binds() {
+        assert_eq!(vk_name(0x01), "LMB");
+        assert_eq!(vk_name(0x20), "SPACE");
+        assert_eq!(vk_name('E' as u32), "E");
+        let s = Settings::default();
+        let kb = active_prompt_badges(&s, PromptDevice::KeyboardMouse);
+        assert!(kb.iter().any(|(b, l)| *b == "A" && l == "SPACE"));
+        assert!(kb.iter().any(|(b, l)| *b == "X" && l == "LMB"));
+        let gp = active_prompt_badges(&s, PromptDevice::Gamepad);
+        assert!(gp.iter().any(|(b, l)| *b == "Cam" && l == "RS"));
+    }
+}

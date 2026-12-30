@@ -25,6 +25,9 @@
 #include <stddef.h>   /* ptrdiff_t */
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+
+uint64_t g_prof_pb_us = 0;
 
 #ifndef XBOX_CONTIG_BASE
 #define XBOX_CONTIG_BASE 0x80000000u   /* physical P is at this + P */
@@ -49,6 +52,7 @@ static uint32_t s_tot_calls;
 extern void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param);
 extern void nv2a_pb_exec_report(void);
 static int s_exec_enabled = -1;
+static int s_scan_enabled = -1;
 
 static void note(uint32_t subch, uint32_t method)
 {
@@ -205,7 +209,8 @@ static uint32_t pb_walk(uint32_t va, uint32_t end_va, int in_call,
 
             for (uint32_t i = 0; i < count && va < end_va; i++) {
                 uint32_t m = noninc ? method : method + i * 4;
-                note(subch, m);
+                if (s_scan_enabled > 0)
+                    note(subch, m);
                 /* Same walk, two consumers: the survey counts, the executor
                  * acts. Keeping them on one decode means they can never
                  * disagree about what the stream said. */
@@ -222,22 +227,123 @@ static uint32_t pb_walk(uint32_t va, uint32_t end_va, int in_call,
     return words;
 }
 
+/* Hardware-accurate DMA_GET -> DMA_PUT ring walker.
+ * Follows JUMP words directly instead of guessing put_lo/put_hi, and refuses
+ * to start a method header whose payload passes put_va (avoiding split
+ * commands and stale-ring execution). Returns the new GET VA. */
+uint32_t nv2a_pb_exec_ring(uint32_t get_va, uint32_t put_va)
+{
+    uint8_t *mem = (uint8_t *)xbox_GetMemoryOffset();
+    uint32_t va = get_va, words = 0, jumps = 0, unknown = 0;
+
+    if (s_exec_enabled < 0)
+        s_exec_enabled = getenv("RECOMP_PB_EXEC") != NULL;
+    if (s_scan_enabled < 0)
+        s_scan_enabled = getenv("RECOMP_PB_SCAN") != NULL;
+    if (!(s_scan_enabled || s_exec_enabled) || va == put_va)
+        return put_va;
+
+    while (va != put_va && words < 0x400000u) {
+        if (va < XBOX_CONTIG_BASE || va + 4 > XBOX_CONTIG_BASE + 0x04000000u) {
+            fprintf(stderr, "[PB-RING-BAIL] bad va=0x%08X put=0x%08X\n", va, put_va);
+            return put_va;
+        }
+        uint32_t w = *(const uint32_t *)(mem + va);
+        if ((w & 3u) == 1u || (w & 0xE0000003u) == 0x20000000u) {
+            uint32_t target = (w & 3u) == 1u ? (w & 0xFFFFFFFCu)
+                                             : (w & 0x1FFFFFFCu);
+            jumps++;
+            va = XBOX_CONTIG_BASE | (target & 0x0FFFFFFFu);
+            words++;
+            continue;
+        }
+        if ((w & 0xFFFF0003u) == 0x00020000u) {  /* RETURN (ignored at ring level) */
+            va += 4;
+            words++;
+            continue;
+        }
+        if ((w & 3u) == 2u) {                    /* CALL */
+            uint32_t sub = XBOX_CONTIG_BASE | ((w & 0xFFFFFFFCu) & 0x0FFFFFFFu);
+            s_tot_calls++;
+            va += 4;
+            words++;
+            words += pb_walk(sub, sub + 0x400000u, 1, &jumps, &unknown);
+            continue;
+        }
+        if ((w & 0x00030003u) == 0u) {
+            uint32_t count  = (w >> 18) & 0x7FFu;
+            uint32_t subch  = (w >> 13) & 7u;
+            uint32_t method =  w & 0x1FFCu;
+            int noninc = (w & 0xE0000000u) == 0x40000000u;
+            uint32_t next_va = va + 4u + count * 4u;
+            /* Never execute half a multi-word command when DMA_PUT sits inside it. */
+            if (va < put_va && put_va < next_va)
+                return va;
+            if (next_va > XBOX_CONTIG_BASE + 0x04000000u) {
+                fprintf(stderr, "[PB-RING-BAIL] cmd overflow va=0x%08X count=%u put=0x%08X\n",
+                        va, count, put_va);
+                return put_va;
+            }
+            va += 4;
+            words++;
+            for (uint32_t i = 0; i < count; i++) {
+                uint32_t m = noninc ? method : method + i * 4;
+                if (s_scan_enabled > 0)
+                    note(subch, m);
+                if (s_exec_enabled)
+                    nv2a_pb_exec_method(subch, m, *(const uint32_t *)(mem + va));
+                va += 4;
+                words++;
+            }
+            continue;
+        }
+        unknown++;
+        va += 4;
+        words++;
+    }
+    if (va != put_va) {
+        fprintf(stderr, "[PB-RING-BAIL] step cap va=0x%08X put=0x%08X words=%u jumps=%u unk=%u\n",
+                va, put_va, words, jumps, unknown);
+        return put_va;
+    }
+    s_tot_words += words;
+    s_tot_unknown += unknown;
+    s_tot_jumps += jumps;
+    s_tot_segments++;
+    return va;
+}
+
 void nv2a_pb_scan(uint32_t start_va, uint32_t end_va)
 {
     uint32_t words, jumps = 0, unknown = 0;
 
     if (s_exec_enabled < 0)
         s_exec_enabled = getenv("RECOMP_PB_EXEC") != NULL;
-    static int scan = -1;
-    if (scan < 0)
-        scan = getenv("RECOMP_PB_SCAN") != NULL;
-    if (!(scan || s_exec_enabled) || end_va <= start_va)
+    if (s_scan_enabled < 0)
+        s_scan_enabled = getenv("RECOMP_PB_SCAN") != NULL;
+    if (!(s_scan_enabled || s_exec_enabled) || end_va <= start_va)
         return;
     if (end_va - start_va > 0x400000u)        /* a sane single-frame bound */
         end_va = start_va + 0x400000u;
 
-    words = pb_walk(start_va, end_va, 0, &jumps, &unknown);
+    {
+        static int cprof = -1;
+        if (cprof < 0) cprof = getenv("HP2_CPROF") != NULL;
+        struct timespec t0, t1;
+        if (cprof) clock_gettime(CLOCK_MONOTONIC, &t0);
+        words = pb_walk(start_va, end_va, 0, &jumps, &unknown);
+        if (cprof) {
+            clock_gettime(CLOCK_MONOTONIC, &t1);
+            g_prof_pb_us += (uint64_t)((t1.tv_sec - t0.tv_sec) * 1000000 + (t1.tv_nsec - t0.tv_nsec) / 1000);
+        }
+    }
 
+    if (unknown) {
+        static int u_shown;
+        if (u_shown++ < 30)
+            fprintf(stderr, "[PB-BAD] start=0x%08X end=0x%08X words=%u jumps=%u unknown=%u\n",
+                    start_va, end_va, words, jumps, unknown);
+    }
     s_tot_words += words;
     s_tot_unknown += unknown;
     s_tot_jumps += jumps;

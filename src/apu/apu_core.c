@@ -76,6 +76,8 @@ void mcpx_debug_end_frame(void) {}
  * on exactly that (IDirectSoundBuffer::GetStatus, polled forever). */
 extern uint32_t g_xbox_image_lo, g_xbox_image_hi;
 extern uint32_t xbox_ContiguousAllocatedBytes(void);
+extern int xbox_ContiguousBlockOf(uint32_t va, uint32_t *start, uint32_t *size);
+extern uint32_t xbox_HeapBlockSize(uint32_t xbox_va);
 
 uint8_t *mcpx_apu_phys(uint64_t addr)
 {
@@ -87,6 +89,19 @@ uint8_t *mcpx_apu_phys(uint64_t addr)
     return g_apu_ram_ptr + (a & 0x03FFFFFFu);
 }
 
+/* Sample-data resolver: DirectSound can stream PCM/ADPCM out of low-RAM heap
+ * allocations (e.g. HP2's 0x00FCxxxx stream), where MmGetPhysicalAddress passes
+ * the VA through unchanged while contiguous RAM overlaps the same offsets. */
+uint8_t *mcpx_apu_sample_ptr(uint64_t addr)
+{
+    uint32_t a = (uint32_t)addr & 0x0FFFFFFFu;
+    if (a >= g_xbox_image_lo && a < g_xbox_image_hi)
+        return g_apu_ram_ptr + a;
+    if (a < xbox_ContiguousAllocatedBytes() && !xbox_HeapBlockSize(a))
+        return g_apu_ram_ptr + 0x80000000u + a;
+    return g_apu_ram_ptr + (a & 0x03FFFFFFu);
+}
+
 /* The interrupt line, as the frame thread sees it. update_irq used to call
  * pci_irq_assert, which is an empty stub here, so DirectSound's service
  * routine never ran and no voice completion ever reached it. */
@@ -94,6 +109,7 @@ static volatile LONG s_irq_line;
 /* For the RECOMP_APU_TRACE status line. */
 static unsigned long s_irq_raised, s_irq_delivered, s_irq_no_routine;
 static unsigned long s_frames, s_se_frames;
+static int s_dsp_filled;
 extern volatile long g_apu_notify_count;
 void mcpx_apu_vp_dump(MCPXAPUState *d);
 extern volatile long g_apu_method_count, g_apu_voice_on_count, g_apu_voice_frames;
@@ -397,37 +413,30 @@ void mcpx_apu_monitor_frame(MCPXAPUState *d)
         return;
     }
 
-    /* XAudio2 path: render and submit a buffer */
+    /* XAudio2 / Rust cpal path: submit the 256 samples rendered across 8x32 APU slices. */
     if (xa2_is_active()) {
-        int buf_size = xa2_get_buffer_size();
-        int16_t xa2_tmp[1024][2];  /* matches XA2_BUF_SAMPLES max */
-        int remaining = buf_size;
-        int out_offset = 0;
-
-        while (remaining > 0) {
-            int chunk = (remaining < MIXER_FRAME_SAMPLES) ? remaining : MIXER_FRAME_SAMPLES;
+        if (!s_dsp_filled)
             memset(d->monitor.frame_buf, 0, sizeof(d->monitor.frame_buf));
 
-            if (g_test_tone.active && !g_audio_muted) {
-                for (int i = 0; i < chunk; i++) {
-                    int16_t s = (int16_t)(sin(g_test_tone.phase) * g_test_tone.amplitude);
-                    d->monitor.frame_buf[i][0] = s;
-                    d->monitor.frame_buf[i][1] = s;
-                    g_test_tone.phase += g_test_tone.phase_inc;
-                    if (g_test_tone.phase >= 2.0 * M_PI)
-                        g_test_tone.phase -= 2.0 * M_PI;
-                }
+        if (g_test_tone.active && !g_audio_muted) {
+            for (int i = 0; i < MIXER_FRAME_SAMPLES; i++) {
+                int16_t s = (int16_t)(sin(g_test_tone.phase) * g_test_tone.amplitude);
+                int32_t l = d->monitor.frame_buf[i][0] + s;
+                int32_t r = d->monitor.frame_buf[i][1] + s;
+                d->monitor.frame_buf[i][0] = (int16_t)(l > 32767 ? 32767 : (l < -32768 ? -32768 : l));
+                d->monitor.frame_buf[i][1] = (int16_t)(r > 32767 ? 32767 : (r < -32768 ? -32768 : r));
+                g_test_tone.phase += g_test_tone.phase_inc;
+                if (g_test_tone.phase >= 2.0 * M_PI)
+                    g_test_tone.phase -= 2.0 * M_PI;
             }
-
-            if (!g_audio_muted)
-                mixer_render(d->monitor.frame_buf, chunk);
-
-            memcpy(xa2_tmp + out_offset, d->monitor.frame_buf, chunk * 2 * sizeof(int16_t));
-            out_offset += chunk;
-            remaining -= chunk;
         }
 
-        xa2_submit_samples((const int16_t *)xa2_tmp, buf_size);
+        if (!g_audio_muted && g_mixer_active_count > 0)
+            mixer_render(d->monitor.frame_buf, MIXER_FRAME_SAMPLES);
+
+        xa2_submit_samples((const int16_t *)d->monitor.frame_buf, MIXER_FRAME_SAMPLES);
+        memset(d->monitor.frame_buf, 0, sizeof(d->monitor.frame_buf));
+        s_dsp_filled = 0;
         return;
     }
 
@@ -544,6 +553,7 @@ static void se_frame(MCPXAPUState *d)
 
     mcpx_apu_vp_frame(d, mixbins);
     mcpx_apu_dsp_frame(d, mixbins);
+    s_dsp_filled = 1;
     mcpx_apu_monitor_frame(d);
 
     d->ep_frame_div++;

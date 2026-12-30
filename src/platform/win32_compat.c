@@ -323,6 +323,14 @@ DWORD GetCurrentThreadId(void)
     return t_tid;
 }
 
+DWORD GetThreadId(HANDLE h)
+{
+    if (!h || h == PSEUDO_CURRENT_THREAD)
+        return GetCurrentThreadId();
+    w32_object *o = (w32_object *)h;
+    return (o->kind == K_THREAD) ? o->tid : 0;
+}
+
 DWORD GetCurrentProcessId(void) { return (DWORD)getpid(); }
 HANDLE GetCurrentThread(void)   { return t_self_obj ? (HANDLE)t_self_obj : PSEUDO_CURRENT_THREAD; }
 HANDLE GetCurrentProcess(void)  { return PSEUDO_CURRENT_PROCESS; }

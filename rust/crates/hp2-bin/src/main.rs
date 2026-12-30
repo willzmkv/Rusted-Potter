@@ -1,0 +1,1165 @@
+mod crash;
+
+use hp2_audio::AudioOutput;
+use hp2_config::Settings;
+use hp2_gpu::WgpuRenderer;
+use hp2_input::InputManager;
+use hp2_ui::{MenuNavAction, SettingsOverlay};
+use std::env;
+use std::path::PathBuf;
+#[cfg(feature = "link-xboxrecomp")]
+use std::sync::OnceLock;
+use std::sync::{Arc, Mutex};
+
+#[cfg(feature = "link-xboxrecomp")]
+static SHARED_INPUT: OnceLock<Mutex<hp2_ffi::XboxInputState>> = OnceLock::new();
+#[cfg(feature = "link-xboxrecomp")]
+static PENDING_MOUSE_LOOK: Mutex<(f32, f32)> = Mutex::new((0.0, 0.0));
+#[cfg(feature = "link-xboxrecomp")]
+static AUDIO_SUBMITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static AUDIO_PEAK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+#[cfg(feature = "link-xboxrecomp")]
+static INPUT_POLLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[cfg(feature = "link-xboxrecomp")]
+static SHARED_AUDIO: OnceLock<hp2_audio::AudioSink> = OnceLock::new();
+#[cfg(feature = "link-xboxrecomp")]
+static SHARED_NV2A: OnceLock<Mutex<hp2_gpu::nv2a::Nv2aBackend>> = OnceLock::new();
+#[cfg(feature = "link-xboxrecomp")]
+static NV2A_FLIPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(feature = "link-xboxrecomp")]
+fn c_texel_decode(t: &hp2_gpu::nv2a::Nv2aTexture, face_offset: u32, u: u32, v: u32) -> Option<u32> {
+    let mut argb = 0u32;
+    // SAFETY: `t` has the exact `#[repr(C)]` layout of C `Texture`, and `nv2a_tex_texel`
+    // only reads guest RAM through the initialized memory layout.
+    let ok = unsafe {
+        hp2_ffi::nv2a_tex_texel(
+            t as *const hp2_gpu::nv2a::Nv2aTexture as *const std::ffi::c_void,
+            face_offset,
+            u,
+            v,
+            &mut argb,
+        )
+    };
+    if ok != 0 { Some(argb) } else { None }
+}
+
+#[cfg(feature = "link-xboxrecomp")]
+#[no_mangle]
+pub extern "C" fn hp2_nv2a_gpu_enabled() -> i32 {
+    hp2_ffi::ffi_guard(0, || if SHARED_NV2A.get().is_some() { 1 } else { 0 })
+}
+
+#[cfg(feature = "link-xboxrecomp")]
+#[no_mangle]
+pub extern "C" fn hp2_nv2a_gpu_clear(
+    st: *const hp2_gpu::nv2a::Nv2aGpuState,
+    param: u32,
+    color: u32,
+    zs: u32,
+) {
+    hp2_ffi::ffi_guard((), || {
+        if st.is_null() {
+            return;
+        }
+        let Some(lock) = SHARED_NV2A.get() else { return };
+        let Ok(mut nv) = lock.lock() else { return };
+        // SAFETY: C caller provides a valid `Nv2aGpuState` pointer for the call duration.
+        nv.clear(unsafe { &*st }, param, color, zs);
+    });
+}
+
+#[cfg(feature = "link-xboxrecomp")]
+#[no_mangle]
+pub extern "C" fn hp2_nv2a_gpu_draw(
+    st: *const hp2_gpu::nv2a::Nv2aGpuState,
+    v: *const hp2_gpu::nv2a::Nv2aGpuVertex,
+    nv_count: u32,
+    idx: *const u32,
+    nidx: u32,
+) {
+    hp2_ffi::ffi_guard((), || {
+        if st.is_null() || v.is_null() || idx.is_null() || nv_count == 0 || nidx < 3 {
+            return;
+        }
+        let Some(lock) = SHARED_NV2A.get() else { return };
+        let Ok(mut nv) = lock.lock() else { return };
+        // SAFETY: C caller provides valid pointers and counts for vertices and indices.
+        let (state, verts, indices) = unsafe {
+            (
+                &*st,
+                std::slice::from_raw_parts(v, nv_count as usize),
+                std::slice::from_raw_parts(idx, nidx as usize),
+            )
+        };
+        nv.draw(state, verts, indices, c_texel_decode);
+    });
+}
+
+#[cfg(feature = "link-xboxrecomp")]
+fn apply_free_mouse_look() {
+    let (dyaw, dpitch) = {
+        let Ok(mut pending) = PENDING_MOUSE_LOOK.lock() else { return };
+        let d = *pending;
+        *pending = (0.0, 0.0);
+        d
+    };
+    if dyaw.abs() < 1e-6 && dpitch.abs() < 1e-6 {
+        return;
+    }
+    const TAU: f32 = std::f32::consts::TAU;
+    // SAFETY: guest RAM is mapped and initialized before flips run; addresses match HP2 camera state
+    // in sub_00021750 / sub_00022320 (0x50C0E8 struct).
+    unsafe {
+        let base = hp2_ffi::g_xbox_mem_offset as usize;
+        if base == 0 {
+            return;
+        }
+        let flags = std::ptr::read_unaligned((base + 0x0050_C348) as *const u32);
+        if (flags & 2) != 0 {
+            // Free-look (sub_00021750): target = cam + (-cos(yaw)*sin(pitch), cos(pitch), -sin(yaw)*sin(pitch)) * dist,
+            // so decreasing yaw turns right and decreasing pitch (polar angle around π/2) looks up.
+            let yaw_p = (base + 0x0050_C454) as *mut f32;
+            let pitch_p = (base + 0x0050_C458) as *mut f32;
+            let mut yaw = std::ptr::read_unaligned(yaw_p) - dyaw;
+            let pitch = (std::ptr::read_unaligned(pitch_p) - dpitch).clamp(0.25, 2.85);
+            if yaw.is_finite() {
+                yaw = yaw.rem_euclid(TAU);
+                std::ptr::write_unaligned(yaw_p, yaw);
+            }
+            if pitch.is_finite() {
+                std::ptr::write_unaligned(pitch_p, pitch);
+            }
+        } else {
+            // Chase camera (sub_00022320 / sub_00022CF0, struct at 0x50C0E8):
+            // 0x50C2F4 (esi+0x20C) is recomputed every frame via atan2(cam - target),
+            // so orbit both the desired (esi+0x200/0x208) and current (esi+0x00/0x08)
+            // camera positions around target (esi+0x0C/0x14).
+            let tgt_x = std::ptr::read_unaligned((base + 0x0050_C0F4) as *const f32);
+            let tgt_z = std::ptr::read_unaligned((base + 0x0050_C0FC) as *const f32);
+            let (s, c) = dyaw.sin_cos();
+            let rotate_xz = |px: *mut f32, pz: *mut f32| {
+                let rx = std::ptr::read_unaligned(px) - tgt_x;
+                let rz = std::ptr::read_unaligned(pz) - tgt_z;
+                let nx = tgt_x + rx * c + rz * s;
+                let nz = tgt_z - rx * s + rz * c;
+                if nx.is_finite() && nz.is_finite() {
+                    std::ptr::write_unaligned(px, nx);
+                    std::ptr::write_unaligned(pz, nz);
+                }
+            };
+            rotate_xz((base + 0x0050_C2E8) as *mut f32, (base + 0x0050_C2F0) as *mut f32);
+            rotate_xz((base + 0x0050_C0E8) as *mut f32, (base + 0x0050_C0F0) as *mut f32);
+
+            let yaw_p = (base + 0x0050_C2F4) as *mut f32;
+            let mut yaw = std::ptr::read_unaligned(yaw_p) + dyaw;
+            if yaw.is_finite() {
+                yaw = yaw.rem_euclid(TAU);
+                std::ptr::write_unaligned(yaw_p, yaw);
+            }
+            let elev_p = (base + 0x0050_C118) as *mut f32;
+            let elev = (std::ptr::read_unaligned(elev_p) - dpitch * 2.0).clamp(1.0, 3.5);
+            if elev.is_finite() {
+                std::ptr::write_unaligned(elev_p, elev);
+            }
+            std::ptr::write_unaligned((base + 0x0050_C45C) as *mut u8, 0);
+        }
+    }
+}
+
+#[cfg(feature = "link-xboxrecomp")]
+#[no_mangle]
+pub extern "C" fn hp2_nv2a_gpu_flip(color_base: u32) {
+    hp2_ffi::ffi_guard((), || {
+        apply_free_mouse_look();
+        let Some(lock) = SHARED_NV2A.get() else { return };
+        let Ok(mut nv) = lock.lock() else { return };
+        nv.flip(color_base);
+        let flips = nv.flips;
+        NV2A_FLIPS.store(flips, std::sync::atomic::Ordering::Relaxed);
+        if flips == 1 || flips % 300 == 0 {
+            log::info!(
+                "[NV2A-GPU] flip={flips} draws={} clears={} last_cb=0x{color_base:08X}",
+                nv.draws,
+                nv.clears
+            );
+        }
+    });
+}
+
+#[cfg(feature = "link-xboxrecomp")]
+fn nv2a_gpu_requested() -> bool {
+    env::var("RECOMP_GPU").ok().as_deref() != Some("0")
+}
+
+#[cfg(feature = "link-xboxrecomp")]
+#[no_mangle]
+pub extern "C" fn hp2_input_is_connected(port: u32) -> i32 {
+    hp2_ffi::ffi_guard(0, || if port == 0 && SHARED_INPUT.get().is_some() { 1 } else { 0 })
+}
+
+#[cfg(feature = "link-xboxrecomp")]
+#[no_mangle]
+pub extern "C" fn hp2_input_get_state(port: u32, out: *mut hp2_ffi::XboxInputState) -> i32 {
+    hp2_ffi::ffi_guard(1, || {
+        if port != 0 || out.is_null() {
+            return 1;
+        }
+        let Some(state_lock) = SHARED_INPUT.get() else {
+            return 1;
+        };
+        let Ok(st) = state_lock.lock() else {
+            return 1;
+        };
+        INPUT_POLLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // SAFETY: `out` is checked non-null and matches C `XBOX_INPUT_STATE` layout.
+        unsafe { *out = *st };
+        0
+    })
+}
+
+#[cfg(feature = "link-xboxrecomp")]
+#[no_mangle]
+pub extern "C" fn hp2_audio_init() -> i32 {
+    hp2_ffi::ffi_guard(0, || if SHARED_AUDIO.get().is_some() { 1 } else { 0 })
+}
+
+#[cfg(feature = "link-xboxrecomp")]
+#[no_mangle]
+pub extern "C" fn hp2_audio_is_active() -> i32 {
+    hp2_ffi::ffi_guard(0, || if SHARED_AUDIO.get().is_some() { 1 } else { 0 })
+}
+
+#[cfg(feature = "link-xboxrecomp")]
+#[no_mangle]
+pub extern "C" fn hp2_audio_submit_samples(samples: *const i16, num_frames: i32) -> i32 {
+    hp2_ffi::ffi_guard(0, || {
+        if samples.is_null() || num_frames <= 0 {
+            return 0;
+        }
+        let Some(audio) = SHARED_AUDIO.get() else {
+            return 0;
+        };
+        let total = (num_frames as usize).saturating_mul(2);
+        // SAFETY: C caller guarantees `num_frames` stereo i16 frames at `samples`.
+        let slice = unsafe { std::slice::from_raw_parts(samples, total) };
+        let peak = slice.iter().fold(0u32, |m, &s| m.max(s.unsigned_abs() as u32));
+        AUDIO_PEAK.fetch_max(peak, std::sync::atomic::Ordering::Relaxed);
+        AUDIO_SUBMITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        audio.push_pcm_i16(slice, 2);
+        1
+    })
+}
+use std::time::Instant;
+use winit::application::ApplicationHandler;
+use winit::dpi::LogicalSize;
+use winit::event::{DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
+
+fn mouse_btn_to_vk(btn: MouseButton) -> Option<u32> {
+    Some(match btn {
+        MouseButton::Left => 0x01,
+        MouseButton::Right => 0x02,
+        MouseButton::Middle => 0x04,
+        MouseButton::Back => 0x05,
+        MouseButton::Forward => 0x06,
+        _ => return None,
+    })
+}
+
+fn apply_display_mode(window: &Window, mode: hp2_config::DisplayMode) {
+    match mode {
+        hp2_config::DisplayMode::Windowed => {
+            window.set_fullscreen(None);
+            window.set_decorations(true);
+        }
+        hp2_config::DisplayMode::Borderless | hp2_config::DisplayMode::Fullscreen => {
+            // Wayland compositors can stall surface configure if set_decorations(false)
+            // races with set_fullscreen(Borderless); Borderless fullscreen is undecorated natively.
+            window.set_fullscreen(Some(Fullscreen::Borderless(None)));
+        }
+    }
+}
+
+fn set_cursor_captured(window: &Window, capture: bool) {
+    if capture {
+        if window.set_cursor_grab(CursorGrabMode::Locked).is_err() {
+            let _ = window.set_cursor_grab(CursorGrabMode::Confined);
+        }
+        window.set_cursor_visible(false);
+    } else {
+        let _ = window.set_cursor_grab(CursorGrabMode::None);
+        window.set_cursor_visible(true);
+    }
+}
+
+fn keycode_to_vk(code: KeyCode) -> Option<u32> {
+    Some(match code {
+        KeyCode::Space => 0x20,
+        KeyCode::Escape => 0x1B,
+        KeyCode::Tab => 0x09,
+        KeyCode::Enter | KeyCode::NumpadEnter => 0x0D,
+        KeyCode::Backspace => 0x08,
+        KeyCode::ShiftLeft | KeyCode::ShiftRight => 0x10,
+        KeyCode::ControlLeft | KeyCode::ControlRight => 0x11,
+        KeyCode::AltLeft | KeyCode::AltRight => 0x12,
+        KeyCode::ArrowUp => 0x26,
+        KeyCode::ArrowDown => 0x28,
+        KeyCode::ArrowLeft => 0x25,
+        KeyCode::ArrowRight => 0x27,
+        KeyCode::KeyA => 'A' as u32,
+        KeyCode::KeyB => 'B' as u32,
+        KeyCode::KeyC => 'C' as u32,
+        KeyCode::KeyD => 'D' as u32,
+        KeyCode::KeyE => 'E' as u32,
+        KeyCode::KeyF => 'F' as u32,
+        KeyCode::KeyG => 'G' as u32,
+        KeyCode::KeyH => 'H' as u32,
+        KeyCode::KeyI => 'I' as u32,
+        KeyCode::KeyJ => 'J' as u32,
+        KeyCode::KeyK => 'K' as u32,
+        KeyCode::KeyL => 'L' as u32,
+        KeyCode::KeyM => 'M' as u32,
+        KeyCode::KeyN => 'N' as u32,
+        KeyCode::KeyO => 'O' as u32,
+        KeyCode::KeyP => 'P' as u32,
+        KeyCode::KeyQ => 'Q' as u32,
+        KeyCode::KeyR => 'R' as u32,
+        KeyCode::KeyS => 'S' as u32,
+        KeyCode::KeyT => 'T' as u32,
+        KeyCode::KeyU => 'U' as u32,
+        KeyCode::KeyV => 'V' as u32,
+        KeyCode::KeyW => 'W' as u32,
+        KeyCode::KeyX => 'X' as u32,
+        KeyCode::KeyY => 'Y' as u32,
+        KeyCode::KeyZ => 'Z' as u32,
+        KeyCode::Digit0 => '0' as u32,
+        KeyCode::Digit1 => '1' as u32,
+        KeyCode::Digit2 => '2' as u32,
+        KeyCode::Digit3 => '3' as u32,
+        KeyCode::Digit4 => '4' as u32,
+        KeyCode::Digit5 => '5' as u32,
+        KeyCode::Digit6 => '6' as u32,
+        KeyCode::Digit7 => '7' as u32,
+        KeyCode::Digit8 => '8' as u32,
+        KeyCode::Digit9 => '9' as u32,
+        KeyCode::F1 => 0x70,
+        KeyCode::F2 => 0x71,
+        KeyCode::F3 => 0x72,
+        KeyCode::F4 => 0x73,
+        KeyCode::F5 => 0x74,
+        KeyCode::F6 => 0x75,
+        KeyCode::F7 => 0x76,
+        KeyCode::F8 => 0x77,
+        KeyCode::F9 => 0x78,
+        KeyCode::F11 => 0x7A,
+        KeyCode::F12 => 0x7B,
+        _ => return None,
+    })
+}
+
+fn find_game_dir() -> PathBuf {
+    if let Ok(dir) = env::var("HP2_GAME_DIR") {
+        return PathBuf::from(dir);
+    }
+    let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let candidate = cwd.join("game");
+    if candidate.join("default.xbe").is_file() {
+        return candidate;
+    }
+    // Walk up from the executable path (e.g. .../HP2-Recompiled/rust/target/release/hp2-bin)
+    // so launching hp2-bin from any working directory or file manager still finds game/.
+    if let Ok(exe) = env::current_exe() {
+        for dir in exe.ancestors() {
+            let p = dir.join("game");
+            if p.join("default.xbe").is_file() {
+                return p;
+            }
+        }
+    }
+    candidate
+}
+
+#[cfg(feature = "link-xboxrecomp")]
+fn set_default_recomp_env() {
+    // Matches port/src/main.c set_default_env(): existing env vars always win.
+    const DEFAULTS: [(&str, &str); 9] = [
+        ("RECOMP_TITLE_KEVENTS", "1"),
+        ("RECOMP_VBLANK", "1"),
+        ("RECOMP_AC97_READY", "1"),
+        ("RECOMP_DSP_ACK", "0x834D0810"),
+        ("RECOMP_PB_EXEC", "1"),
+        ("RECOMP_GPU", "1"),
+        ("RECOMP_FB_WINDOW", "1"),
+        ("RECOMP_USB", "1"),
+        ("RECOMP_ACK_SLEEP_US", "250"),
+    ];
+    for (k, v) in DEFAULTS {
+        if env::var_os(k).is_none() {
+            env::set_var(k, v);
+        }
+    }
+}
+
+#[cfg(feature = "link-xboxrecomp")]
+fn apply_guest_aspect(aspect: hp2_config::AspectMode) {
+    let ratio = match aspect {
+        hp2_config::AspectMode::Standard => 4.0f32 / 3.0f32,
+        hp2_config::AspectMode::Wide => 16.0f32 / 9.0f32,
+        hp2_config::AspectMode::Ultrawide => 21.0f32 / 9.0f32,
+        hp2_config::AspectMode::SuperWide => 32.0f32 / 9.0f32,
+        hp2_config::AspectMode::Stretch => 4.0f32 / 3.0f32,
+    };
+    // Match port/src/renderer/xdk/hle_d3d8.cpp: patch HP2's camera aspect constant (0x001E2FC0)
+    // for true Hor+ widescreen/ultrawide and adjust 2D HUD squeeze accordingly.
+    // SAFETY: guest RAM is initialized before this helper runs.
+    unsafe {
+        if hp2_ffi::g_xbox_mem_offset != 0 {
+            let ptr = (hp2_ffi::g_xbox_mem_offset as usize + 0x001E_2FC0) as *mut f32;
+            std::ptr::write_unaligned(ptr, ratio);
+        }
+        hp2_ffi::nv2a_set_aspect(ratio);
+    }
+    log::info!("[WIDESCREEN] guest camera aspect={ratio:.4} ({})", aspect.label());
+}
+
+#[cfg(feature = "link-xboxrecomp")]
+fn init_guest_memory_early(game_dir: &PathBuf, settings: &Settings) -> Result<(Vec<u8>, AudioOutput), String> {
+    use std::ffi::CString;
+    set_default_recomp_env();
+    let xbe_path = game_dir.join("default.xbe");
+    let xbe_data = std::fs::read(&xbe_path)
+        .map_err(|e| format!("Missing XBE {}: {e}", xbe_path.display()))?;
+    let game_c = CString::new(game_dir.to_string_lossy().as_bytes()).unwrap();
+    let audio: AudioOutput;
+    // SAFETY: must run BEFORE Vulkan/wgpu/gilrs allocate virtual memory so the
+    // Xbox fixed contiguous window (base + 0x80000000) and RAM mirrors succeed.
+    unsafe {
+        if !hp2_ffi::xbox_MemoryLayoutInit(xbe_data.as_ptr() as *const _, xbe_data.len()) {
+            return Err("xbox_MemoryLayoutInit failed".into());
+        }
+        hp2_ffi::g_xbox_mem_offset = hp2_ffi::xbox_GetMemoryOffset();
+        // Start Rust cpal audio sink BEFORE mcpx_apu_init_standalone calls xa2_init().
+        audio = AudioOutput::start(settings.speakers);
+        let _ = SHARED_AUDIO.set(audio.sink());
+        let _ = SHARED_INPUT.set(Mutex::new(hp2_ffi::XboxInputState::default()));
+        if env::var_os("RECOMP_AC97_READY").is_some() {
+            hp2_ffi::g_apu_state =
+                hp2_ffi::mcpx_apu_init_standalone(hp2_ffi::xbox_GetMemoryBase() as *mut u8);
+        }
+        hp2_ffi::xbox_kernel_init();
+        hp2_ffi::xbox_path_init(game_c.as_ptr(), std::ptr::null());
+        hp2_ffi::xbox_kernel_bridge_init();
+        hp2_ffi::xbox_OhciInit();
+        hp2_ffi::xbox_Nv2aMirrorFence(0x0014_0888, 0x2C, 0x30);
+        hp2_ffi::recomp_dispatch_init();
+    }
+    apply_guest_aspect(settings.aspect);
+    Ok((xbe_data, audio))
+}
+
+#[cfg(feature = "link-xboxrecomp")]
+fn spawn_guest_thread(xbe_keepalive: Vec<u8>, status: Arc<Mutex<String>>) {
+    let xbe_len = xbe_keepalive.len();
+    std::thread::Builder::new()
+        .name("hp2-guest".into())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(move || {
+            let _keep = xbe_keepalive;
+            // SAFETY: memory layout and kernel are already initialized on the main thread
+            // before Vulkan/Wayland touched virtual address space; set TLS g_esp here.
+            unsafe {
+                hp2_ffi::hp2_init_guest_stack();
+                hp2_ffi::xbox_WatchdogStart();
+                if let Ok(mut s) = status.lock() {
+                    *s = format!("Guest running ({xbe_len} bytes XBE)");
+                }
+                hp2_ffi::xbe_entry_point();
+                hp2_ffi::xbox_kernel_shutdown();
+                hp2_ffi::xbox_MemoryLayoutShutdown();
+            }
+        })
+        .expect("failed to spawn guest thread");
+}
+
+#[cfg(feature = "link-xboxrecomp")]
+fn sample_guest_framebuffer(dst_rgba: &mut [u8]) -> Option<(u32, u32, u32, usize)> {
+    const FB_W: usize = 640;
+    const FB_H: usize = 480;
+    let (mut va, mut pitch, mut flips) = (0u32, 0u32, 0u32);
+    // SAFETY: queries atomically updated overlay/framebuffer state and reads valid guest RAM.
+    unsafe {
+        let mut ov_non_black = 0u32;
+        if hp2_ffi::hp2_copy_overlay_rgba(dst_rgba.as_mut_ptr(), FB_W as u32, FB_H as u32, &mut ov_non_black) != 0 {
+            let _ = hp2_ffi::hp2_get_framebuffer(&mut va, &mut pitch, &mut flips);
+            return Some((va, pitch, flips, ov_non_black as usize));
+        }
+        let ready = hp2_ffi::hp2_get_framebuffer(&mut va, &mut pitch, &mut flips);
+        if ready == 0 {
+            log::debug!("[FB] not ready: va=0x{va:08X} pitch={pitch} flips={flips}");
+            return None;
+        }
+        let mem_off = hp2_ffi::g_xbox_mem_offset;
+        if mem_off == 0 || pitch < (FB_W * 4) as u32 {
+            log::warn!("[FB] bad offset/pitch: offset=0x{mem_off:X} va=0x{va:08X} pitch={pitch}");
+            return None;
+        }
+        let needed = pitch as usize * FB_H;
+        // Guest RAM covers 0..64 MB and the contiguous aperture 0x8000_0000..0x8400_0000.
+        let ok_ram = (va >= 0x1000 && (va as usize).saturating_add(needed) <= 0x0400_0000)
+            || (va >= 0x8000_0000 && (va - 0x8000_0000) as usize + needed <= 0x0400_0000);
+        if !ok_ram {
+            log::warn!("[FB] va out of range: va=0x{va:08X} pitch={pitch} flips={flips}");
+            return None;
+        }
+        let ptr = (mem_off as usize + va as usize) as *const u8;
+        let src = std::slice::from_raw_parts(ptr, needed);
+        let non_black = hp2_gpu::convert_xrgb_to_rgba(src, pitch as usize, FB_W, FB_H, dst_rgba);
+        Some((va, pitch, flips, non_black))
+    }
+}
+
+struct App {
+    settings: Settings,
+    config_path: PathBuf,
+    window: Option<Arc<Window>>,
+    renderer: Option<WgpuRenderer>,
+    overlay: Option<SettingsOverlay>,
+    input: InputManager,
+    _audio: AudioOutput,
+    boot_status: Arc<Mutex<String>>,
+    #[cfg_attr(not(feature = "link-xboxrecomp"), allow(dead_code))]
+    fb_rgba: Vec<u8>,
+    #[cfg(feature = "link-xboxrecomp")]
+    xbe_data: Option<Vec<u8>>,
+    last_frame: Instant,
+    guest_started: bool,
+    cursor_captured: bool,
+    last_display_mode: hp2_config::DisplayMode,
+    prev_pad_buttons: u16,
+    prev_pad_a: bool,
+    prev_pad_b: bool,
+    prev_pad_lb: bool,
+    prev_pad_rb: bool,
+}
+
+impl App {
+    fn new(
+        settings: Settings,
+        audio: AudioOutput,
+        #[cfg(feature = "link-xboxrecomp")] xbe_data: Option<Vec<u8>>,
+    ) -> Self {
+        let config_path = PathBuf::from("hpcos.toml");
+        let game_dir = find_game_dir();
+        let xbe_exists = game_dir.join("default.xbe").is_file();
+        let initial_status = if xbe_exists {
+            format!("XBE ready: {}", game_dir.join("default.xbe").display())
+        } else {
+            format!("Waiting for game/default.xbe in {}", game_dir.display())
+        };
+        Self {
+            settings,
+            config_path,
+            window: None,
+            renderer: None,
+            overlay: None,
+            input: InputManager::new(true),
+            _audio: audio,
+            boot_status: Arc::new(Mutex::new(initial_status)),
+            fb_rgba: vec![0u8; 640 * 480 * 4],
+            #[cfg(feature = "link-xboxrecomp")]
+            xbe_data,
+            last_frame: Instant::now(),
+            guest_started: false,
+            cursor_captured: false,
+            last_display_mode: hp2_config::DisplayMode::Windowed,
+            prev_pad_buttons: 0,
+            prev_pad_a: false,
+            prev_pad_b: false,
+            prev_pad_lb: false,
+            prev_pad_rb: false,
+        }
+    }
+}
+
+impl ApplicationHandler for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_some() {
+            return;
+        }
+        let attrs = Window::default_attributes()
+            .with_title("HP2-Recompiled (Linux / Rust + wgpu)")
+            .with_inner_size(LogicalSize::new(
+                self.settings.width as f64,
+                self.settings.height as f64,
+            ));
+        let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
+        #[cfg_attr(not(feature = "link-xboxrecomp"), allow(unused_mut))]
+        let mut renderer = WgpuRenderer::new(Arc::clone(&window), &self.settings)
+            .expect("initialize wgpu renderer");
+        if self.settings.display_mode != hp2_config::DisplayMode::Windowed {
+            apply_display_mode(&window, self.settings.display_mode);
+        }
+        self.last_display_mode = self.settings.display_mode;
+        #[cfg(feature = "link-xboxrecomp")]
+        if nv2a_gpu_requested() && SHARED_NV2A.get().is_none() {
+            let mut nv = hp2_gpu::nv2a::Nv2aBackend::new(
+                Arc::clone(&renderer.device),
+                Arc::clone(&renderer.queue),
+                self.settings.internal_scale.clamp(1, 4),
+            );
+            nv.set_aniso(self.settings.aniso);
+            nv.set_msaa(self.settings.msaa);
+            nv.set_stochastic(self.settings.stochastic_tiling, self.settings.stochastic_strength);
+            // SAFETY: guest memory layout is initialized before the event loop starts.
+            nv.set_guest_mem_offset(unsafe { hp2_ffi::g_xbox_mem_offset } as usize);
+            let (rw, rh) = nv.resolution();
+            renderer.set_nv2a_output_sized(&nv.output_view, rw, rh);
+            log::info!("[NV2A-GPU] active (wgpu/Vulkan) internal={rw}x{rh}");
+            let _ = SHARED_NV2A.set(Mutex::new(nv));
+        }
+        let overlay = SettingsOverlay::new(&renderer.device, renderer.config.format, &window);
+
+        self.window = Some(window);
+        self.renderer = Some(renderer);
+        self.overlay = Some(overlay);
+
+        if !self.guest_started {
+            self.guest_started = true;
+            #[cfg(feature = "link-xboxrecomp")]
+            if let Some(xbe) = self.xbe_data.take() {
+                spawn_guest_thread(xbe, Arc::clone(&self.boot_status));
+            }
+        }
+    }
+
+    fn device_event(&mut self, _event_loop: &ActiveEventLoop, _id: DeviceId, event: DeviceEvent) {
+        if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event {
+            let overlay_open = self.overlay.as_ref().map(|o| o.is_open()).unwrap_or(false);
+            if self.cursor_captured && self.settings.mouse_capture && !overlay_open {
+                self.input.add_mouse_delta(dx as f32, dy as f32);
+            }
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        if let (Some(window), Some(overlay)) = (self.window.as_ref(), self.overlay.as_mut()) {
+            if overlay.handle_event(window, &event) {
+                return;
+            }
+        }
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Focused(false) => {
+                if let Some(window) = self.window.as_ref() {
+                    set_cursor_captured(window, false);
+                }
+                self.cursor_captured = false;
+                self.input.reset_mouse();
+            }
+            WindowEvent::Resized(size) => {
+                if let Some(renderer) = self.renderer.as_mut() {
+                    renderer.resize(size.width, size.height);
+                }
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                let down = state == ElementState::Pressed;
+                if let Some(vk) = mouse_btn_to_vk(button) {
+                    if down {
+                        if let Some(overlay) = self.overlay.as_mut() {
+                            if overlay.finish_rebind(&mut self.settings, vk, &self.config_path) {
+                                return;
+                            }
+                        }
+                        let overlay_open = self.overlay.as_ref().map(|o| o.is_open()).unwrap_or(false);
+                        if !overlay_open && self.settings.mouse_capture && !self.cursor_captured {
+                            if let Some(window) = self.window.as_ref() {
+                                set_cursor_captured(window, true);
+                                self.cursor_captured = true;
+                            }
+                        }
+                    }
+                    self.input.set_vk(vk, down);
+                }
+            }
+            WindowEvent::KeyboardInput {
+                event:
+                    KeyEvent {
+                        physical_key: PhysicalKey::Code(code),
+                        state,
+                        repeat: false,
+                        ..
+                    },
+                ..
+            } => {
+                let down = state == ElementState::Pressed;
+                if code == KeyCode::F10 && down {
+                    if let Some(overlay) = self.overlay.as_mut() {
+                        overlay.toggle();
+                        if overlay.is_open() {
+                            if let Some(window) = self.window.as_ref() {
+                                set_cursor_captured(window, false);
+                            }
+                            self.cursor_captured = false;
+                            self.input.reset_mouse();
+                        }
+                    }
+                } else if down && self.overlay.as_ref().map(|o| o.is_open()).unwrap_or(false) {
+                    let listening = self.overlay.as_ref().map(|o| o.is_listening()).unwrap_or(false);
+                    if code == KeyCode::Escape {
+                        if let Some(overlay) = self.overlay.as_mut() {
+                            overlay.cancel_rebind_or_close();
+                        }
+                    } else if listening {
+                        if let Some(vk) = keycode_to_vk(code) {
+                            if let Some(overlay) = self.overlay.as_mut() {
+                                overlay.finish_rebind(&mut self.settings, vk, &self.config_path);
+                            }
+                        }
+                    } else if let Some(overlay) = self.overlay.as_mut() {
+                        match code {
+                            KeyCode::ArrowUp => overlay.push_nav(MenuNavAction::Up),
+                            KeyCode::ArrowDown => overlay.push_nav(MenuNavAction::Down),
+                            KeyCode::ArrowLeft => overlay.push_nav(MenuNavAction::Left),
+                            KeyCode::ArrowRight => overlay.push_nav(MenuNavAction::Right),
+                            KeyCode::Enter | KeyCode::NumpadEnter => overlay.push_nav(MenuNavAction::Confirm),
+                            KeyCode::KeyQ => overlay.push_nav(MenuNavAction::PrevTab),
+                            KeyCode::KeyE => overlay.push_nav(MenuNavAction::NextTab),
+                            _ => {}
+                        }
+                    }
+                } else if down && code == KeyCode::Escape && self.cursor_captured {
+                    if let Some(window) = self.window.as_ref() {
+                        set_cursor_captured(window, false);
+                    }
+                    self.cursor_captured = false;
+                    self.input.reset_mouse();
+                } else if let Some(vk) = keycode_to_vk(code) {
+                    self.input.set_vk(vk, down);
+                }
+            }
+            WindowEvent::RedrawRequested => {
+                let now = Instant::now();
+                let dt = now.duration_since(self.last_frame).as_secs_f32();
+                self.last_frame = now;
+                let overlay_open = self.overlay.as_ref().map(|o| o.is_open()).unwrap_or(false);
+                let pad = self.input.poll_with_dt(&self.settings, dt, overlay_open);
+                let (dyaw, dpitch) = self.input.consume_mouse_look(&self.settings, overlay_open);
+                // Edge-detect gamepad buttons to drive the global menu when open.
+                let pb = pad.gamepad.buttons;
+                let pa = pad.gamepad.analog_buttons[hp2_ffi::analog::A] > 128;
+                let pb_btn = pad.gamepad.analog_buttons[hp2_ffi::analog::B] > 128;
+                let plb = pad.gamepad.analog_buttons[hp2_ffi::analog::WHITE] > 128;
+                let prb = pad.gamepad.analog_buttons[hp2_ffi::analog::BLACK] > 128;
+                if overlay_open {
+                    if let Some(overlay) = self.overlay.as_mut() {
+                        let rising = pb & !self.prev_pad_buttons;
+                        if (rising & hp2_ffi::buttons::DPAD_UP) != 0 {
+                            overlay.push_nav(MenuNavAction::Up);
+                        }
+                        if (rising & hp2_ffi::buttons::DPAD_DOWN) != 0 {
+                            overlay.push_nav(MenuNavAction::Down);
+                        }
+                        if (rising & hp2_ffi::buttons::DPAD_LEFT) != 0 {
+                            overlay.push_nav(MenuNavAction::Left);
+                        }
+                        if (rising & hp2_ffi::buttons::DPAD_RIGHT) != 0 {
+                            overlay.push_nav(MenuNavAction::Right);
+                        }
+                        if pa && !self.prev_pad_a {
+                            overlay.push_nav(MenuNavAction::Confirm);
+                        }
+                        if pb_btn && !self.prev_pad_b {
+                            overlay.push_nav(MenuNavAction::Back);
+                        }
+                        if plb && !self.prev_pad_lb {
+                            overlay.push_nav(MenuNavAction::PrevTab);
+                        }
+                        if prb && !self.prev_pad_rb {
+                            overlay.push_nav(MenuNavAction::NextTab);
+                        }
+                    }
+                }
+                self.prev_pad_buttons = pb;
+                self.prev_pad_a = pa;
+                self.prev_pad_b = pb_btn;
+                self.prev_pad_lb = plb;
+                self.prev_pad_rb = prb;
+                #[cfg(feature = "link-xboxrecomp")]
+                if dyaw != 0.0 || dpitch != 0.0 {
+                    if let Ok(mut pending) = PENDING_MOUSE_LOOK.lock() {
+                        pending.0 += dyaw;
+                        pending.1 += dpitch;
+                    }
+                }
+                #[cfg(not(feature = "link-xboxrecomp"))]
+                let _ = (dyaw, dpitch);
+                if let Some(overlay) = self.overlay.as_mut() {
+                    overlay.set_active_device(self.input.active_device);
+                    if overlay.take_quit_request() {
+                        event_loop.exit();
+                        return;
+                    }
+                    if overlay.take_reload_request() {
+                        self.settings = Settings::load_from(&self.config_path);
+                        overlay.settings_dirty = true;
+                        if let Some(window) = self.window.as_ref() {
+                            let _ = window.request_inner_size(LogicalSize::new(
+                                self.settings.width as f64,
+                                self.settings.height as f64,
+                            ));
+                        }
+                    }
+                    if let Some((rw, rh)) = overlay.take_resize_request() {
+                        if let Some(window) = self.window.as_ref() {
+                            let _ = window.request_inner_size(LogicalSize::new(rw as f64, rh as f64));
+                        }
+                    }
+                    if overlay.settings_dirty {
+                        overlay.settings_dirty = false;
+                        if let Some(renderer) = self.renderer.as_mut() {
+                            renderer.set_vsync(self.settings.vsync);
+                        }
+                        if self.last_display_mode != self.settings.display_mode {
+                            if let Some(window) = self.window.as_ref() {
+                                apply_display_mode(window, self.settings.display_mode);
+                            }
+                            self.last_display_mode = self.settings.display_mode;
+                        }
+                        if !self.settings.mouse_capture && self.cursor_captured {
+                            if let Some(window) = self.window.as_ref() {
+                                set_cursor_captured(window, false);
+                            }
+                            self.cursor_captured = false;
+                        }
+                        #[cfg(feature = "link-xboxrecomp")]
+                        apply_guest_aspect(self.settings.aspect);
+                        #[cfg(feature = "link-xboxrecomp")]
+                        if let Some(lock) = SHARED_NV2A.get() {
+                            if let Ok(mut nv) = lock.lock() {
+                                nv.set_aniso(self.settings.aniso);
+                                nv.set_msaa(self.settings.msaa);
+                                nv.set_stochastic(self.settings.stochastic_tiling, self.settings.stochastic_strength);
+                                if nv.set_scale(self.settings.internal_scale) {
+                                    if let Some(renderer) = self.renderer.as_mut() {
+                                        let (rw, rh) = nv.resolution();
+                                        renderer.set_nv2a_output_sized(&nv.output_view, rw, rh);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                #[cfg(feature = "link-xboxrecomp")]
+                if let Some(st) = SHARED_INPUT.get() {
+                    if let Ok(mut guard) = st.lock() {
+                        *guard = if overlay_open {
+                            hp2_ffi::XboxInputState {
+                                packet_number: pad.packet_number,
+                                gamepad: hp2_ffi::XboxGamepad::default(),
+                            }
+                        } else {
+                            pad
+                        };
+                    }
+                }
+                #[cfg(not(feature = "link-xboxrecomp"))]
+                let _ = pad;
+
+                let status_str = self
+                    .boot_status
+                    .lock()
+                    .map(|s| s.clone())
+                    .unwrap_or_default();
+
+                if let (Some(window), Some(renderer), Some(overlay)) = (
+                    self.window.as_ref(),
+                    self.renderer.as_mut(),
+                    self.overlay.as_mut(),
+                ) {
+                    #[cfg_attr(not(feature = "link-xboxrecomp"), allow(unused_mut))]
+                    let mut use_nv2a = false;
+                    #[cfg(feature = "link-xboxrecomp")]
+                    {
+                        static GUI_FRAMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                        let fc = GUI_FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                        let mut ov_non_black = 0u32;
+                        // SAFETY: checks active XMV overlay and copies RGBA if enabled.
+                        let ov_active = unsafe {
+                            hp2_ffi::hp2_copy_overlay_rgba(
+                                self.fb_rgba.as_mut_ptr(),
+                                640,
+                                480,
+                                &mut ov_non_black,
+                            ) != 0
+                        };
+                        let nv_flips = NV2A_FLIPS.load(std::sync::atomic::Ordering::Relaxed);
+                        if ov_active {
+                            renderer.upload_framebuffer(&self.fb_rgba, 640, 480);
+                            if fc == 1 || fc % 60 == 0 {
+                                log::info!("[GUI] frame={fc} overlay non_black={ov_non_black}");
+                            }
+                            if let Ok(mut s) = self.boot_status.lock() {
+                                *s = format!("XMV video | non_black={ov_non_black}");
+                            }
+                        } else if nv_flips > 0 {
+                            use_nv2a = true;
+                            if fc == 1 || fc % 60 == 0 {
+                                log::info!("[GUI] frame={fc} nv2a_gpu flips={nv_flips}");
+                            }
+                            if let Ok(mut s) = self.boot_status.lock() {
+                                *s = format!("Vulkan NV2A | flips={nv_flips}");
+                            }
+                        } else if let Some((va, pitch, flips, non_black)) = sample_guest_framebuffer(&mut self.fb_rgba) {
+                            renderer.upload_framebuffer(&self.fb_rgba, 640, 480);
+                            if fc == 1 || fc % 60 == 0 {
+                                log::info!("[GUI] frame={fc} sw va=0x{va:08X} pitch={pitch} flips={flips} non_black={non_black}");
+                            }
+                            if let Ok(mut s) = self.boot_status.lock() {
+                                *s = format!("Guest live | flips={flips} | non_black={non_black}");
+                            }
+                        }
+                    }
+                    if dt > 0.0 {
+                        let next_fps = overlay.fps() * 0.9 + (1.0 / dt) * 0.1;
+                        overlay.set_fps(next_fps);
+                    }
+                    let sz = window.inner_size();
+                    if sz.width > 0 && sz.height > 0 && renderer.surface_size() != (sz.width, sz.height) {
+                        renderer.resize(sz.width, sz.height);
+                    }
+                    let cfg_path = &self.config_path;
+                    let settings = &mut self.settings;
+                    let snapshot = settings.clone();
+                    let result = renderer.render_frame_src(&snapshot, use_nv2a, |dev, q, enc, view, _fmt, w, h| {
+                        overlay.render(dev, q, enc, view, window, w, h, settings, cfg_path, &status_str);
+                    });
+                    match result {
+                        Ok(()) => {}
+                        Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
+                            let sz = window.inner_size();
+                            log::info!("[GPU] surface lost/outdated; reconfiguring to {}x{}", sz.width, sz.height);
+                            renderer.reconfigure_surface(sz.width, sz.height);
+                        }
+                        Err(wgpu::SurfaceError::Timeout) => {
+                            log::warn!("[GPU] surface acquire timeout; skipping frame");
+                        }
+                        Err(wgpu::SurfaceError::OutOfMemory) => {
+                            log::error!("[GPU] surface out of memory");
+                            event_loop.exit();
+                        }
+                        Err(wgpu::SurfaceError::Other) => {
+                            log::warn!("[GPU] surface error (other); skipping frame");
+                        }
+                    }
+                    window.request_redraw();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn main() {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    crash::install();
+    log::info!("=== HP2-Recompiled (Linux / Rust host) ===");
+    let game_dir = find_game_dir();
+    let settings = Settings::load_from(&PathBuf::from("hpcos.toml"));
+    #[cfg(feature = "link-xboxrecomp")]
+    let (preloaded_xbe, audio) = match init_guest_memory_early(&game_dir, &settings) {
+        Ok((data, audio)) => {
+            log::info!("[BOOT] guest memory, kernel & audio ready ({} bytes XBE)", data.len());
+            (Some(data), audio)
+        }
+        Err(e) => {
+            log::error!("[BOOT] {e}");
+            (None, AudioOutput::start(settings.speakers))
+        }
+    };
+    #[cfg(not(feature = "link-xboxrecomp"))]
+    let audio = AudioOutput::start(settings.speakers);
+    if env::args().any(|a| a == "--headless") {
+        let _keep_audio = audio;
+        log::info!("[HEADLESS] game_dir={}", game_dir.display());
+        #[cfg(feature = "link-xboxrecomp")]
+        {
+            if nv2a_gpu_requested() && SHARED_NV2A.get().is_none() {
+                match hp2_gpu::nv2a::Nv2aBackend::new_headless(settings.internal_scale.clamp(1, 4)) {
+                    Ok(mut nv) => {
+                        nv.set_aniso(settings.aniso);
+                        nv.set_msaa(settings.msaa);
+                        nv.set_stochastic(settings.stochastic_tiling, settings.stochastic_strength);
+                        // SAFETY: guest memory layout is initialized above.
+                        nv.set_guest_mem_offset(unsafe { hp2_ffi::g_xbox_mem_offset } as usize);
+                        let _ = SHARED_NV2A.set(Mutex::new(nv));
+                    }
+                    Err(e) => log::warn!("[NV2A-GPU] headless init failed, using software: {e}"),
+                }
+            }
+            let status = Arc::new(Mutex::new(String::new()));
+            if let Some(xbe) = preloaded_xbe {
+                spawn_guest_thread(xbe, Arc::clone(&status));
+            }
+            let secs = env::var("HP2_HEADLESS_SECS")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(3);
+            let auto_start = env::var("HP2_AUTO_SKIP_TEST").ok().as_deref() == Some("1");
+            let dump_dir = env::var("HP2_MULTI_DUMP_DIR").ok();
+            let mut next_dump = 0usize;
+            let dump_times: Vec<u64> = env::var("HP2_DUMP_TIMES")
+                .ok()
+                .map(|s| s.split(',').filter_map(|p| p.trim().parse::<u64>().ok()).collect())
+                .filter(|v: &Vec<u64>| !v.is_empty())
+                .unwrap_or_else(|| vec![8, 12, 16, 20, 24, 28]);
+            let nav_events: Vec<(u128, u128, String)> = env::var("HP2_NAV_SCRIPT")
+                .ok()
+                .map(|s| {
+                    s.split(',')
+                        .filter_map(|item| {
+                            let mut it = item.trim().split(':');
+                            let t0 = it.next()?.parse::<u128>().ok()?;
+                            let btn = it.next()?.to_string();
+                            let dur = it.next().and_then(|d| d.parse::<u128>().ok()).unwrap_or(220);
+                            Some((t0, dur, btn))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let start_t = Instant::now();
+            while start_t.elapsed() < std::time::Duration::from_secs(secs) {
+                let elapsed_s = start_t.elapsed().as_secs();
+                let elapsed_ms = start_t.elapsed().as_millis();
+                if !nav_events.is_empty() {
+                    if let Some(lock) = SHARED_INPUT.get() {
+                        if let Ok(mut st) = lock.lock() {
+                            st.packet_number = st.packet_number.wrapping_add(1);
+                            st.gamepad.buttons = 0;
+                            st.gamepad.analog_buttons = [0; 8];
+                            for (t0, dur, btn) in &nav_events {
+                                if elapsed_ms >= *t0 && elapsed_ms < t0 + dur {
+                                    match btn.as_str() {
+                                        "START" => st.gamepad.buttons |= hp2_ffi::buttons::START,
+                                        "BACK" => st.gamepad.buttons |= hp2_ffi::buttons::BACK,
+                                        "UP" => st.gamepad.buttons |= hp2_ffi::buttons::DPAD_UP,
+                                        "DOWN" => st.gamepad.buttons |= hp2_ffi::buttons::DPAD_DOWN,
+                                        "LEFT" => st.gamepad.buttons |= hp2_ffi::buttons::DPAD_LEFT,
+                                        "RIGHT" => st.gamepad.buttons |= hp2_ffi::buttons::DPAD_RIGHT,
+                                        "A" => st.gamepad.analog_buttons[hp2_ffi::analog::A] = 255,
+                                        "B" => st.gamepad.analog_buttons[hp2_ffi::analog::B] = 255,
+                                        _ => {}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if auto_start && elapsed_s >= 4 {
+                    if let Some(lock) = SHARED_INPUT.get() {
+                        if let Ok(mut st) = lock.lock() {
+                            st.packet_number = st.packet_number.wrapping_add(1);
+                            st.gamepad.buttons = 0;
+                            st.gamepad.analog_buttons = [0; 8];
+                            if dump_dir.is_some() {
+                                // Scripted test navigation: skip intro -> press Start -> Down to Options -> A -> Down
+                                if (4..12).contains(&elapsed_s) && (elapsed_ms / 250) % 2 == 0 {
+                                    st.gamepad.buttons = hp2_ffi::buttons::START;
+                                } else if elapsed_s == 16 && (elapsed_ms % 1000) < 250 {
+                                    st.gamepad.buttons = hp2_ffi::buttons::DPAD_DOWN;
+                                } else if elapsed_s == 18 && (elapsed_ms % 1000) < 250 {
+                                    st.gamepad.buttons = hp2_ffi::buttons::DPAD_DOWN;
+                                } else if elapsed_s == 20 && (elapsed_ms % 1000) < 250 {
+                                    st.gamepad.analog_buttons[hp2_ffi::analog::A] = 255;
+                                } else if elapsed_s == 24 && (elapsed_ms % 1000) < 250 {
+                                    st.gamepad.buttons = hp2_ffi::buttons::DPAD_DOWN;
+                                }
+                            } else if (elapsed_ms / 300) % 2 == 0 {
+                                st.gamepad.buttons = hp2_ffi::buttons::START;
+                                st.gamepad.analog_buttons[hp2_ffi::analog::A] = 255;
+                            }
+                        }
+                    }
+                }
+                if let Some(ref dir) = dump_dir {
+                    if next_dump < dump_times.len() && elapsed_s >= dump_times[next_dump] {
+                        let path = format!("{dir}/screen_{}s.ppm", dump_times[next_dump]);
+                        let mut ov_rgba = vec![0u8; 640 * 480 * 4];
+                        let mut ov_non_black = 0u32;
+                        let ov_active = unsafe {
+                            hp2_ffi::hp2_copy_overlay_rgba(ov_rgba.as_mut_ptr(), 640, 480, &mut ov_non_black) != 0
+                        };
+                        let nv_flips = NV2A_FLIPS.load(std::sync::atomic::Ordering::Relaxed);
+                        if !ov_active && nv_flips > 0 {
+                            if let Some(lock) = SHARED_NV2A.get() {
+                                if let Ok(mut nv) = lock.lock() {
+                                    let (w, h, rgba) = nv.read_output_rgba();
+                                    let mut non_black = 0usize;
+                                    let mut ppm = Vec::with_capacity((w * h * 3 + 32) as usize);
+                                    ppm.extend_from_slice(format!("P6\n{w} {h}\n255\n").as_bytes());
+                                    for px in rgba.chunks_exact(4) {
+                                        if (px[0] | px[1] | px[2]) != 0 { non_black += 1; }
+                                        ppm.extend_from_slice(&px[..3]);
+                                    }
+                                    let _ = std::fs::write(&path, &ppm);
+                                    log::info!("[MULTIDUMP] {path} (nv2a {w}x{h}) flips={nv_flips} draws={} non_black={non_black}", nv.draws);
+                                }
+                            }
+                        } else if let Some((va, pitch, flips, non_black)) = sample_guest_framebuffer(&mut ov_rgba) {
+                            let mut ppm = Vec::with_capacity(640 * 480 * 3 + 32);
+                            ppm.extend_from_slice(b"P6\n640 480\n255\n");
+                            for px in ov_rgba.chunks_exact(4) {
+                                ppm.extend_from_slice(&px[..3]);
+                            }
+                            let _ = std::fs::write(&path, &ppm);
+                            log::info!("[MULTIDUMP] {path} (ov/sw) va=0x{va:08X} pitch={pitch} flips={flips} non_black={non_black}");
+                        }
+                        next_dump += 1;
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(80));
+            }
+            log::info!(
+                "[HEADLESS] io input_polls={} audio_submits={} audio_peak={}",
+                INPUT_POLLS.load(std::sync::atomic::Ordering::Relaxed),
+                AUDIO_SUBMITS.load(std::sync::atomic::Ordering::Relaxed),
+                AUDIO_PEAK.load(std::sync::atomic::Ordering::Relaxed)
+            );
+            #[cfg(feature = "link-xboxrecomp")]
+            {
+                let mut fb = vec![0u8; 640 * 480 * 4];
+                if let Some((va, pitch, flips, non_black)) = sample_guest_framebuffer(&mut fb) {
+                    log::info!(
+                        "[HEADLESS] fb va=0x{va:08X} pitch={pitch} flips={flips} non_black_pixels={non_black}"
+                    );
+                    if let Ok(dump_path) = env::var("HP2_DUMP_FB") {
+                        let mut ppm = Vec::with_capacity(640 * 480 * 3 + 32);
+                        ppm.extend_from_slice(b"P6\n640 480\n255\n");
+                        for px in fb.chunks_exact(4) {
+                            ppm.extend_from_slice(&px[..3]);
+                        }
+                        if let Err(e) = std::fs::write(&dump_path, &ppm) {
+                            log::warn!("[HEADLESS] dump failed: {e}");
+                        } else {
+                            log::info!("[HEADLESS] dumped {dump_path} ({} bytes)", ppm.len());
+                        }
+                    }
+                } else {
+                    log::warn!("[HEADLESS] no framebuffer ready yet");
+                }
+            }
+            log::info!("[HEADLESS] status={}", status.lock().map(|s| s.clone()).unwrap_or_default());
+        }
+        return;
+    }
+    let event_loop = EventLoop::new().expect("create event loop");
+    event_loop.set_control_flow(ControlFlow::Poll);
+    let mut app = App::new(
+        settings,
+        audio,
+        #[cfg(feature = "link-xboxrecomp")]
+        preloaded_xbe,
+    );
+    event_loop.run_app(&mut app).expect("run event loop");
+}

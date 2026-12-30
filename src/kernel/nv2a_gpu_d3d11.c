@@ -1545,12 +1545,40 @@ static int gpu_present(void *hwnd_, const XboxPresentInfo *pi)
 #else  /* !_WIN32 */
 
 #include "nv2a_gpu.h"
-int  nv2a_gpu_enabled(void) { return 0; }
+#include <stdlib.h>
+
+/* Weak hooks implemented by the Rust wgpu backend (hp2-bin). */
+__attribute__((weak)) int  hp2_nv2a_gpu_enabled(void);
+__attribute__((weak)) void hp2_nv2a_gpu_draw(const Nv2aGpuState *st, const Nv2aGpuVertex *v,
+                                             uint32_t nv, const uint32_t *idx, uint32_t nidx);
+__attribute__((weak)) void hp2_nv2a_gpu_clear(const Nv2aGpuState *st, uint32_t param,
+                                              uint32_t color, uint32_t zs);
+__attribute__((weak)) void hp2_nv2a_gpu_flip(uint32_t color_base);
+
+int nv2a_gpu_enabled(void)
+{
+    const char *e = getenv("RECOMP_GPU");
+    if (e && e[0] == '0' && e[1] == '\0') return 0;
+    return (hp2_nv2a_gpu_enabled && hp2_nv2a_gpu_enabled()) ? 1 : 0;
+}
+
 void nv2a_gpu_draw(const Nv2aGpuState *st, const Nv2aGpuVertex *v, uint32_t nv,
                    const uint32_t *idx, uint32_t nidx)
-{ (void)st; (void)v; (void)nv; (void)idx; (void)nidx; }
+{
+    if (hp2_nv2a_gpu_draw)
+        hp2_nv2a_gpu_draw(st, v, nv, idx, nidx);
+}
+
 void nv2a_gpu_clear(const Nv2aGpuState *st, uint32_t param, uint32_t color, uint32_t zs)
-{ (void)st; (void)param; (void)color; (void)zs; }
-void nv2a_gpu_flip(uint32_t color_base) { (void)color_base; }
+{
+    if (hp2_nv2a_gpu_clear)
+        hp2_nv2a_gpu_clear(st, param, color, zs);
+}
+
+void nv2a_gpu_flip(uint32_t color_base)
+{
+    if (hp2_nv2a_gpu_flip)
+        hp2_nv2a_gpu_flip(color_base);
+}
 
 #endif

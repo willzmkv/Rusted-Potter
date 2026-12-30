@@ -20,6 +20,7 @@
 #include <string.h>
 #include <setjmp.h>
 #if !defined(_WIN32)
+#include <time.h>     /* nanosleep */
 #include <unistd.h>   /* _exit */
 #endif
 
@@ -755,28 +756,35 @@ int xbox_Nv2aMirrorCounter(uint32_t device_ptr_va,
     return 0;
 }
 
-static void counter_mirrors_tick(void)
+static void counter_mirrors_snapshot(uint32_t out[XBOX_MAX_COUNTER_MIRRORS])
 {
     for (int i = 0; i < g_counter_mirror_count; i++) {
-        uint32_t dev;
-
+        out[i] = 0;
         if (!fence_readable(g_counter_mirrors[i].device_ptr_va, 4))
             continue;
-        dev = *(volatile uint32_t *)((uintptr_t)g_counter_mirrors[i].device_ptr_va
-                                     + g_memory_offset);
-        if (!fence_readable(dev + g_counter_mirrors[i].src_off, 4)
-                || !fence_readable(dev + g_counter_mirrors[i].dst_off, 4))
+        uint32_t dev = *(volatile uint32_t *)((uintptr_t)g_counter_mirrors[i].device_ptr_va
+                                              + g_memory_offset);
+        if (!fence_readable(dev + g_counter_mirrors[i].src_off, 4))
             continue;
-        {
-            volatile uint32_t *dst =
-                (volatile uint32_t *)((uintptr_t)(dev + g_counter_mirrors[i].dst_off)
-                                      + g_memory_offset);
-            uint32_t src =
-                *(volatile uint32_t *)((uintptr_t)(dev + g_counter_mirrors[i].src_off)
-                                       + g_memory_offset);
-            if (*dst != src)
-                *dst = src;
-        }
+        out[i] = *(volatile uint32_t *)((uintptr_t)(dev + g_counter_mirrors[i].src_off)
+                                        + g_memory_offset);
+    }
+}
+
+static void counter_mirrors_commit(const uint32_t snap[XBOX_MAX_COUNTER_MIRRORS])
+{
+    for (int i = 0; i < g_counter_mirror_count; i++) {
+        if (!fence_readable(g_counter_mirrors[i].device_ptr_va, 4))
+            continue;
+        uint32_t dev = *(volatile uint32_t *)((uintptr_t)g_counter_mirrors[i].device_ptr_va
+                                              + g_memory_offset);
+        if (!fence_readable(dev + g_counter_mirrors[i].dst_off, 4))
+            continue;
+        volatile uint32_t *dst =
+            (volatile uint32_t *)((uintptr_t)(dev + g_counter_mirrors[i].dst_off)
+                                  + g_memory_offset);
+        if (*dst != snap[i])
+            *dst = snap[i];
     }
 }
 
@@ -883,31 +891,38 @@ static void frame_counters_tick(void)
     }
 }
 
-static void fence_mirrors_tick(void)
+static void fence_mirrors_snapshot(uint32_t out[XBOX_MAX_FENCE_MIRRORS])
 {
     for (int i = 0; i < g_fence_mirror_count; i++) {
-        uint32_t dev, get_ptr;
-
+        out[i] = 0;
         if (!fence_readable(g_fence_mirrors[i].device_ptr_va, 4))
             continue;
-        dev = *(volatile uint32_t *)((uintptr_t)g_fence_mirrors[i].device_ptr_va
-                                     + g_memory_offset);
-        if (!fence_readable(dev + g_fence_mirrors[i].get_ptr_off, 4)
-                || !fence_readable(dev + g_fence_mirrors[i].put_off, 4))
+        uint32_t dev = *(volatile uint32_t *)((uintptr_t)g_fence_mirrors[i].device_ptr_va
+                                              + g_memory_offset);
+        if (!fence_readable(dev + g_fence_mirrors[i].put_off, 4))
             continue;
-        get_ptr = *(volatile uint32_t *)((uintptr_t)(dev + g_fence_mirrors[i].get_ptr_off)
-                                         + g_memory_offset);
+        out[i] = *(volatile uint32_t *)((uintptr_t)(dev + g_fence_mirrors[i].put_off)
+                                        + g_memory_offset);
+    }
+}
+
+static void fence_mirrors_commit(const uint32_t snap[XBOX_MAX_FENCE_MIRRORS])
+{
+    for (int i = 0; i < g_fence_mirror_count; i++) {
+        if (!fence_readable(g_fence_mirrors[i].device_ptr_va, 4))
+            continue;
+        uint32_t dev = *(volatile uint32_t *)((uintptr_t)g_fence_mirrors[i].device_ptr_va
+                                              + g_memory_offset);
+        if (!fence_readable(dev + g_fence_mirrors[i].get_ptr_off, 4))
+            continue;
+        uint32_t get_ptr = *(volatile uint32_t *)((uintptr_t)(dev + g_fence_mirrors[i].get_ptr_off)
+                                                  + g_memory_offset);
         if (!fence_readable(get_ptr, 4))
             continue;
-        {
-            volatile uint32_t *fence =
-                (volatile uint32_t *)((uintptr_t)get_ptr + g_memory_offset);
-            uint32_t put =
-                *(volatile uint32_t *)((uintptr_t)(dev + g_fence_mirrors[i].put_off)
-                                       + g_memory_offset);
-            if (*fence != put)
-                *fence = put;
-        }
+        volatile uint32_t *fence =
+            (volatile uint32_t *)((uintptr_t)get_ptr + g_memory_offset);
+        if (*fence != snap[i])
+            *fence = snap[i];
     }
 }
 
@@ -978,10 +993,12 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
      * NtDelayExecution takes 100 ns units; Wine sleeps that long, Windows rounds up to the timer resolution. */
     const char *sleep_env = getenv("RECOMP_ACK_SLEEP_US");
     LONGLONG ack_sleep_us = sleep_env && *sleep_env ? (LONGLONG)strtoul(sleep_env, NULL, 10) : 0;
+#ifdef _WIN32
     typedef LONG (NTAPI *delay_fn)(BOOLEAN, PLARGE_INTEGER);
     delay_fn nt_delay = (delay_fn)(void *)GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtDelayExecution");
     LARGE_INTEGER ack_delay;
     ack_delay.QuadPart = -ack_sleep_us * 10;
+#endif
     while (!InterlockedCompareExchange(&g_nv2a_ack_stop, 0, 0)) {
         int vblank = s_vblank_owned != 0;
         for (size_t i = 0; i < sizeof(NV2A_ACK) / sizeof(NV2A_ACK[0]); i++) {
@@ -1024,10 +1041,8 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
          *
          * The advance now happens after the scan, further down, which is
          * also the only ordering that gives the title real back-pressure. */
-        fence_mirrors_tick();
         dsp_ack_tick();
         poke_tick();
-        counter_mirrors_tick();
         frame_counters_tick();
         framebuffer_probe_tick();
 
@@ -1049,56 +1064,28 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
              * is being drawn and the missing piece is upstream of the GPU. */
             static DWORD  last_put_ms;
             static uint32_t last_put;
+            uint32_t fence_snap[XBOX_MAX_FENCE_MIRRORS];
+            uint32_t counter_snap[XBOX_MAX_COUNTER_MIRRORS];
             DWORD now_ms = GetTickCount();
+            /* Snapshot fence/counter before scanning so guest writes during
+             * execution are never acknowledged before their commands run. */
+            fence_mirrors_snapshot(fence_snap);
+            counter_mirrors_snapshot(counter_snap);
+            __sync_synchronize();
             uint32_t put = *(volatile uint32_t *)((char *)regs + NV2A_USER_DMA_PUT);
             if (put != last_put || (now_ms - last_put_ms) > 2000) {
+                uint32_t new_get = put;
                 /* Survey the segment the title just submitted, once. */
                 {
-                    extern void nv2a_pb_scan(uint32_t, uint32_t);
+                    extern uint32_t nv2a_pb_exec_ring(uint32_t, uint32_t);
                     extern void nv2a_pb_scan_report(void);
                     static DWORD last_report;
 
-                    /* DMA_PUT holds a PHYSICAL address -- Xbox D3D writes
-                     * `VA & 0x0FFFFFFF` and reads the GPU's position back as
-                     * `GET | 0x80000000`. nv2a_pb_scan reads guest VAs, so
-                     * handing it the raw register value pointed it at low
-                     * memory: for the Xbox Dashboard, whose pushbuffer is at
-                     * 0x80001000, PUT reads 0x1000 and the survey walked the
-                     * fake TIB. It reported a plausible-looking inventory of
-                     * nothing, which is worse than reporting none -- the
-                     * conclusion drawn was "the title submits no methods"
-                     * while it was submitting them the whole time.
-                     *
-                     * The contiguous window IS the physical-address view, so
-                     * OR-ing its base is the documented round trip, not a
-                     * guess. */
-                    /* The pushbuffer is a ring, so PUT coming back below
-                     * where it was is a wrap, not a rewind. Scanning only
-                     * forward segments dropped everything written across
-                     * the seam -- one whole submission each time round.
-                     *
-                     * The ring's bounds are not published anywhere this
-                     * code can read, so they are learned: the lowest and
-                     * highest PUT seen bracket it. That is approximate on
-                     * the first lap and exact afterwards, and scanning a
-                     * little short of the true end costs the same commands
-                     * that were being lost anyway. */
-                    static uint32_t put_lo, put_hi;
-                    if (!put_lo || put < put_lo) put_lo = put;
-                    if (put > put_hi) put_hi = put;
-                    if (last_put && put > last_put) {
-                        nv2a_pb_scan(XBOX_CONTIG_BASE | (last_put & 0x0FFFFFFFu),
-                                     XBOX_CONTIG_BASE | (put      & 0x0FFFFFFFu));
-                    } else if (last_put && put < last_put) {
-                        if (put_hi > last_put)
-                            nv2a_pb_scan(
-                                XBOX_CONTIG_BASE | (last_put & 0x0FFFFFFFu),
-                                XBOX_CONTIG_BASE | (put_hi   & 0x0FFFFFFFu));
-                        if (put > put_lo)
-                            nv2a_pb_scan(
-                                XBOX_CONTIG_BASE | (put_lo & 0x0FFFFFFFu),
-                                XBOX_CONTIG_BASE | (put    & 0x0FFFFFFFu));
-                        if (getenv("RECOMP_PB_WRAP_TRACE")) {
+                    if (last_put && put != last_put) {
+                        uint32_t g_va = XBOX_CONTIG_BASE | (last_put & 0x0FFFFFFFu);
+                        uint32_t p_va = XBOX_CONTIG_BASE | (put      & 0x0FFFFFFFu);
+                        new_get = nv2a_pb_exec_ring(g_va, p_va) & 0x0FFFFFFFu;
+                        if (put < last_put && getenv("RECOMP_PB_WRAP_TRACE")) {
                             static unsigned wraps;
                             if (wraps++ < 8)
                                 fprintf(stderr, "  [NV2A] pushbuffer wrapped "
@@ -1124,13 +1111,18 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                     }
                 }
                 /* Consumed, now that it has actually been executed. */
+                __sync_synchronize();
                 {
                     volatile uint32_t *get =
                         (volatile uint32_t *)((char *)regs
                                               + NV2A_USER_DMA_GET);
-                    *get = put;
+                    *get = new_get;
                 }
-                last_put = put; last_put_ms = now_ms;
+                if (new_get == put) {
+                    fence_mirrors_commit(fence_snap);
+                    counter_mirrors_commit(counter_snap);
+                }
+                last_put = new_get; last_put_ms = now_ms;
                 /* GET as well as PUT. A title that stops submitting has either
                  * finished or is spinning on the GPU catching up, and only GET
                  * tells those apart -- D3D waits for GET to reach PUT before it
@@ -1181,8 +1173,17 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
          * the core, so this loop alone kept one host core at 100%. RECOMP_ACK_SLEEP_US rests that many
          * microseconds instead. A whole millisecond was too long for the DSP acknowledge the audio waits on
          * (HP:CoS crackled); a few hundred keep both. */
+#ifdef _WIN32
         if (ack_sleep_us && nt_delay) nt_delay(FALSE, &ack_delay);
         else Sleep(0);
+#else
+        if (ack_sleep_us) {
+            struct timespec ts = { (time_t)(ack_sleep_us / 1000000), (long)((ack_sleep_us % 1000000) * 1000) };
+            nanosleep(&ts, NULL);
+        } else {
+            Sleep(0);
+        }
+#endif
     }
     return 0;
 }

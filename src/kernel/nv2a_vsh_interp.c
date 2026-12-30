@@ -34,7 +34,26 @@
 #include <stdlib.h>
 #include <string.h>
 
+typedef struct {
+    uint8_t mux, reg, neg, s0, s1, s2, s3;
+} DecSrc;
+
+typedef struct {
+    uint8_t mac, ilu, mac_mask, ilu_mask;
+    uint8_t tdst, omask, oaddr, out_to_o;
+    uint8_t out_ilu, rel, final, cidx, iidx;
+    DecSrc  src[3];
+} DecIns;
+
 static uint32_t s_program[NV2A_VSH_SLOTS][4];
+static DecIns   s_decoded[NV2A_VSH_SLOTS];
+static uint8_t  s_decoded_ok[NV2A_VSH_SLOTS];
+static uint8_t  s_prog_dirty = 1;
+static uint8_t  s_prog_has_final;
+static uint8_t  s_prog_kind;
+static uint32_t s_prog_end;
+static uint16_t s_in_mask = 0xFFFFu;
+static uint16_t s_temp_used = 0x0FFFu;
 static float    s_const[NV2A_VSH_CONSTANTS][4];
 static uint32_t s_load_slot, s_load_word, s_start_slot;
 static uint32_t s_const_load, s_const_word;
@@ -43,6 +62,42 @@ static uint32_t s_cxt_write;
 static uint32_t field(const uint32_t *ins, int dw, int lo, int width)
 {
     return (ins[dw] >> lo) & ((1u << width) - 1u);
+}
+
+static void decode_slot(uint32_t slot)
+{
+    const uint32_t *ins = s_program[slot];
+    DecIns *d = &s_decoded[slot];
+    uint32_t sw0 = field(ins, 1, 0, 8), sw1 = field(ins, 2, 17, 8), sw2 = field(ins, 2, 2, 8);
+    d->mac = (uint8_t)field(ins, 1, 21, 4);
+    d->ilu = (uint8_t)field(ins, 1, 25, 3);
+    d->cidx = (uint8_t)field(ins, 1, 13, 8);
+    d->iidx = (uint8_t)field(ins, 1, 9, 4);
+    d->mac_mask = (uint8_t)field(ins, 3, 24, 4);
+    d->tdst = (uint8_t)field(ins, 3, 20, 4);
+    d->ilu_mask = (uint8_t)field(ins, 3, 16, 4);
+    d->omask = (uint8_t)field(ins, 3, 12, 4);
+    d->out_to_o = (uint8_t)field(ins, 3, 11, 1);
+    d->oaddr = (uint8_t)field(ins, 3, 3, 8);
+    d->out_ilu = (uint8_t)field(ins, 3, 2, 1);
+    d->rel = (uint8_t)field(ins, 3, 1, 1);
+    d->final = (uint8_t)field(ins, 3, 0, 1);
+    d->src[0].neg = (uint8_t)field(ins, 1, 8, 1);
+    d->src[0].mux = (uint8_t)field(ins, 2, 26, 2);
+    d->src[0].reg = (uint8_t)field(ins, 2, 28, 4);
+    d->src[0].s0 = (sw0 >> 6) & 3; d->src[0].s1 = (sw0 >> 4) & 3;
+    d->src[0].s2 = (sw0 >> 2) & 3; d->src[0].s3 = sw0 & 3;
+    d->src[1].neg = (uint8_t)field(ins, 2, 25, 1);
+    d->src[1].mux = (uint8_t)field(ins, 2, 11, 2);
+    d->src[1].reg = (uint8_t)field(ins, 2, 13, 4);
+    d->src[1].s0 = (sw1 >> 6) & 3; d->src[1].s1 = (sw1 >> 4) & 3;
+    d->src[1].s2 = (sw1 >> 2) & 3; d->src[1].s3 = sw1 & 3;
+    d->src[2].neg = (uint8_t)field(ins, 2, 10, 1);
+    d->src[2].mux = (uint8_t)field(ins, 3, 28, 2);
+    d->src[2].reg = (uint8_t)((field(ins, 2, 0, 2) << 2) | field(ins, 3, 30, 2));
+    d->src[2].s0 = (sw2 >> 6) & 3; d->src[2].s1 = (sw2 >> 4) & 3;
+    d->src[2].s2 = (sw2 >> 2) & 3; d->src[2].s3 = sw2 & 3;
+    s_decoded_ok[slot] = 1;
 }
 
 /* ---- uploads ------------------------------------------------------------ */
@@ -55,15 +110,18 @@ void nv2a_vsh_set_load_slot(uint32_t slot)
 
 void nv2a_vsh_program_word(uint32_t word)
 {
-    if (s_load_slot < NV2A_VSH_SLOTS)
+    if (s_load_slot < NV2A_VSH_SLOTS) {
         s_program[s_load_slot][s_load_word] = word;
+        s_decoded_ok[s_load_slot] = 0;
+        s_prog_dirty = 1;
+    }
     if (++s_load_word == 4) {
         s_load_word = 0;
         s_load_slot++;
     }
 }
 
-void nv2a_vsh_set_start_slot(uint32_t slot) { s_start_slot = slot; }
+void nv2a_vsh_set_start_slot(uint32_t slot) { if (s_start_slot != slot) { s_start_slot = slot; s_prog_dirty = 1; } }
 void nv2a_vsh_set_cxt_write(uint32_t enable) { s_cxt_write = enable; }
 
 void nv2a_vsh_set_constant_load(uint32_t index)
@@ -90,8 +148,97 @@ void nv2a_vsh_set_constant(uint32_t index, const float v[4])
 
 void nv2a_vsh_set_instruction(uint32_t slot, const uint32_t words[4])
 {
-    if (slot < NV2A_VSH_SLOTS)
+    if (slot < NV2A_VSH_SLOTS) {
         memcpy(s_program[slot], words, sizeof s_program[slot]);
+        s_decoded_ok[slot] = 0;
+        s_prog_dirty = 1;
+    }
+}
+
+static void analyze_program(void)
+{
+    uint32_t s;
+    uint16_t in_mask = 0, temp_used = 0;
+    s_prog_has_final = 0;
+    s_prog_end = s_start_slot;
+    for (s = s_start_slot; s < NV2A_VSH_SLOTS; s++) {
+        const DecIns *d;
+        if (!s_decoded_ok[s]) decode_slot(s);
+        d = &s_decoded[s];
+        if (d->mac) {
+            if (d->src[0].mux == 2) in_mask |= (uint16_t)(1u << d->iidx);
+            else if (d->src[0].mux == 1 && d->src[0].reg < 12) temp_used |= (uint16_t)(1u << d->src[0].reg);
+            if (d->mac != 1 && d->mac != 3 && d->mac != 13) {
+                if (d->src[1].mux == 2) in_mask |= (uint16_t)(1u << d->iidx);
+                else if (d->src[1].mux == 1 && d->src[1].reg < 12) temp_used |= (uint16_t)(1u << d->src[1].reg);
+            }
+        }
+        if (d->ilu || d->mac == 3 || d->mac == 4) {
+            if (d->src[2].mux == 2) in_mask |= (uint16_t)(1u << d->iidx);
+            else if (d->src[2].mux == 1 && d->src[2].reg < 12) temp_used |= (uint16_t)(1u << d->src[2].reg);
+        }
+        if (d->final) {
+            s_prog_has_final = 1;
+            s_prog_end = s + 1;
+            break;
+        }
+    }
+    s_in_mask = in_mask;
+    s_temp_used = temp_used;
+    s_prog_kind = 0;
+    if (s_prog_has_final) {
+        static const uint32_t k_pass[4][4] = {
+            {0x00000000u,0x0020001Bu,0x0836106Cu,0x2070F800u},
+            {0x00000000u,0x0020061Bu,0x0836106Cu,0x2070F818u},
+            {0x00000000u,0x0020081Bu,0x0836106Cu,0x2070F848u},
+            {0x00000000u,0x0020081Bu,0x0836106Cu,0x2070F851u},
+        };
+        static const uint32_t k_s3d[12][4] = {
+            {0x00000000u,0x00EC001Bu,0x08361800u,0x28B00000u},
+            {0x00000000u,0x00EC201Bu,0x08363800u,0x24B00000u},
+            {0x00000000u,0x00EC401Bu,0x08365800u,0x22B00000u},
+            {0x00000000u,0x00EC601Bu,0x08367800u,0x20A01800u},
+            {0x00000000u,0x022D0000u,0x8C00106Eu,0xD830E804u},
+            {0x00000000u,0x008D661Bu,0x38377800u,0xDF500000u},
+            {0x00000000u,0x06000000u,0x080013FFu,0x10B80000u},
+            {0x00000000u,0x006D801Bu,0x5400106Fu,0x30B0F818u},
+            {0x00000000u,0x008DA0AAu,0xC401BD57u,0x70B08828u},
+            {0x00000000u,0x0047401Au,0xC4355800u,0x20A0E800u},
+            {0x00000000u,0x006FA815u,0x48001057u,0x70A0C848u},
+            {0x00000000u,0x0087601Au,0xC401686Au,0xF0B0E801u},
+        };
+        static const uint32_t k_s3d_t1[15][4] = {
+            {0x00000000u,0x00EC001Bu,0x08361800u,0x28B00000u},
+            {0x00000000u,0x00EC201Bu,0x08363800u,0x24B00000u},
+            {0x00000000u,0x00EC401Bu,0x08365800u,0x22B00000u},
+            {0x00000000u,0x00EC601Bu,0x08367800u,0x20A01800u},
+            {0x00000000u,0x022D0000u,0x8C00106Eu,0xD830E804u},
+            {0x00000000u,0x008D661Bu,0x38377800u,0xDF500000u},
+            {0x00000000u,0x06EF201Bu,0x08373BFFu,0x18680000u},
+            {0x00000000u,0x00EF401Bu,0x08375800u,0x24600000u},
+            {0x00000000u,0x006D801Bu,0x5400106Fu,0x30B0F818u},
+            {0x00000000u,0x008DA0AAu,0xC401BD57u,0x70908828u},
+            {0x00000000u,0x0047401Au,0xC4355800u,0x20A0E800u},
+            {0x00000000u,0x00EF601Bu,0x08377800u,0x20B01850u},
+            {0x00000000u,0x02000000u,0x0800105Du,0x90A0C854u},
+            {0x00000000u,0x006FA815u,0x48001057u,0x70A0C848u},
+            {0x00000000u,0x0087601Au,0xC400286Au,0xF0B0E801u},
+        };
+        uint32_t len = s_prog_end - s_start_slot;
+        if (len == 4 && memcmp(&s_program[s_start_slot], k_pass, sizeof k_pass) == 0)
+            s_prog_kind = 1;
+        else if (len == 12 && memcmp(&s_program[s_start_slot], k_s3d, sizeof k_s3d) == 0)
+            s_prog_kind = 2;
+        else if (len == 15 && memcmp(&s_program[s_start_slot], k_s3d_t1, sizeof k_s3d_t1) == 0)
+            s_prog_kind = 3;
+    }
+    s_prog_dirty = 0;
+}
+
+uint16_t nv2a_vsh_input_mask(void)
+{
+    if (s_prog_dirty) analyze_program();
+    return s_in_mask;
 }
 
 /* ---- disassembly (RECOMP_VSH_DUMP) --------------------------------------- */
@@ -174,57 +321,6 @@ void nv2a_vsh_constant_component(uint32_t index, uint32_t comp, uint32_t word)
 
 typedef struct { float v[4]; } vec4;
 
-static vec4 read_src(const uint32_t *ins, int which,
-                     const float in[NV2A_VSH_INPUTS][4],
-                     const vec4 *temp, const vec4 *opos, int a0)
-{
-    uint32_t neg, swz, mux, reg;
-    const float *s;
-    vec4 r;
-
-    if (which == 0) {
-        neg = field(ins, 1, 8, 1); swz = field(ins, 1, 0, 8);
-        mux = field(ins, 2, 26, 2); reg = field(ins, 2, 28, 4);
-    } else if (which == 1) {
-        neg = field(ins, 2, 25, 1); swz = field(ins, 2, 17, 8);
-        mux = field(ins, 2, 11, 2); reg = field(ins, 2, 13, 4);
-    } else {
-        neg = field(ins, 2, 10, 1); swz = field(ins, 2, 2, 8);
-        mux = field(ins, 3, 28, 2);
-        reg = (field(ins, 2, 0, 2) << 2) | field(ins, 3, 30, 2);
-    }
-
-    if (mux == 1)
-        s = (reg == 12) ? opos->v : (reg < 12 ? temp[reg].v : temp[0].v);
-    else if (mux == 2)
-        s = in[field(ins, 1, 9, 4)];
-    else {
-        int ci = (int)field(ins, 1, 13, 8);
-        if (field(ins, 3, 1, 1))
-            ci += a0;
-        if (ci < 0 || ci >= NV2A_VSH_CONSTANTS)
-            ci = 0;
-        s = s_const[ci];
-    }
-    r.v[0] = s[(swz >> 6) & 3];
-    r.v[1] = s[(swz >> 4) & 3];
-    r.v[2] = s[(swz >> 2) & 3];
-    r.v[3] = s[swz & 3];
-    if (neg) {
-        r.v[0] = -r.v[0]; r.v[1] = -r.v[1];
-        r.v[2] = -r.v[2]; r.v[3] = -r.v[3];
-    }
-    return r;
-}
-
-static void write_masked(float *dst, const vec4 *src, uint32_t mask)
-{
-    if (mask & 8) dst[0] = src->v[0];
-    if (mask & 4) dst[1] = src->v[1];
-    if (mask & 2) dst[2] = src->v[2];
-    if (mask & 1) dst[3] = src->v[3];
-}
-
 static vec4 splat(float f)
 {
     vec4 r;
@@ -305,27 +401,58 @@ static vec4 run_ilu(uint32_t op, vec4 c)
     return r;
 }
 
+static inline void load_src(const DecIns *d, const DecSrc *ds,
+                            const float in[NV2A_VSH_INPUTS][4],
+                            const vec4 *temp, const vec4 *opos, int a0, float r[4])
+{
+    const float *s;
+    if (ds->mux == 2) {
+        s = in[d->iidx];
+    } else if (ds->mux == 1) {
+        s = (ds->reg == 12) ? opos->v : (ds->reg < 12 ? temp[ds->reg].v : temp[0].v);
+    } else {
+        int ci = (int)d->cidx + (d->rel ? a0 : 0);
+        s = s_const[(unsigned)ci < NV2A_VSH_CONSTANTS ? (unsigned)ci : 0u];
+    }
+    if (ds->neg) {
+        r[0] = -s[ds->s0]; r[1] = -s[ds->s1];
+        r[2] = -s[ds->s2]; r[3] = -s[ds->s3];
+    } else {
+        r[0] = s[ds->s0]; r[1] = s[ds->s1];
+        r[2] = s[ds->s2]; r[3] = s[ds->s3];
+    }
+}
+
+static inline void store_masked(float *dst, const float src[4], uint32_t mask)
+{
+    if (mask == 0xFu) {
+        dst[0] = src[0]; dst[1] = src[1]; dst[2] = src[2]; dst[3] = src[3];
+    } else {
+        if (mask & 8) dst[0] = src[0];
+        if (mask & 4) dst[1] = src[1];
+        if (mask & 2) dst[2] = src[2];
+        if (mask & 1) dst[3] = src[3];
+    }
+}
+
 int nv2a_vsh_run(const float in[NV2A_VSH_INPUTS][4], Nv2aVshOutput *out)
 {
     static int dump = -1;
     static uint32_t dumped[16];
     static int ndumped;
     vec4 temp[12], opos;
-    float outregs[13][4];
     int a0 = 0;
     uint32_t s;
 
+    if (s_prog_dirty) analyze_program();
     if (dump < 0)
         dump = getenv("RECOMP_VSH_DUMP") != NULL;
     if (dump && ndumped < 16) {
-        /* By content: titles reload different programs into the same slot. */
         uint32_t h = 2166136261u, t;
         int i, seen = 0;
-        for (t = s_start_slot; t < NV2A_VSH_SLOTS; t++) {
+        for (t = s_start_slot; t < s_prog_end; t++) {
             for (i = 0; i < 4; i++)
                 h = (h ^ s_program[t][i]) * 16777619u;
-            if (field(s_program[t], 3, 0, 1))
-                break;
         }
         for (i = 0; i < ndumped; i++)
             if (dumped[i] == h) seen = 1;
@@ -334,68 +461,147 @@ int nv2a_vsh_run(const float in[NV2A_VSH_INPUTS][4], Nv2aVshOutput *out)
             dump_program(s_start_slot);
         }
     }
+    if (!s_prog_has_final) return 0;
 
-    memset(temp, 0, sizeof temp);
-    memset(&opos, 0, sizeof opos);
-    memset(outregs, 0, sizeof outregs);
-    outregs[3][3] = outregs[4][3] = 1.0f;      /* colours default opaque */
-    /* Unwritten texture coordinates are (0,0,0,1), as xemu initialises them:
-     * a projective stage divides by q, and q = 0 would put every texel of an
-     * unwritten stage at infinity. */
-    outregs[9][3] = outregs[10][3] = outregs[11][3] = outregs[12][3] = 1.0f;
-
-    for (s = s_start_slot; s < NV2A_VSH_SLOTS; s++) {
-        const uint32_t *ins = s_program[s];
-        uint32_t mac = field(ins, 1, 21, 4), ilu = field(ins, 1, 25, 3);
-        uint32_t mac_mask = field(ins, 3, 24, 4), ilu_mask = field(ins, 3, 16, 4);
-        uint32_t tdst = field(ins, 3, 20, 4);
-        uint32_t omask = field(ins, 3, 12, 4), oaddr = field(ins, 3, 3, 8);
-        vec4 a = read_src(ins, 0, in, temp, &opos, a0);
-        vec4 b = read_src(ins, 1, in, temp, &opos, a0);
-        vec4 c = read_src(ins, 2, in, temp, &opos, a0);
-        vec4 mres = {{0, 0, 0, 0}}, ires = {{0, 0, 0, 0}};
-
-        if (mac)
-            mres = run_mac(mac, a, b, c, &a0);
-        if (ilu)
-            ires = run_ilu(ilu, c);
-
-        if (mac && mac != 13 && mac_mask) {
-            float *d = tdst == 12 ? opos.v : (tdst < 12 ? temp[tdst].v : NULL);
-            if (d) write_masked(d, &mres, mac_mask);
-        }
-        if (ilu && ilu_mask) {
-            /* Paired with any MAC op, the ILU can only write R1 -- even when
-             * the MAC half writes no temp at all. The D3D epilogue is exactly
-             * that: `mul o[0].xyz` beside `rcc R1.x`, then `mad` with R1.x.
-             * Sending the rcc to the temp field (R7 there) left R1.x at 0 and
-             * put every vertex of every 3D batch at c[59]. */
-            uint32_t it = mac ? 1u : tdst;
-            float *d = it == 12 ? opos.v : (it < 12 ? temp[it].v : NULL);
-            if (d) write_masked(d, &ires, ilu_mask);
-        }
-        if (omask) {
-            const vec4 *src = field(ins, 3, 2, 1) ? &ires : &mres;
-            if (!field(ins, 3, 11, 1)) {                  /* to c[] */
-                if (s_cxt_write && oaddr < NV2A_VSH_CONSTANTS)
-                    write_masked(s_const[oaddr], src, omask);
-            } else if (oaddr == 0) {
-                write_masked(opos.v, src, omask);
-            } else if (oaddr < 13) {
-                write_masked(outregs[oaddr], src, omask);
-            }
-        }
-        if (field(ins, 3, 0, 1)) {
-            memcpy(out->pos, opos.v, sizeof out->pos);
-            memcpy(out->d0, outregs[3], sizeof out->d0);
-            memcpy(out->d1, outregs[4], sizeof out->d1);
-            memcpy(out->fog, outregs[5], sizeof out->fog);
-            memcpy(out->tex[0], outregs[9], sizeof out->tex[0]);
-            memcpy(out->tex[1], outregs[10], sizeof out->tex[1]);
-            memcpy(out->tex[2], outregs[11], sizeof out->tex[2]);
-            memcpy(out->tex[3], outregs[12], sizeof out->tex[3]);
+    if (s_prog_kind) {
+        if (s_prog_kind == 1) {
+            memcpy(out->pos, in[0], 16);
+            memcpy(out->d0, in[3], 16);
+            out->d1[0] = out->d1[1] = out->d1[2] = 0.0f; out->d1[3] = 1.0f;
+            out->fog[0] = out->fog[1] = out->fog[2] = out->fog[3] = 0.0f;
+            memcpy(out->tex[0], in[4], 16);
+            memcpy(out->tex[1], in[4], 16);
+            out->tex[2][0] = out->tex[2][1] = out->tex[2][2] = 0.0f; out->tex[2][3] = 1.0f;
+            out->tex[3][0] = out->tex[3][1] = out->tex[3][2] = 0.0f; out->tex[3][3] = 1.0f;
             return 1;
         }
+        const float *v0 = in[0], *v3 = in[3], *v4 = in[4];
+        const float *m0 = s_const[96], *m1 = s_const[97], *m2 = s_const[98], *m3 = s_const[99];
+        const float *sc = s_const[58], *of = s_const[59];
+        const float *c104 = s_const[104], *c107 = s_const[107], *c108 = s_const[108], *c109 = s_const[109], *c125 = s_const[125];
+        float px = v0[0]*m0[0] + v0[1]*m0[1] + v0[2]*m0[2] + v0[3]*m0[3];
+        float py = v0[0]*m1[0] + v0[1]*m1[1] + v0[2]*m1[2] + v0[3]*m1[3];
+        float pz = v0[0]*m2[0] + v0[1]*m2[1] + v0[2]*m2[2] + v0[3]*m2[3];
+        float pw = v0[0]*m3[0] + v0[1]*m3[1] + v0[2]*m3[2] + v0[3]*m3[3];
+        float rw = 1.0f / pw;
+        if (fabsf(rw) < 5.42101e-20f) rw = rw < 0 ? -5.42101e-20f : 5.42101e-20f;
+        if (fabsf(rw) > 1.884467e19f) rw = rw < 0 ? -1.884467e19f : 1.884467e19f;
+        out->pos[0] = (px * sc[0]) * rw + of[0];
+        out->pos[1] = (py * sc[1]) * rw + of[1];
+        out->pos[2] = (pz * sc[2]) * rw + of[2];
+        out->pos[3] = pw;
+        out->d0[0] = v3[0]*c107[0] + c104[0] + c108[0];
+        out->d0[1] = v3[1]*c107[1] + c104[0] + c108[1];
+        out->d0[2] = v3[2]*c107[2] + c104[0] + c108[2];
+        out->d0[3] = v3[3]*c107[3] + c104[0] + c108[3];
+        out->d1[0] = out->d1[1] = out->d1[2] = 0.0f; out->d1[3] = 1.0f;
+        out->fog[0] = pz * c109[0] - c109[1];
+        out->fog[1] = out->fog[2] = out->fog[3] = 0.0f;
+        out->tex[0][0] = v4[0] + c125[0];
+        out->tex[0][1] = v4[1] + c125[1];
+        out->tex[0][2] = 0.0f; out->tex[0][3] = 1.0f;
+        if (s_prog_kind == 3) {
+            const float *t1x = s_const[121], *t1y = s_const[122], *t1w = s_const[123];
+            out->tex[1][0] = v0[0]*t1x[0] + v0[1]*t1x[1] + v0[2]*t1x[2] + v0[3]*t1x[3];
+            out->tex[1][1] = v0[0]*t1y[0] + v0[1]*t1y[1] + v0[2]*t1y[2] + v0[3]*t1y[3];
+            out->tex[1][2] = 0.0f;
+            out->tex[1][3] = v0[0]*t1w[0] + v0[1]*t1w[1] + v0[2]*t1w[2] + v0[3]*t1w[3];
+        } else {
+            out->tex[1][0] = out->tex[1][1] = out->tex[1][2] = 0.0f; out->tex[1][3] = 1.0f;
+        }
+        out->tex[2][0] = out->tex[2][1] = out->tex[2][2] = 0.0f; out->tex[2][3] = 1.0f;
+        out->tex[3][0] = out->tex[3][1] = out->tex[3][2] = 0.0f; out->tex[3][3] = 1.0f;
+        return 1;
     }
-    return 0;
+
+    if (s_temp_used) {
+        for (uint32_t m = s_temp_used; m; m &= m - 1) {
+            uint32_t ti = (uint32_t)__builtin_ctz(m);
+            temp[ti].v[0] = temp[ti].v[1] = temp[ti].v[2] = temp[ti].v[3] = 0.0f;
+        }
+    }
+    opos.v[0] = opos.v[1] = opos.v[2] = opos.v[3] = 0.0f;
+    out->d0[0] = out->d0[1] = out->d0[2] = 0.0f; out->d0[3] = 1.0f;
+    out->d1[0] = out->d1[1] = out->d1[2] = 0.0f; out->d1[3] = 1.0f;
+    out->fog[0] = out->fog[1] = out->fog[2] = out->fog[3] = 0.0f;
+    for (int t = 0; t < 4; t++) {
+        out->tex[t][0] = out->tex[t][1] = out->tex[t][2] = 0.0f;
+        out->tex[t][3] = 1.0f;
+    }
+
+    for (s = s_start_slot; s < s_prog_end; s++) {
+        const DecIns *d = &s_decoded[s];
+        float a[4] = {0}, b[4] = {0}, c[4] = {0}, mres[4] = {0}, ires[4] = {0};
+
+        if (d->mac) {
+            load_src(d, &d->src[0], in, temp, &opos, a0, a);
+            if (d->mac != 1 && d->mac != 3 && d->mac != 13)
+                load_src(d, &d->src[1], in, temp, &opos, a0, b);
+        }
+        if (d->ilu || d->mac == 3 || d->mac == 4)
+            load_src(d, &d->src[2], in, temp, &opos, a0, c);
+
+        switch (d->mac) {
+        case 0: break;
+        case 1: mres[0] = a[0]; mres[1] = a[1]; mres[2] = a[2]; mres[3] = a[3]; break;
+        case 2: mres[0] = a[0]*b[0]; mres[1] = a[1]*b[1]; mres[2] = a[2]*b[2]; mres[3] = a[3]*b[3]; break;
+        case 3: mres[0] = a[0]+c[0]; mres[1] = a[1]+c[1]; mres[2] = a[2]+c[2]; mres[3] = a[3]+c[3]; break;
+        case 4: mres[0] = a[0]*b[0]+c[0]; mres[1] = a[1]*b[1]+c[1]; mres[2] = a[2]*b[2]+c[2]; mres[3] = a[3]*b[3]+c[3]; break;
+        case 5: { float v = a[0]*b[0]+a[1]*b[1]+a[2]*b[2]; mres[0]=mres[1]=mres[2]=mres[3]=v; break; }
+        case 6: { float v = a[0]*b[0]+a[1]*b[1]+a[2]*b[2]+b[3]; mres[0]=mres[1]=mres[2]=mres[3]=v; break; }
+        case 7: { float v = a[0]*b[0]+a[1]*b[1]+a[2]*b[2]+a[3]*b[3]; mres[0]=mres[1]=mres[2]=mres[3]=v; break; }
+        case 13: a0 = (int)floorf(a[0] + 0.001f); break;
+        default: {
+            vec4 va = {{a[0],a[1],a[2],a[3]}}, vb = {{b[0],b[1],b[2],b[3]}}, vc = {{c[0],c[1],c[2],c[3]}};
+            vec4 vr = run_mac(d->mac, va, vb, vc, &a0);
+            mres[0]=vr.v[0]; mres[1]=vr.v[1]; mres[2]=vr.v[2]; mres[3]=vr.v[3];
+            break;
+        }
+        }
+        if (d->ilu) {
+            if (d->ilu == 1) {
+                ires[0]=c[0]; ires[1]=c[1]; ires[2]=c[2]; ires[3]=c[3];
+            } else if (d->ilu == 3) {
+                float f = 1.0f / c[0];
+                if (fabsf(f) < 5.42101e-20f) f = f < 0 ? -5.42101e-20f : 5.42101e-20f;
+                if (fabsf(f) > 1.884467e19f) f = f < 0 ? -1.884467e19f : 1.884467e19f;
+                ires[0]=ires[1]=ires[2]=ires[3]=f;
+            } else {
+                vec4 vc = {{c[0],c[1],c[2],c[3]}};
+                vec4 vr = run_ilu(d->ilu, vc);
+                ires[0]=vr.v[0]; ires[1]=vr.v[1]; ires[2]=vr.v[2]; ires[3]=vr.v[3];
+            }
+        }
+
+        if (d->mac && d->mac != 13 && d->mac_mask) {
+            float *dst = d->tdst == 12 ? opos.v : (d->tdst < 12 ? temp[d->tdst].v : NULL);
+            if (dst) store_masked(dst, mres, d->mac_mask);
+        }
+        if (d->ilu && d->ilu_mask) {
+            uint32_t it = d->mac ? 1u : d->tdst;
+            float *dst = it == 12 ? opos.v : (it < 12 ? temp[it].v : NULL);
+            if (dst) store_masked(dst, ires, d->ilu_mask);
+        }
+        if (d->omask) {
+            const float *src = d->out_ilu ? ires : mres;
+            if (!d->out_to_o) {
+                if (s_cxt_write && d->oaddr < NV2A_VSH_CONSTANTS)
+                    store_masked(s_const[d->oaddr], src, d->omask);
+            } else {
+                switch (d->oaddr) {
+                case 0:  store_masked(opos.v, src, d->omask); break;
+                case 3:  store_masked(out->d0, src, d->omask); break;
+                case 4:  store_masked(out->d1, src, d->omask); break;
+                case 5:  store_masked(out->fog, src, d->omask); break;
+                case 9:  store_masked(out->tex[0], src, d->omask); break;
+                case 10: store_masked(out->tex[1], src, d->omask); break;
+                case 11: store_masked(out->tex[2], src, d->omask); break;
+                case 12: store_masked(out->tex[3], src, d->omask); break;
+                default: break;
+                }
+            }
+        }
+    }
+    out->pos[0]=opos.v[0]; out->pos[1]=opos.v[1]; out->pos[2]=opos.v[2]; out->pos[3]=opos.v[3];
+    return 1;
 }

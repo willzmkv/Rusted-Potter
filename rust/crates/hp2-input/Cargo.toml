@@ -1,0 +1,11 @@
+[package]
+name = "hp2-input"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+gilrs.workspace = true
+hp2-config.workspace = true
+hp2-ffi.workspace = true
+log.workspace = true

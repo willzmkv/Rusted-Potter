@@ -14,7 +14,10 @@
  *
  * Off unless RECOMP_FB_WINDOW is set.
  */
+#include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
 #include "video_player.h"
 
 #if defined(_WIN32)
@@ -859,18 +862,105 @@ void xbox_FramebufferWindowStart(void)
 }
 
 #else
-void xbox_FramebufferWindowSet(uint32_t fb_va, uint32_t pitch) { (void)fb_va; (void)pitch; }
-void xbox_FramebufferWindowPresent(uint32_t fb_va, uint32_t pitch) { (void)fb_va; (void)pitch; }
+static uint32_t s_posix_fb_va;
+static uint32_t s_posix_fb_pitch;
+static uint32_t s_posix_fb_flips;
+
+void xbox_FramebufferWindowSet(uint32_t fb_va, uint32_t pitch)
+{
+    __atomic_store_n(&s_posix_fb_va, fb_va, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_posix_fb_pitch, pitch, __ATOMIC_RELEASE);
+}
+
+void xbox_FramebufferWindowPresent(uint32_t fb_va, uint32_t pitch)
+{
+    __atomic_store_n(&s_posix_fb_va, fb_va, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_posix_fb_pitch, pitch, __ATOMIC_RELEASE);
+    __atomic_add_fetch(&s_posix_fb_flips, 1u, __ATOMIC_RELEASE);
+}
+
 void xbox_FramebufferWindowStart(void) {}
+
+int hp2_get_framebuffer(uint32_t *out_va, uint32_t *out_pitch, uint32_t *out_flips)
+{
+    uint32_t va = __atomic_load_n(&s_posix_fb_va, __ATOMIC_ACQUIRE);
+    uint32_t pitch = __atomic_load_n(&s_posix_fb_pitch, __ATOMIC_ACQUIRE);
+    uint32_t flips = __atomic_load_n(&s_posix_fb_flips, __ATOMIC_ACQUIRE);
+    if (out_va) *out_va = va;
+    if (out_pitch) *out_pitch = pitch;
+    if (out_flips) *out_flips = flips;
+    return (va != 0 && pitch != 0);
+}
 void xbox_FramebufferWindowSetDisplay(int mode, int w, int h) { (void)mode; (void)w; (void)h; }
 void xbox_FramebufferWindowSetMsgHook(xbox_fb_msg_hook fn) { (void)fn; }
 int xbox_FramebufferKeyDown(int vk) { (void)vk; return 0; }
 void xbox_FramebufferWindowSetTitle(const uint16_t *n, int m) { (void)n; (void)m; }
 void xbox_FramebufferWindowFrameStats(uint32_t draws) { (void)draws; }
+static uint32_t *s_posix_ov_xrgb;
+static uint32_t s_posix_ov_cap;
+static uint32_t s_posix_ov_w;
+static uint32_t s_posix_ov_h;
+static int s_posix_ov_active;
+static int s_posix_ov_lock;
+
+static void ov_lock(void) { while (__atomic_exchange_n(&s_posix_ov_lock, 1, __ATOMIC_ACQUIRE)) {} }
+static void ov_unlock(void) { __atomic_store_n(&s_posix_ov_lock, 0, __ATOMIC_RELEASE); }
+
 void xbox_FramebufferWindowOverlay(const uint32_t *xrgb, uint32_t w, uint32_t h,
                                    int dst_x, int dst_y, int dst_w, int dst_h)
-{ (void)xrgb; (void)w; (void)h; (void)dst_x; (void)dst_y; (void)dst_w; (void)dst_h; }
-void xbox_FramebufferWindowOverlayOff(void) {}
+{
+    (void)dst_x; (void)dst_y; (void)dst_w; (void)dst_h;
+    if (!xrgb || !w || !h || w > 1920 || h > 1080) return;
+    uint32_t count = w * h;
+    ov_lock();
+    if (count > s_posix_ov_cap) {
+        uint32_t *nb = (uint32_t *)realloc(s_posix_ov_xrgb, (size_t)count * 4);
+        if (!nb) { ov_unlock(); return; }
+        s_posix_ov_xrgb = nb;
+        s_posix_ov_cap = count;
+    }
+    memcpy(s_posix_ov_xrgb, xrgb, (size_t)count * 4);
+    s_posix_ov_w = w;
+    s_posix_ov_h = h;
+    s_posix_ov_active = 1;
+    ov_unlock();
+}
+
+void xbox_FramebufferWindowOverlayOff(void)
+{
+    ov_lock();
+    s_posix_ov_active = 0;
+    ov_unlock();
+}
+
+int hp2_copy_overlay_rgba(uint8_t *dst_rgba, uint32_t dst_w, uint32_t dst_h, uint32_t *out_non_black)
+{
+    ov_lock();
+    if (!s_posix_ov_active || !s_posix_ov_xrgb || !s_posix_ov_w || !s_posix_ov_h) {
+        ov_unlock();
+        return 0;
+    }
+    uint32_t sw = s_posix_ov_w, sh = s_posix_ov_h, non_black = 0;
+    for (uint32_t y = 0; y < dst_h; y++) {
+        uint32_t sy = (y * sh) / dst_h;
+        for (uint32_t x = 0; x < dst_w; x++) {
+            uint32_t sx = (x * sw) / dst_w;
+            uint32_t p = s_posix_ov_xrgb[sy * sw + sx];
+            uint8_t r = (uint8_t)(p >> 16);
+            uint8_t g = (uint8_t)(p >> 8);
+            uint8_t b = (uint8_t)p;
+            uint32_t di = (y * dst_w + x) * 4;
+            dst_rgba[di] = r;
+            dst_rgba[di + 1] = g;
+            dst_rgba[di + 2] = b;
+            dst_rgba[di + 3] = 255;
+            if (r | g | b) non_black++;
+        }
+    }
+    ov_unlock();
+    if (out_non_black) *out_non_black = non_black;
+    return 1;
+}
 void xbox_FramebufferWindowSetPresenter(xbox_fb_presenter fn) { (void)fn; }
 void *xbox_FramebufferWindowHwnd(void) { return NULL; }
 void xbox_FramebufferWindowOverlayRead(void (*fn)(const XboxPresentInfo *, void *), void *ctx)
@@ -879,5 +969,8 @@ void xbox_FramebufferWindowOverlayRead(void (*fn)(const XboxPresentInfo *, void 
     memset(&pi, 0, sizeof(pi));
     fn(&pi, ctx);
 }
-void xbox_FramebufferWindowFlipped(void) {}
+void xbox_FramebufferWindowFlipped(void)
+{
+    __atomic_add_fetch(&s_posix_fb_flips, 1u, __ATOMIC_RELEASE);
+}
 #endif

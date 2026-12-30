@@ -1,0 +1,10 @@
+[package]
+name = "hp2-ffi"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[features]
+link-xboxrecomp = []
+
+[dependencies]

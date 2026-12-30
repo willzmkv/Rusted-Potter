@@ -1,0 +1,22 @@
+[package]
+name = "hp2-bin"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[features]
+default = []
+link-xboxrecomp = ["hp2-ffi/link-xboxrecomp"]
+
+[dependencies]
+env_logger.workspace = true
+hp2-audio.workspace = true
+hp2-config.workspace = true
+hp2-ffi.workspace = true
+hp2-gpu.workspace = true
+hp2-input.workspace = true
+hp2-ui.workspace = true
+libc.workspace = true
+log.workspace = true
+wgpu.workspace = true
+winit.workspace = true

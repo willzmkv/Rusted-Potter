@@ -75,11 +75,22 @@ static void set_notify_status(MCPXAPUState *d, uint32_t v, int notifier,
  * Filter helpers
  * ============================================================ */
 
+typedef struct {
+    float buf[128][2];
+    int   rd, wr;
+    float phase;
+    float prev[2];
+    int   has_prev;
+} VoiceResampler;
+
+static VoiceResampler s_vrs[MCPX_HW_MAX_VOICES];
+
 static void voice_reset_filters(MCPXAPUState *d, uint16_t v)
 {
     assert(v < MCPX_HW_MAX_VOICES);
     memset(&d->vp.filters[v].svf, 0, sizeof(d->vp.filters[v].svf));
     hrtf_filter_clear_history(&d->vp.filters[v].hrtf);
+    memset(&s_vrs[v], 0, sizeof(s_vrs[v]));
     if (d->vp.filters[v].resampler) {
         src_reset(d->vp.filters[v].resampler);
     }
@@ -427,11 +438,16 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
                        NV_PAVS_VOICE_CUR_PSH_SAMPLE,
                        NV_PAVS_VOICE_CUR_PSH_SAMPLE_LBO, argument);
         break;
-    case NV1BA0_PIO_SET_VOICE_BUF_CBO:
-        voice_set_mask(d, (uint16_t)d->regs[NV_PAPU_FECV],
+    case NV1BA0_PIO_SET_VOICE_BUF_CBO: {
+        uint16_t vh = (uint16_t)d->regs[NV_PAPU_FECV];
+        voice_set_mask(d, vh,
                        NV_PAVS_VOICE_PAR_OFFSET,
                        NV_PAVS_VOICE_PAR_OFFSET_CBO, argument);
+        if (vh < MCPX_HW_MAX_VOICES) {
+            memset(&s_vrs[vh], 0, sizeof(s_vrs[vh]));
+        }
         break;
+    }
     case NV1BA0_PIO_SET_VOICE_CFG_BUF_EBO:
         voice_set_mask(d, (uint16_t)d->regs[NV_PAPU_FECV],
                        NV_PAVS_VOICE_PAR_NEXT,
@@ -850,6 +866,8 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
     block_size *= samples_per_block;
 
     int sample_count = 0;
+    extern uint8_t *mcpx_apu_sample_ptr(uint64_t addr);
+    uint8_t *stream_base = stream ? mcpx_apu_sample_ptr(segment_offset) : NULL;
     for (; (sample_count < num_samples_requested) && (cbo <= ebo);
          sample_count++, cbo++) {
         if (adpcm) {
@@ -858,8 +876,7 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
             if (adpcm_block_index != (int)block_index) {
                 uint32_t linear_addr = block_index * (uint32_t)block_size;
                 if (stream) {
-                    hwaddr addr = segment_offset + linear_addr;
-                    memcpy(adpcm_block, mcpx_apu_phys(addr),
+                    memcpy(adpcm_block, stream_base + linear_addr,
                            block_size);
                 } else {
                     linear_addr += ba;
@@ -868,7 +885,7 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
                         hwaddr addr = get_data_ptr(d->regs[NV_PAPU_VPSGEADDR],
                                                    0xFFFFFFFF, linear_addr);
                         adpcm_block[word_index] =
-                            ldl_le_phys(address_space_memory, addr);
+                            *(uint32_t *)mcpx_apu_sample_ptr(addr);
                         linear_addr += 4;
                     }
                 }
@@ -884,13 +901,14 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
                     adpcm_decoded[block_position * channels + 1]);
             }
         } else {
-            hwaddr addr;
+            uint8_t *sptr;
             if (stream) {
-                addr = segment_offset + cbo * block_size;
+                sptr = stream_base + cbo * block_size;
             } else {
                 uint32_t linear_addr = ba + cbo * (uint32_t)block_size;
-                addr = get_data_ptr(d->regs[NV_PAPU_VPSGEADDR], 0xFFFFFFFF,
-                                    linear_addr);
+                hwaddr addr = get_data_ptr(d->regs[NV_PAPU_VPSGEADDR], 0xFFFFFFFF,
+                                           linear_addr);
+                sptr = mcpx_apu_sample_ptr(addr);
             }
 
             for (unsigned int channel = 0; channel < channels; channel++) {
@@ -898,19 +916,19 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
                 float fval;
                 switch (sample_size) {
                 case NV_PAVS_VOICE_CFG_FMT_SAMPLE_SIZE_U8:
-                    ival = ldub_phys(address_space_memory, addr);
+                    ival = *(uint8_t *)sptr;
                     fval = uint8_to_float((uint8_t)(ival & 0xff));
                     break;
                 case NV_PAVS_VOICE_CFG_FMT_SAMPLE_SIZE_S16:
-                    ival = lduw_le_phys(address_space_memory, addr);
+                    ival = *(uint16_t *)sptr;
                     fval = int16_to_float((int16_t)(ival & 0xffff));
                     break;
                 case NV_PAVS_VOICE_CFG_FMT_SAMPLE_SIZE_S24:
-                    ival = ldl_le_phys(address_space_memory, addr);
+                    ival = *(uint32_t *)sptr;
                     fval = int24_to_float(ival);
                     break;
                 case NV_PAVS_VOICE_CFG_FMT_SAMPLE_SIZE_S32:
-                    ival = ldl_le_phys(address_space_memory, addr);
+                    ival = *(uint32_t *)sptr;
                     fval = int32_to_float(ival);
                     break;
                 default:
@@ -918,7 +936,7 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
                     break;
                 }
                 samples[sample_count][channel] = fval;
-                addr += container_size;
+                sptr += container_size;
             }
         }
 
@@ -965,23 +983,58 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
 static int voice_resample(MCPXAPUState *d, uint16_t v, float samples[][2],
                           int requested_num, float rate)
 {
-    /* Without libsamplerate, just fetch raw samples at native rate.
-     * Rate < 1.0 means we need more source samples than output samples.
-     * For initial functionality, just get the samples directly. */
-    int sample_count = 0;
-    while (sample_count < requested_num) {
-        int active = voice_get_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
-                                    NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE);
-        if (!active) break;
+    /* `rate` is output_frames / input_frames (48000 / voice_hz), so input
+     * advances by `1 / rate` per output sample. Buffer refills in batches so
+     * ADPCM blocks aren't re-decoded one sample at a time. */
+    VoiceResampler *rs = &s_vrs[v];
+    float step = (rate > 0.0f) ? (1.0f / rate) : 1.0f;
+    if (step < 0.0625f) step = 0.0625f;
+    if (step > 16.0f)   step = 16.0f;
 
-        int count = voice_get_samples(d, v, &samples[sample_count],
-                                      requested_num - sample_count);
-        if (count < 0) break;
-        if (count == 0) return -1;
-        sample_count += count;
+    int out = 0;
+    while (out < requested_num) {
+        while (rs->phase >= 1.0f || !rs->has_prev) {
+            if (rs->rd >= rs->wr) {
+                int want = (int)((requested_num - out) * step) + 4;
+                if (want < 1)   want = 1;
+                if (want > 128) want = 128;
+                int got = voice_get_samples(d, v, rs->buf, want);
+                if (got <= 0) {
+                    return out > 0 ? out : (got < 0 ? -1 : 0);
+                }
+                rs->rd = 0;
+                rs->wr = got;
+            }
+            rs->prev[0] = rs->buf[rs->rd][0];
+            rs->prev[1] = rs->buf[rs->rd][1];
+            rs->rd++;
+            rs->has_prev = 1;
+            if (rs->phase >= 1.0f) {
+                rs->phase -= 1.0f;
+            }
+        }
+        float c0 = rs->prev[0], c1 = rs->prev[1];
+        if (rs->rd < rs->wr) {
+            c0 = rs->buf[rs->rd][0];
+            c1 = rs->buf[rs->rd][1];
+        } else {
+            int want = (int)((requested_num - out) * step) + 4;
+            if (want < 1)   want = 1;
+            if (want > 128) want = 128;
+            int got = voice_get_samples(d, v, rs->buf, want);
+            if (got > 0) {
+                rs->rd = 0;
+                rs->wr = got;
+                c0 = rs->buf[0][0];
+                c1 = rs->buf[0][1];
+            }
+        }
+        samples[out][0] = rs->prev[0] + (c0 - rs->prev[0]) * rs->phase;
+        samples[out][1] = rs->prev[1] + (c1 - rs->prev[1]) * rs->phase;
+        rs->phase += step;
+        out++;
     }
-    (void)rate; /* Ignored until we add proper resampling */
-    return sample_count;
+    return out;
 }
 
 /* ============================================================
@@ -1022,6 +1075,17 @@ static void voice_process(MCPXAPUState *d,
                                         NV_PAVS_VOICE_CFG_ENV0_EF_PITCHSCALE);
     float rate = 1.0f / powf(2.0f, (p + ps * 32 * ef_value) / 4096.0f);
     dbg->rate = rate;
+    if (getenv("RECOMP_APU_TRACE")) {
+        static int seen_n;
+        static int16_t seen_p[16];
+        int dup = 0;
+        for (int k = 0; k < seen_n; k++) if (seen_p[k] == p) { dup = 1; break; }
+        if (!dup && seen_n < 16) {
+            seen_p[seen_n++] = p;
+            fprintf(stderr, "[APU-PITCH] v=%u p=%d rate=%.4f (~%.0f Hz) stereo=%d\n",
+                    v, (int)p, rate, 48000.0f / rate, stereo ? 1 : 0);
+        }
+    }
 
     /* Step amplitude envelope */
     float ea_value = voice_step_envelope(

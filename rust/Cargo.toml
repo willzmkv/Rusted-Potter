@@ -1,0 +1,39 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/hp2-config",
+    "crates/hp2-ffi",
+    "crates/hp2-audio",
+    "crates/hp2-input",
+    "crates/hp2-gpu",
+    "crates/hp2-ui",
+    "crates/hp2-bin",
+]
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+libc = "0.2"
+log = "0.4"
+env_logger = "0.11"
+cpal = "0.15"
+gilrs = "0.11"
+winit = "0.30"
+wgpu = "24"
+egui = "0.31"
+egui-wgpu = "0.31"
+egui-winit = "0.31"
+pollster = "0.4"
+bytemuck = { version = "1", features = ["derive"] }
+
+hp2-config = { path = "crates/hp2-config" }
+hp2-ffi = { path = "crates/hp2-ffi" }
+hp2-audio = { path = "crates/hp2-audio" }
+hp2-input = { path = "crates/hp2-input" }
+hp2-gpu = { path = "crates/hp2-gpu" }
+hp2-ui = { path = "crates/hp2-ui" }

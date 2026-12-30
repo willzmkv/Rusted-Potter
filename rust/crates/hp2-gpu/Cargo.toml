@@ -1,0 +1,14 @@
+[package]
+name = "hp2-gpu"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+bytemuck.workspace = true
+hp2-config.workspace = true
+hp2-ffi.workspace = true
+log.workspace = true
+pollster.workspace = true
+wgpu.workspace = true
+winit.workspace = true

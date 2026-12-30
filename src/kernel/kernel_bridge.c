@@ -25,6 +25,9 @@
  *   different parameter layouts (pointer vs value), so each needs its own bridge.
  */
 
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
 #include "kernel.h"
 #include "guest_vmem.h"
 #include "xbox_memory_layout.h"
@@ -45,7 +48,12 @@
  * ctype.h/wctype.h are not pulled in by the platform headers on either host. */
 #include <string.h>
 #include <ctype.h>
+#include <wchar.h>
 #include <wctype.h>
+#if defined(__linux__)
+#include <sched.h>
+#include <unistd.h>
+#endif
 
 /* Access to recompiled code registers. Per-thread: RECOMP_TLS comes from
  * xbox_memory_layout.h and must match the definitions there -- a plain extern
@@ -1629,10 +1637,18 @@ static void bridge_KeWaitForSingleObject(void)
     }
 
     h = ke_shadow_lookup(object);
-    if (!h)
-        h = bridge_resolve_handle(object);
-    if (!h)
-        h = XBOX_TO_NATIVE(object);
+    if (!h) {
+        HANDLE r = bridge_resolve_handle(object);
+        /* Avoid passing an untagged 32-bit guest VA straight to WaitForSingleObject
+         * (on POSIX win32_compat dereferences it as w32_object*). */
+        if (r && (uintptr_t)r != (uintptr_t)object)
+            h = r;
+    }
+    if (!h) {
+        fprintf(stderr, "  [KERNEL] KeWaitForSingleObject: unresolved guest object 0x%08X (no shadow handle)\n", object);
+        g_eax = 0xC0000008u; /* STATUS_INVALID_HANDLE */
+        return;
+    }
 
     g_eax = (uint32_t)xbox_KeWaitForSingleObject(
         h, wait_reason, wait_mode,
@@ -3700,27 +3716,26 @@ static void bridge_NtReadFile(void)
      * say whether the bytes were wrong or the read was, and the two look
      * identical from inside the title -- the first bytes settle it. */
     {
-        const uint8_t *p = (const uint8_t *)XBOX_TO_NATIVE(buffer_va);
-        uint32_t got = (uint32_t)ios.Information;
-        /* The offset matters as much as the length. A title streaming a pack
-         * file reads sector-aligned chunks, so the first bytes belong to
-         * whatever precedes the file it actually wants, and a read that stops
-         * early looks identical to one that never started -- until you can
-         * see where each one landed. */
-        if (poff)
-            fprintf(stderr, "  [READ] from=0x%08X ev=%08X apc=%08X @%lld want=%u got=%u st=0x%08X  %02X %02X %02X %02X\n",
-                    g_xbox_kernel_caller, STACK_ARG(1), STACK_ARG(2),
-                    (long long)off.QuadPart, length, got,
-                    (uint32_t)ios.Status,
-                    got > 0 ? p[0] : 0, got > 1 ? p[1] : 0,
-                    got > 2 ? p[2] : 0, got > 3 ? p[3] : 0);
-        else
-            fprintf(stderr, "  [READ] from=0x%08X @seq want=%u got=%u st=0x%08X  %02X %02X %02X %02X\n",
-                    g_xbox_kernel_caller,
-                    length, got, (uint32_t)ios.Status,
-                    got > 0 ? p[0] : 0, got > 1 ? p[1] : 0,
-                    got > 2 ? p[2] : 0, got > 3 ? p[3] : 0);
-        fflush(stderr);
+        static int io_trace = -1;
+        if (io_trace < 0) io_trace = getenv("RECOMP_IO_TRACE") != NULL;
+        if (io_trace) {
+            const uint8_t *p = (const uint8_t *)XBOX_TO_NATIVE(buffer_va);
+            uint32_t got = (uint32_t)ios.Information;
+            if (poff)
+                fprintf(stderr, "  [READ] from=0x%08X ev=%08X apc=%08X @%lld want=%u got=%u st=0x%08X  %02X %02X %02X %02X\n",
+                        g_xbox_kernel_caller, STACK_ARG(1), STACK_ARG(2),
+                        (long long)off.QuadPart, length, got,
+                        (uint32_t)ios.Status,
+                        got > 0 ? p[0] : 0, got > 1 ? p[1] : 0,
+                        got > 2 ? p[2] : 0, got > 3 ? p[3] : 0);
+            else
+                fprintf(stderr, "  [READ] from=0x%08X @seq want=%u got=%u st=0x%08X  %02X %02X %02X %02X\n",
+                        g_xbox_kernel_caller,
+                        length, got, (uint32_t)ios.Status,
+                        got > 0 ? p[0] : 0, got > 1 ? p[1] : 0,
+                        got > 2 ? p[2] : 0, got > 3 ? p[3] : 0);
+            fflush(stderr);
+        }
     }
     bridge_write_iostatus(iostatus, ios.Status, (uint32_t)ios.Information);
     bridge_complete_file_io(STACK_ARG(1), STACK_ARG(2), STACK_ARG(3),
@@ -9729,6 +9744,7 @@ static int guest_cpu_enabled(void)
  *   <hex>   this affinity mask */
 void xbox_PinToGuestCore(void)
 {
+#ifdef _WIN32
     static KAFFINITY mask = (KAFFINITY)-1;
     if (mask == (KAFFINITY)-1) {
         const char *e = getenv("RECOMP_GUEST_CORES");
@@ -9746,6 +9762,30 @@ void xbox_PinToGuestCore(void)
     }
     if (mask && !SetThreadAffinityMask(GetCurrentThread(), mask))
         fprintf(stderr, "  [KERNEL] guest CPU pin failed (error %lu)\n", GetLastError());
+#elif defined(__linux__)
+    static unsigned long long mask = ~0ULL;
+    if (mask == ~0ULL) {
+        const char *e = getenv("RECOMP_GUEST_CORES");
+        long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+        if (e && !strcmp(e, "all"))
+            mask = 0;
+        else if (e && *e)
+            mask = strtoull(e, NULL, 16);
+        else
+            mask = 1ULL << (ncpu > 2 ? 2 : 0);
+        if (mask)
+            fprintf(stderr, "  [KERNEL] guest threads share logical CPUs 0x%llX (RECOMP_GUEST_CORES=all: off)\n", mask);
+    }
+    if (mask) {
+        cpu_set_t set;
+        CPU_ZERO(&set);
+        for (int i = 0; i < 64 && i < CPU_SETSIZE; i++) {
+            if (mask & (1ULL << i))
+                CPU_SET(i, &set);
+        }
+        sched_setaffinity(0, sizeof(set), &set);
+    }
+#endif
 }
 
 /* Time on the shared guest core (RECOMP_GUEST_BOOST=keep: none of this). Windows gives equal threads long turns
