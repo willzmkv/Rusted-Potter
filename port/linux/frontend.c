@@ -23,7 +23,9 @@ enum {
     kBtnA = 0x40000, kMenuKeys = 0x000003 | 0x300000 | 0x40400 | 0x80800,
     kPausePage = 0x52FF40, kPauseSub = 0x52FF44, kPauseRow = 0x52FF48, kPauseOpts = 0x527F26,
     kLettering = 0x5471F8,  /* the font of the titles; the rows' is 0x540128 */
-    kLoadBar = 0x52FF28, kLoadBarFull = 0x1851FC,  /* the green bar's width and its width when done */
+    /* the green bar: started, all there is to load, the width it goes to, its width and its width when done */
+    kLoadStarted = 0x52FF1C, kLoadTotal = 0x52FF20, kLoadTarget = 0x52FF24, kLoadBar = 0x52FF28,
+    kLoadBarFull = 0x1851FC, kLoadEase = 0x17E418,
 };
 
 extern void sub_000FFE60_gen(void);
@@ -33,6 +35,7 @@ extern void sub_0004E9B0_gen(void);
 extern void sub_0004EC10_gen(void);
 extern void sub_0004EFA0_gen(void);
 extern void sub_0004B090_gen(void);
+extern void sub_0004B290_gen(void);
 uint32_t xbox_HeapAlloc(uint32_t size, uint32_t alignment);
 
 extern volatile int32_t g_nv2a_hide_hud;  /* src/kernel/nv2a_pb_exec.c */
@@ -189,9 +192,35 @@ static void pause_page(void (*draw)(void))
 void sub_0004EC10(void) { pause_page(sub_0004EC10_gen); }
 void sub_0004EFA0(void) { pause_page(sub_0004EFA0_gen); }
 
-/* the loading screen's drawing (what is left to load) */
+/* The loading screen's drawing (cdecl; what is left to load). The game's own picture is never drawn under the Rust one,
+ * where it would show for the frames between the two: only its bar is worked out, as the game does it. */
 void sub_0004B090(void)
 {
-    sub_0004B090_gen();
-    if (hp2_setting(HP2_SET_NATIVE_MENU)) hp2_loading(MEMF(kLoadBar) / MEMF(kLoadBarFull));
+    if (!hp2_setting(HP2_SET_NATIVE_MENU)) {
+        sub_0004B090_gen();
+        return;
+    }
+    float left = (float)(int32_t)ARG(0);
+    if (!MEM32(kLoadStarted)) {
+        MEM32(kLoadStarted) = 1;
+        MEMF(kLoadTotal) = left;
+    }
+    float total = MEMF(kLoadTotal), full = MEMF(kLoadBarFull);
+    float width = total > 0.0f ? (total - left) * full / total : full;
+    MEMF(kLoadTarget) = width;
+    MEMF(kLoadBar) += (width - MEMF(kLoadBar)) * MEMF(kLoadEase);
+    hp2_loading(MEMF(kLoadBar) / full);
+    g_esp += 4;
+}
+
+/* One frame of the level's life (this = the level; its step at +0x20): 2 loads, 4 and 5 run the game, and the steps
+ * between them show nothing at all. The Rust loading screen stays over those. */
+void sub_0004B290(void)
+{
+    static int loading;
+    uint32_t step = MEM32(g_ecx + 0x20);
+    if (step == 2) loading = 60;  /* frames: a step that waits for more than its turn is not the loading any more */
+    else if (step == 4 || step == 5) loading = 0;
+    else if (loading > 0 && --loading && hp2_setting(HP2_SET_NATIVE_MENU)) hp2_loading(1.0f);
+    sub_0004B290_gen();
 }
