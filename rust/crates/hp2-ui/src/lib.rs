@@ -2,6 +2,7 @@
 //!
 //! The hub's entries are the game's own rows (`GameCommand`) plus the port's; see port/linux/frontend.c.
 
+mod art;
 mod flags;
 mod hud;
 mod page;
@@ -25,6 +26,7 @@ use wgpu::{CommandEncoder, Device, Queue, TextureFormat, TextureView};
 use winit::event::WindowEvent;
 use winit::window::Window;
 
+pub use art::redraw;
 pub use egui::{self, ColorImage};
 pub use hud::{ButtonMark, Edge, Hud, Overlay2d, Words};
 pub use page::{guest_string, GamePage, PageInput, PageLine};

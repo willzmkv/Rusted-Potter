@@ -5,6 +5,7 @@ use bytemuck::{Pod, Zeroable};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::Arc;
+use wgpu::util::DeviceExt;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -316,6 +317,10 @@ fn target_size(st: &Nv2aGpuState) -> (u32, u32) {
 }
 
 pub type TexelDecoder = fn(&Nv2aTexture, u32, u32, u32) -> Option<u32>;
+
+/// Our own drawing in place of a texture of the game's, by the hash of its bytes: width, height and every level down
+/// to one pixel, RGBA with straight alpha. The shape on the screen, its light and its moves stay the game's.
+pub type Redraw = fn(u64) -> Option<(u32, u32, Vec<Vec<u8>>)>;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct BgKey {
@@ -637,6 +642,7 @@ pub struct Nv2aBackend {
     aniso: u16,
     msaa: u32,
     stochastic_strength: f32,
+    redraw: Option<Redraw>,
     rims: Rims,
     prof_last_flip: std::time::Instant,
     prof_draws: u64,
@@ -1002,6 +1008,7 @@ impl Nv2aBackend {
             aniso: 1,
             msaa: 1,
             stochastic_strength: 0.0,
+            redraw: None,
             rims: Rims::default(),
             color_rts: HashMap::default(),
             depth_rts: HashMap::default(),
@@ -1124,6 +1131,10 @@ impl Nv2aBackend {
             self.bind_groups.clear();
             log::info!("[NV2A-GPU] MSAA: {}x", self.msaa);
         }
+    }
+
+    pub fn set_redraw(&mut self, redraw: Redraw) {
+        self.redraw = Some(redraw);
     }
 
     pub fn set_stochastic(&mut self, enabled: bool, strength_pct: u32) {
@@ -1382,7 +1393,11 @@ impl Nv2aBackend {
         h
     }
 
-    fn upload_texture(&self, t: &Nv2aTexture, decode: TexelDecoder) -> Option<(wgpu::TextureView, [f32; 4])> {
+    fn upload_texture(&self, t: &Nv2aTexture, hash: u64, decode: TexelDecoder) -> Option<(wgpu::TextureView, [f32; 4])> {
+        // Their pixels stand at 0..1 whatever the size, only where the texture's own do too
+        if let Some(drawing) = self.redraw.filter(|_| hash != 0 && is_normalised(t.color)).and_then(|f| f(hash)) {
+            return Some((self.upload_drawing(drawing), [0.0; 4]));
+        }
         let bb = dxt_block_bytes(t.color);
         let mut levels = if is_normalised(t.color) && t.levels > 0 { t.levels.min(12) } else { 1 };
         while levels > 1 && (t.width >> (levels - 1)) == 0 && (t.height >> (levels - 1)) == 0 {
@@ -1456,6 +1471,25 @@ impl Nv2aBackend {
         Some((tex.create_view(&wgpu::TextureViewDescriptor::default()), look))
     }
 
+    fn upload_drawing(&self, (width, height, levels): (u32, u32, Vec<Vec<u8>>)) -> wgpu::TextureView {
+        let tex = self.device.create_texture_with_data(
+            &self.queue,
+            &wgpu::TextureDescriptor {
+                label: Some("hp2-drawing"),
+                size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                mip_level_count: levels.len() as u32,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::MipMajor,
+            &levels.concat(),
+        );
+        tex.create_view(&wgpu::TextureViewDescriptor::default())
+    }
+
     fn get_texture_view(
         &mut self,
         t: &Nv2aTexture,
@@ -1511,7 +1545,7 @@ impl Nv2aBackend {
             }
             // Guest memory changed: re-upload texture with a fresh view_id.
             let t_u = if self.prof_enabled { Some(std::time::Instant::now()) } else { None };
-            let (view, look) = self.upload_texture(t, decode)?;
+            let (view, look) = self.upload_texture(t, h, decode)?;
             if let Some(t_u) = t_u { self.prof_upload_us += t_u.elapsed().as_micros() as u64; }
             self.prof_tex_uploads += 1;
             let vid = self.next_view_id;
@@ -1533,7 +1567,7 @@ impl Nv2aBackend {
         let h = self.compute_tex_hash(t);
         if let Some(t_h) = t_h { self.prof_hash_us += t_h.elapsed().as_micros() as u64; }
         let t_u = if self.prof_enabled { Some(std::time::Instant::now()) } else { None };
-        let (view, look) = self.upload_texture(t, decode)?;
+        let (view, look) = self.upload_texture(t, h, decode)?;
         if let Some(t_u) = t_u { self.prof_upload_us += t_u.elapsed().as_micros() as u64; }
         self.prof_tex_uploads += 1;
         let vid = self.next_view_id;
