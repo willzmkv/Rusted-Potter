@@ -240,13 +240,6 @@ fn apply_display_mode(window: &Window, mode: hp2_config::DisplayMode, size: Phys
             window.set_maximized(false);
             window.set_decorations(true);
         }
-        // Wayland leaves a program no say over the monitor: there a frameless window filling the desktop, beside its
-        // panels, is the one mode, and the whole screen the other.
-        hp2_config::DisplayMode::Borderless if on_wayland(window) => {
-            window.set_fullscreen(None);
-            window.set_decorations(false);
-            window.set_maximized(true);
-        }
         hp2_config::DisplayMode::Borderless => window.set_fullscreen(Some(Fullscreen::Borderless(None))),
         hp2_config::DisplayMode::Fullscreen => {
             // The monitor to itself, in the window's size where it has such a mode
