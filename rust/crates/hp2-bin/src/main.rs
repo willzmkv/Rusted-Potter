@@ -98,8 +98,8 @@ pub extern "C" fn hp2_nv2a_gpu_draw(
     });
 }
 
-/// The mouse in the cameras port/src/hle_mousecam.c does not run: first person, and the few that circle Harry their
-/// own way.
+/// The mouse in the cameras port/src/hle_mousecam.c does not run: the developers' free camera, and the few that circle
+/// Harry their own way.
 #[cfg(feature = "link-xboxrecomp")]
 fn apply_free_mouse_look() {
     const TAU: f32 = std::f32::consts::TAU;
@@ -111,12 +111,12 @@ fn apply_free_mouse_look() {
             return;
         }
         let flags = std::ptr::read_unaligned((base + 0x0050_C348) as *const u32);
-        // The camera's mode, picked as the title does (0x282C4): 5 is hle_mousecam.c's, 7 a cutscene.
+        // The camera's mode, picked as the title does (0x282C4): 5 (behind Harry) and 11 (his eyes) are hle_mousecam.c's, 7 a cutscene.
         let mode = [0x0050_C2E4usize, 0x0050_C2E0, 0x0050_C2DC, 0x0050_C2D8]
             .iter()
             .map(|a| std::ptr::read_unaligned((base + a) as *const u32))
             .find(|m| *m != 0);
-        if (flags & 2) == 0 && mode == Some(5) {
+        if (flags & 2) == 0 && matches!(mode, Some(5 | 11)) {
             return;
         }
         let (dyaw, dpitch) = bridge::take_mouse_look();
