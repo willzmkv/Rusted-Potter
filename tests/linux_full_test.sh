@@ -5,6 +5,10 @@ set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO"
 
+echo "=== 0. C runtime and recompiled game ==="
+ninja -C build-linux >/dev/null
+ninja -C build-linux-gen >/dev/null
+
 echo "=== 1. C POSIX runtime tests ==="
 for t in adpcm_decode kernel_memory_posix memory_layout_posix nv2a_combiner nv2a_vsh; do
     ./build-linux-tests/"$t"/*test* >/dev/null
@@ -13,6 +17,7 @@ done
 
 echo "=== 2. Rust unit tests ==="
 cargo test --offline --manifest-path rust/Cargo.toml --workspace --quiet
+cargo test --offline --manifest-path rust/Cargo.toml -p hp2-bin --features link-xboxrecomp --release --quiet
 
 echo "=== 3. Rust clippy ==="
 cargo clippy --offline --manifest-path rust/Cargo.toml --workspace --all-targets --quiet
