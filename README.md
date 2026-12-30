@@ -1,139 +1,266 @@
-# Harry Potter and the Chamber of Secrets — Xbox to PC port
+<div align="center">
 
-A native Windows port of the original Xbox game *Harry Potter and the Chamber of Secrets* (2002), made by
-**static recompilation**: the game's x86 code is translated to C and compiled for Windows, with the Xbox kernel,
-Direct3D 8, DirectSound and input replaced by native code. No emulator. Part of
-[Barthes Recompiled](https://github.com/Barthes-Recompiled), beside
-[Philosopher's Stone](https://github.com/Barthes-Recompiled/HP1-Recompiled) and
-[Prisoner of Azkaban](https://github.com/Barthes-Recompiled/HP3-Recompiled).
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/rusted-potter-dark.svg">
+  <img src="docs/assets/rusted-potter-light.svg" alt="Rusted Potter" width="520" />
+</picture>
 
-**Current release: 1.0.2**, for the USA and PAL discs. Built on, and with endless thanks to,
-[MiddleDucky's port](#thank-you-middleducky).
+### Harry Potter and the Chamber of Secrets (Xbox, 2002) as a native Linux game
 
-Features beyond the original:
-- **Picture:** resolutions up to 4K with MSAA/SMAA and anisotropic filtering, and true 16:9 (widened 3D, with 2D
-  and cutscene shots kept in shape).
-- **Display:** windowed, borderless or fullscreen.
-- **Sound:** 5.1 surround output.
-- **Controls:** keyboard and mouse with rebinding and a movement pace on the mouse wheel; controller remapping,
-  deadzones and vibration strength.
-- **Accessibility:** colour-blind correction filters.
-- **In the game's own menus:** Settings pages in the title and pause menus, Button Mapping, Quit To Desktop.
-- **Quicker play:** cutscene fast-forward and start-up logo skip.
-- **Smooth play:** shaders prepared ahead.
+[![Platform](https://img.shields.io/badge/Linux-x86--64-e6bf62?style=for-the-badge&labelColor=181425&logo=linux&logoColor=white)](#-build-and-play)
+[![Host](https://img.shields.io/badge/Host-Rust-ce7a3c?style=for-the-badge&labelColor=181425&logo=rust&logoColor=white)](rust/)
+[![Renderer](https://img.shields.io/badge/Renderer-Vulkan-7f86d9?style=for-the-badge&labelColor=181425&logo=vulkan&logoColor=white)](rust/crates/hp2-gpu)
+[![License: MIT](https://img.shields.io/badge/License-MIT-8e6524?style=for-the-badge&labelColor=181425)](LICENSE)
+[![Support via LivePix](https://img.shields.io/badge/LivePix-Support_the_Project-32bcad?style=for-the-badge&labelColor=181425&logo=pix&logoColor=white)](https://livepix.gg/willzmkv)
 
-**This repository contains no game content.** To play or build it you need the files from your own copy of the
-Xbox disc. The build regenerates the recompiled code from your `default.xbe`.
+[Build and Play](#-build-and-play) ·
+[What This Fork Adds](#-what-this-fork-adds) ·
+[Translate the Game](#-translate-the-game) ·
+[Core Features](#-core-features) ·
+[Keys](#%EF%B8%8F-keys) ·
+[Troubleshooting](#%EF%B8%8F-troubleshooting) ·
+[Credits](#-credits-and-licences)
 
-## Quick start
+</div>
 
-1. Download **`BarthesLauncher-windows-<version>.zip`** from the
-   [Barthes Launcher releases](https://github.com/Barthes-Recompiled/Barthes-Launcher/releases/latest) and unzip it
-   somewhere of its own, for example `C:\Games` (it makes a `BarthesLauncher` folder).
-2. Start `barthes_launcher.exe`, pick **Chamber of Secrets** on the shelf and press **Install**.
-3. Press **Add disc image or folder...** and choose your `.iso` / `.xiso`, or the `default.xbe` of a disc you
-   already extracted. The launcher checks that it is this game's disc, unpacks it, checks every file and installs
-   the build for your disc (PAL or USA).
-4. Press **Play**.
+---
 
-The launcher keeps the port up to date from this repository's releases and never touches your disc files, saves or
-settings when it updates.
+**Rusted Potter** runs the original Xbox game on a Linux PC without an emulator. The game's x86 code is translated to
+C and compiled (static recompilation), and a host written in Rust stands in for the console: window, Vulkan picture,
+sound, pads and menus.
 
-## Setting up by hand
+It is a fork of [Barthes-Recompiled/HP2-Recompiled](https://github.com/Barthes-Recompiled/HP2-Recompiled), the Windows
+port, which is itself built on [MiddleDucky's port](#thank-you-middleducky). **On Windows, use theirs:** its launcher
+and releases install that project, not this one.
 
-1. Download the [latest release](https://github.com/Barthes-Recompiled/HP2-Recompiled/releases/latest) for your
-   disc: **USA** for the North American disc, **PAL** for the European one. Unzip it
-   into a folder of its own, for example `C:\Games\HP2`.
-2. Make a folder named `game` beside `hpcos.exe` and put your disc's files in it, so that `game\default.xbe` exists.
-   A disc image has to be extracted first (the Barthes Launcher does this for you; [extract-xiso](https://github.com/XboxDev/extract-xiso)
-   works too).
-3. Start `hpcos.exe`.
+> [!IMPORTANT]
+> **No game code or game data is in this repository**, and there is no ready-made download. You need the files of your
+> own Xbox disc; the build makes the game's code from your `default.xbe` on your own PC.
 
-```
-C:\Games\HP2\
-  hpcos.exe
-  README.txt, CHANGES.txt, licenses\
-  shadercache\         shaders and pipelines (shipped ones, plus those built on your PC)
-  game\default.xbe     ... and the rest of your disc
-  hpcos.toml           your settings (made on the first start)
-  saves\               your saved games, and the game's Xbox disk images in saves\xbox
+---
+
+## 🏰 Build and Play
+
+| | |
+|---|---|
+| **System** | 64-bit Linux, X11 or Wayland. Written and tested on Arch-based CachyOS only |
+| **Graphics** | A card with a Vulkan driver |
+| **Disc** | The Xbox files of the **USA** disc. The PAL disc is untested here |
+| **Tools** | Git, GCC, CMake, Ninja, Python 3.11 or newer, Rust (stable) |
+| **Libraries** | SDL2, libepoxy, OpenSSL, ALSA and udev, with their headers |
+
+On Arch and its relatives:
+
+```bash
+sudo pacman -S --needed git gcc cmake ninja pkgconf python rustup sdl2-compat libepoxy openssl alsa-lib vulkan-icd-loader
+rustup default stable
 ```
 
-To update by hand, unzip the new release over the old one; `hpcos.toml`, `saves\` and `shadercache\` stay as they
-are. The whole folder is portable: move it or back it up as it is.
+**1. Get the source, and put your disc's files in `game/`**, so that `game/default.xbe` exists. An `.iso` has to be
+unpacked first, for example with [extract-xiso](https://github.com/XboxDev/extract-xiso).
 
-**Requirements:** Windows 10 or 11 (64-bit), a DirectX 12 graphics card (GeForce GTX 600, Radeon HD 7000, Intel HD
-500 or newer) with a current driver, 4 GB RAM, about 3 GB of disk. Keyboard and mouse, or an Xbox 360 / One /
-Series controller (other pads through Steam Input or DS4Windows).
+```bash
+git clone -b rust-linux https://github.com/willzmkv/Rusted-Potter.git
+cd Rusted-Potter
+```
 
-## Which disc
+**2. Make the game's code from your `default.xbe`.** About a minute.
 
-Both editions work: the North American (NTSC-U) disc, which the code is written for, and the European (PAL) disc,
-whose code sits at different addresses and is built through the region profiles in `port/region/`. A build is made
-for one disc and says so if it is given the other, so each release has a `USA` and a `PAL` download.
+```bash
+python3 -m venv .venv && . .venv/bin/activate
+pip install capstone
+bash port/regen.sh
+```
 
-## Settings
+**3. Build.**
 
-- **Settings** in the title menu and the pause menu: Gameplay, Graphics and Controls pages in the game's own font,
-  including Button Mapping (press the action, then the controller button).
-- **F10** anywhere: every option, over the game.
-- **Alt+Enter** switches windowed / borderless; **Alt+F4** quits, as does **Quit To Desktop** in the menus.
+```bash
+cmake -S . -B build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release && ninja -C build-linux
+cmake -S port/linux -B build-linux-gen -G Ninja -DCMAKE_BUILD_TYPE=Release && ninja -C build-linux-gen
+(cd rust && cargo build --release -p hp2-bin --features link-xboxrecomp)
+```
 
-Both change the same settings and save them to `hpcos.toml`. Highlights: resolutions up to 4K with MSAA, SMAA and
-anisotropic filtering; true 16:9 with the original cutscene bars kept; windowed, borderless or fullscreen;
-keyboard and mouse with rebinding;
-controller remapping, deadzones and vibration strength; colour grading, vignette and film grain; colour-blind correction filters; 5.1 surround; cutscene
-fast-forward (hold Start or Back) and start-up logo skip, both on by default; and two experimental extras from
-MiddleDucky, **Explore Hogwarts Grounds** (walk the whole grounds without the paths' fades) and **Land the broom on
-any flat surface**. Every option and the default keys are
-listed in [port/README.txt](port/README.txt), which also ships in the release.
+**4. Play.**
 
-## Archipelago
+```bash
+rust/target/release/hp2-bin
+```
 
-An [Archipelago](https://archipelago.gg) multiworld randomizer for Chamber of Secrets is being built and is coming
-soon. When it lands, it will be set up the same way as Philosopher's Stone's: on the game's Archipelago page in the
-Barthes Launcher.
+Settings are kept in `hpcos.toml` beside the program, saved games in `~/.local/share/xboxrecomp`. After a `git pull`,
+repeat steps 2 and 3.
 
-## Troubleshooting
+---
+
+## ✨ What This Fork Adds
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+### 🌙 Menus of its own
+- The title, the pause menu, the settings and the game's own pages share one look: midnight, gilt lines and parchment.
+- Behind the title, Hogwarts at night with mist and a storm, and the Ford Anglia flying past. The models and sounds are
+  read from your disc.
+- The game's flags still wave in the language page.
+- Everything works with keyboard, mouse and pad.
+
+</td>
+<td width="50%" valign="top">
+
+### 🪄 Spells at hand
+- The left button casts; **1** to **0** choose a spell, or what to throw.
+- Spell and item signs redrawn as vectors, sharp at any size, in the game's own colours.
+- Prompts show the key or button of whichever you last used.
+- The HUD, the map and the inventory keep their shape in 16:9 and 21:9.
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+### 🖼️ Picture
+- Up to 4K and ultrawide, with MSAA, SMAA, FSR 1.0 and anisotropic filtering.
+- Bloom, vignette, grain, warmth and other colour controls, all optional.
+- **Natural textures** hides the repeating pattern of grass and stone.
+- The game keeps its sixty frames a second: it moves one step a frame, so below sixty it would be in slow motion.
+
+</td>
+<td width="50%" valign="top">
+
+### 📜 Words
+- Subtitles and game texts in **Brazilian Portuguese**, when your disc's files have the `_BRA` folder, or in
+  [your own words](#-translate-the-game).
+- Accents that the disc's font lacks are drawn all the same.
+- The menus speak English and Portuguese.
+- At the Burrow, Harry wears a jumper of his own.
+
+</td>
+</tr>
+</table>
+
+---
+
+## 📖 Translate the Game
+
+```bash
+python3 tools/texts/edit.py
+```
+
+opens the game's 3,827 texts in your browser: **who speaks on the left, the line on the right**, with the English and
+Portuguese of your own files above the box for yours. Search them, pick one speaker, or show only what is still
+missing.
+
+What you type is saved to `textos.toml`, beside the settings. Set **Settings → System → Game texts** to **Yours**,
+and the game follows the file while it runs. A text left blank stays in Portuguese. The voices do not change.
+
+Most speakers come from the names of the game's voice files. Some are guesses, marked as such, and can be corrected in
+the page.
+
+---
+
+## 🎮 Core Features
+
+- **Screen:** windowed, borderless or fullscreen; 4:3, 16:9, 21:9, 32:9 or stretched; field of view.
+- **Sound:** stereo or 5.1, through PipeWire or ALSA.
+- **Controls:** every key can be changed, and pad buttons too; deadzones, sensitivity, vibration, mouse camera.
+- **Accessibility:** colour-blind filters, larger menus, button hints.
+- **Quicker play:** skip the opening logos, and hold a key to run through a cutscene.
+
+---
+
+## ⌨️ Keys
+
+| Key | Action |
+|---|---|
+| **W A S D** | Walk |
+| **Mouse** | Camera |
+| **Left button** | Cast the chosen spell |
+| **1** to **0** | Choose a spell, Stink Pellets or Balloons |
+| **Space** | Talk, use, confirm |
+| **Tab** | Remembrall: map, tasks and inventory |
+| **Esc** | Pause; hold it to skip a cutscene |
+| **F10** | Settings, at any time |
+
+These are the defaults; change them in **Settings → Controls**.
+
+---
+
+## 🛠️ Troubleshooting
+
+<details>
+<summary><b>Common problems</b></summary>
+
+<br />
 
 | Problem | What to do |
 |---|---|
-| "Failed to load default.xbe" | The disc files are missing: check that `game\default.xbe` exists beside `hpcos.exe`. |
-| The game says it is the wrong disc | Download the other build (`PAL` or `USA`), or let the Barthes Launcher pick it. |
-| Crashes, missing sound or pictures in one place | A disc file may be damaged: **Verify files** on the game's page in the Barthes Launcher names it; add your disc again to repair. |
-| The game won't start or closes at once | Update your graphics driver (DirectX 12 is required). Every start writes `hpcos_run.log` beside `hpcos.exe`; send it with your report. F10 > Debug > *Open logs folder* opens the folder it is in. |
-| A short pause the first time you enter an area | Shaders are being built for your card. The port ships shaders made ahead, and from the second start it prepares everything it has seen while you are in the menus. |
-| Keyboard doesn't move Harry while a pad is plugged in | Turn off F10 > Controls > *Use controller*. |
+| `no default.xbe at …` | Your disc's files are not in `game/`, or are still inside the `.iso`. |
+| `No module named 'capstone'` | Run `. .venv/bin/activate` in this terminal, then `bash port/regen.sh` again. |
+| It stops and lists SHA-1s | Your `default.xbe` is neither the USA nor the PAL one. |
+| A wrong picture or a crash | Start it with `RUST_LOG=info rust/target/release/hp2-bin 2> log.txt` and send `log.txt` with your report. |
+| Portuguese is chosen, but the game is in English | Your files have no `_BRA` folder. |
 
-Problems and questions: [open an issue](https://github.com/Barthes-Recompiled/HP2-Recompiled/issues). What changed
-in each release is in [port/CHANGES.md](port/CHANGES.md).
+Problems with this fork go to [its own issues](https://github.com/willzmkv/Rusted-Potter/issues), not to the projects it comes from.
 
-## Building
+</details>
 
-See [port/DEVELOPING.md](port/DEVELOPING.md): setup, regenerating the code from the XBE, building and making a
-release.
+---
+
+## 🧑‍💻 For Developers
+
+| Where | What |
+|---|---|
+| `rust/crates/hp2-bin` | Window, main loop, bridge to the game |
+| `rust/crates/hp2-gpu` | The Xbox graphics chip on Vulkan (wgpu), effects, the title's scene |
+| `rust/crates/hp2-ui` | Menus, HUD, prompts |
+| `rust/crates/hp2-audio`, `hp2-input`, `hp2-config` | Sound, pads and keys, settings |
+| `port/linux` | The hand-written C that takes over parts of the game on Linux |
+| `src`, `tools` | The recompilation toolkit, [xboxrecomp](README.xboxrecomp.md) |
+
+Tests: `(cd rust && cargo test)` and `python3 -m unittest discover tools/texts`. How the port works inside is in
+[port/HOW_IT_WORKS.txt](port/HOW_IT_WORKS.txt), and how the code is regenerated in
+[port/DEVELOPING.md](port/DEVELOPING.md); both were written for the Windows port.
+
+---
+
+## ☕ Support the Project
+
+This fork is made in free time. If it brought you good memories, you can support it through **LivePix**:
+
+<div align="center">
+
+[![Support via LivePix](https://img.shields.io/badge/Support_via_LivePix-PIX-32bcad?style=for-the-badge&labelColor=181425&logo=pix&logoColor=white)](https://livepix.gg/willzmkv)
+
+</div>
+
+---
 
 ## Thank you, MiddleDucky
 
-This fork exists only because of **[MiddleDucky](https://github.com/MiddleDucky)**, who made the port itself:
-the recompilation, the renderer work, the launcher, and every fix and option in
+The Windows port this fork starts from exists only because of **[MiddleDucky](https://github.com/MiddleDucky)**, who
+made the port itself: the recompilation, the renderer work, the launcher, and every fix and option in
 [HP-COS-Xbox-Recomp](https://github.com/MiddleDucky/HP-COS-Xbox-Recomp). Everything here is built on that work,
 and each upstream release (v0.2.0 most recently, with its open Hogwarts grounds and broom landing) is merged in
-with gratitude. Thank you, MiddleDucky, for bringing this game to the PC and for sharing it so generously. The fork
-only adds a few things on top (the PAL disc, settings pages inside the game, cutscene and logo skips, and soon
-Archipelago). If you enjoy this port, go and star MiddleDucky's repositories: it is their work you are playing.
+with gratitude. Thank you, MiddleDucky, for bringing this game to the PC and for sharing it so generously. Barthes
+Recompiled's fork adds a few things on top (the PAL disc, settings pages inside the game, cutscene and logo skips, and
+soon Archipelago). If you enjoy this port, go and star MiddleDucky's repositories: it is their work you are playing.
 
-## Credits and licences
+## 💖 Credits and Licences
 
 The port's own code is MIT licensed, © 2026 MiddleDucky ([LICENSE](LICENSE)). The parts below keep their own
 licences and copyright.
 
+* **Rusted Potter**, the Linux host in Rust, its menus, HUD and translation page: [willzmkv](https://github.com/willzmkv).
+* **[HP2-Recompiled](https://github.com/Barthes-Recompiled/HP2-Recompiled)** by Barthes Recompiled — the port this is a
+  fork of: the PAL disc, the settings pages, and the cutscene and logo skips.
 * **xboxrecomp** — the static recompilation toolkit this port is built on (runtime, kernel layer, pipeline),
   MIT, by sp00nz. Its own readme: [README.xboxrecomp.md](README.xboxrecomp.md); licence
   [LICENSES/xboxrecomp-MIT.txt](LICENSES/xboxrecomp-MIT.txt); third-party parts (including LGPL code from xemu) in
   [NOTICE](NOTICE) and [LICENSES/](LICENSES/).
 * **The Direct3D 12 renderer** by TGP482 and Joshhhuaaa — the D3D8-to-Direct3D 12 renderer the port's graphics
   are based on, MIT ([port/src/renderer/LICENSE](port/src/renderer/LICENSE), [port/NOTICE](port/NOTICE)).
+* **Cinzel** and **Crimson Text**, the menus' fonts, under the SIL Open Font License
+  ([OFL.txt](rust/crates/hp2-ui/assets/fonts/OFL.txt)).
 * **Dear ImGui** (MIT, port/third_party/imgui) and **SMAA** (MIT, Jorge Jimenez et al.).
 
 ### Thanks
