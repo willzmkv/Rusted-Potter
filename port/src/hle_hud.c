@@ -197,7 +197,11 @@ static int element_side(const uint32_t *chain, int depth, uint32_t sprite, uint3
         float left, right;
         sprite_span(sprite, 0, &left, &right);
         int strip = right - left > 200.0f && sprite_height(sprite) < 40.0f;
-        if (menu) return cx >= 320.0f && top < 180.0f && !strip ? RIGHT : CENTRE;
+        /* what lies on the inventory's scroll stays there: a task's tick box, Harry on the map, the map's arrows. All
+         * are 32 px, the cluster's pieces 64 and up */
+        int page = in_chain(chain, depth, 0x0004B474u);
+        if (page && right - left < 50.0f) return CENTRE;
+        if (menu || page) return cx >= 320.0f && top < 180.0f && !strip ? RIGHT : CENTRE;
         /* Quidditch (level 3) draws its bottom row through here too: crest and score, the two bars with the Snitch,
          * the other score and crest. Each team out to its side, the bars in the middle, all at their own height */
         if (MEM32(LEVEL_INDEX) == LEVEL_QUIDDITCH && top >= 300.0f)
@@ -205,7 +209,6 @@ static int element_side(const uint32_t *chain, int depth, uint32_t sprite, uint3
         /* the broom race's countdown (2, 1, GO!: 128.5 px square at x 225.5, y 160.5) comes through here too: it
          * stays in the middle (it was taken for the counter's icon and moved to the bottom left) */
         if (cx > 200.0f && cx < 440.0f && top > 100.0f && top < 300.0f) return CENTRE;
-        if (cx < 320.0f && top < 300.0f) return CENTRE;  /* a task's tick box, on the inventory's scroll */
         return cx < 320.0f ? COUNTER : RIGHT;  /* the left one is the counter's icon */
     }
     return CENTRE;
@@ -220,7 +223,7 @@ static int button_cluster(const uint32_t *chain, int depth, uint32_t s)
     if ((!page && !in_chain(chain, depth, 0x0004B3EDu)) || in_chain(chain, depth, 0x0001BE13u)) return HP2_SPRITE_ANY;
     sprite_span(s, 0, &left, &right);
     sprite_span(s, 4, &top, &bottom);
-    if ((left + right) * 0.5f < 440.0f || top >= 180.0f || right - left > 200.0f) return HP2_SPRITE_ANY;
+    if ((left + right) * 0.5f < 440.0f || top >= 180.0f || right - left > 200.0f || right - left < 50.0f) return HP2_SPRITE_ANY;
     return page ? HP2_SPRITE_CLUSTER_PAGE : HP2_SPRITE_CLUSTER;
 }
 #endif
