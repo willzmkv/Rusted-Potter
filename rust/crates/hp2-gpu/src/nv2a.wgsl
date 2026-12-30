@@ -50,8 +50,11 @@ struct PSI {
 fn vs_main(i: VSI, @builtin(vertex_index) n: u32) -> PSI {
     var o: PSI;
     let w = select(1.0, i.p.w, i.p.w != 0.0);
-    let x = (i.p.x + cb.opts.x) / cb.vp.x * 2.0 - 1.0;
-    let y = 1.0 - (i.p.y + cb.opts.x) / cb.vp.y * 2.0;
+    var at = i.p.xy + cb.opts.x;
+    // 2D up to the picture's far sides covers them: half a pixel of the console's is several of ours
+    at = select(at, cb.vp.xy, vec2<bool>(abs(w - 1.0) < 1e-4) & (abs(at - cb.vp.xy) < vec2<f32>(1.01)));
+    let x = at.x / cb.vp.x * 2.0 - 1.0;
+    let y = 1.0 - at.y / cb.vp.y * 2.0;
     let z = i.p.z * cb.vp.z;
     // The game's own depth at every distance: near things and far ones share one scale
     let opz = select(z, 1.0 - z, cb.opts.y > 0.5) * w;
