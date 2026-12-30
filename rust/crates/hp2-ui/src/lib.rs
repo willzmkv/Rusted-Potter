@@ -26,7 +26,7 @@ use wgpu::{CommandEncoder, Device, Queue, TextureFormat, TextureView};
 use winit::event::WindowEvent;
 use winit::window::Window;
 
-pub use art::{redraw, redraw_ahead, Likeness};
+pub use art::{redraw, redraw_ahead, Restore};
 pub use egui::{self, ColorImage};
 pub use hud::{ButtonMark, Edge, Hud, Overlay2d, Words};
 pub use page::{guest_string, GamePage, PageInput, PageLine};

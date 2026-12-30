@@ -338,10 +338,10 @@ fn keycode_to_vk(code: KeyCode) -> Option<u32> {
     })
 }
 
-/// The game's people and creatures for the HUD's small pictures.
-fn likeness() -> hp2_ui::Likeness {
+/// The game's own pictures of foes and people, larger, for the HUD.
+fn restore() -> hp2_ui::Restore {
     let game = find_game_dir();
-    Box::new(move |name, side| hp2_gpu::figure::draw(&game, name, side))
+    Box::new(move |file, texture| hp2_gpu::restore::picture(&game, file, texture))
 }
 
 fn find_game_dir() -> PathBuf {
@@ -875,7 +875,7 @@ impl ApplicationHandler for App {
             nv.set_lines(self.settings.render_lines(window.inner_size().height));
             nv.set_aniso(self.settings.aniso);
             nv.set_msaa(self.settings.msaa);
-            hp2_ui::redraw_ahead(likeness());
+            hp2_ui::redraw_ahead(restore());
             nv.set_redraw(hp2_ui::redraw);
             nv.set_stochastic(self.settings.stochastic_tiling, self.settings.stochastic_strength);
             // SAFETY: guest memory layout is initialized before the event loop starts.
@@ -1341,7 +1341,7 @@ fn main() {
                         nv.set_lines(settings.render_lines(settings.height));
                         nv.set_aniso(settings.aniso);
                         nv.set_msaa(settings.msaa);
-                        hp2_ui::redraw_ahead(likeness());
+                        hp2_ui::redraw_ahead(restore());
                         nv.set_redraw(hp2_ui::redraw);
                         nv.set_stochastic(settings.stochastic_tiling, settings.stochastic_strength);
                         // SAFETY: guest memory layout is initialized above.

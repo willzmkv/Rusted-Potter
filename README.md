@@ -110,7 +110,7 @@ repeat steps 2 and 3.
 ### 🪄 Spells at hand
 - The left button casts; **1** to **0** choose a spell, or what to throw.
 - Spell and item signs redrawn as vectors, sharp at any size, in the game's own colours.
-- The other flat pictures too: Remembrall, crests, coins, match and challenge pieces, drawn by us. The foes and people among them are the game's own 3D models, posed as in the original pictures and lit when the game starts; only their frames are drawn.
+- The other flat pictures too: Remembrall, crests, coins, match and challenge pieces, drawn by us. The foes' and people's pictures are the game's own, read from your copy and restored to four times their size when the game starts, by a small neural network that comes with the port.
 - Prompts show the key or button of whichever you last used.
 - The HUD, the map and the inventory keep their shape in 16:9 and 21:9.
 
@@ -264,6 +264,8 @@ licences and copyright.
   are based on, MIT ([port/src/renderer/LICENSE](port/src/renderer/LICENSE), [port/NOTICE](port/NOTICE)).
 * **Cinzel** and **Crimson Text**, the menus' fonts, under the SIL Open Font License
   ([OFL.txt](rust/crates/hp2-ui/assets/fonts/OFL.txt)).
+* **[Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN)**'s `realesr-general-x4v3` weights, which restore the game's small
+  pictures, BSD 3-Clause, by Xintao Wang ([licence](LICENSES/Real-ESRGAN-BSD-3-Clause.txt)).
 * **Dear ImGui** (MIT, port/third_party/imgui) and **SMAA** (MIT, Jorge Jimenez et al.).
 
 ### Thanks

@@ -4,7 +4,7 @@
 //! between them and it is sewn up from edge to edge. The rest of him stays as it is. All of it comes from the player's
 //! copy, in memory.
 
-use crate::geo::{slot, Reader};
+use crate::geo::Reader;
 use std::collections::HashSet;
 use std::ops::Range;
 
@@ -57,6 +57,12 @@ fn vertex(r: &Reader, m: &Mesh, i: usize) -> Option<Vertex> {
     let bone = |b: u8| r.bytes::<1>(m.bones + slot(b)).map(|b| b[0]);
     let second = if weights[1] > 0.0 { (bone(b)?, weights[1]) } else { (0, 0.0) };
     Some(Vertex { pos: r.f32s(at)?, uv: r.f32s(at + 32)?, bones: [(bone(a)?, weights[0]), second] })
+}
+
+/// A vertex names a bone by its place in the shader's constants: three to a bone, with a gap after the 31st.
+fn slot(b: u8) -> usize {
+    let n = b as usize / 3;
+    if n >= 32 { n - 14 } else { n }
 }
 
 /// The triangles of a mesh's strips, each strip as the runs of its indices whose triangles are all wanted.

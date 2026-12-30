@@ -451,11 +451,6 @@ def pentagon_glow():
     return a
 
 
-def wizard():
-    """Nothing but a wizard's model, with an edge."""
-    return Art(512, 512)
-
-
 def scar():
     a = Art(256, 512)
     d = straight('6.6 4, 21 4, 21.8 13, 22.4 18, 24.2 18, 24.2 24, 21.8 25, 22.4 31, 24.2 31, 24.2 38, 22.2 39, 23.2 48, 24.4 61.4, 20 55, 13.4 43, 8.6 36, 7 31.4, 11.6 31, 10 24, 7.2 18.4, 12 17.6, 9.4 11')
@@ -585,11 +580,6 @@ def star():
     return a
 
 
-def little_harry():
-    """Nothing but Harry's model, with an edge."""
-    return Art(32 * K, 32 * K)
-
-
 def snitch(a, ox=0, oy=0, k=1):
     """Gold ball, engraved; ribbed wings that fold into it."""
     a.group(f'transform="translate({ox} {oy}) scale({k})"')
@@ -627,7 +617,7 @@ def coin_rim(back, edge):
 
 
 def disc_gryffindor():
-    """Harry himself is drawn into it from the game's model, by art.rs; so are the next ones that say so."""
+    """Harry himself comes into it from the game's own picture, by art.rs."""
     a = coin_rim('#ffd9a0', '#c97a34'); a.end()
     return a
 
@@ -1022,57 +1012,14 @@ def pad_buttons():
     return a
 
 
-HOOP = circle(62 * K, 61.4 * K, 42.4 * K)
-
-
-def hooped(a):
-    """The medal a teacher's picture stands in: a black hoop with a stud above and below."""
-    a.line(HOOP, 20)
-    a.line(HOOP, 4, '#6e6654', 'transform="translate(-3 -4)" opacity=".7"')
-    for y in (22.4, 106.4):
-        a.disc(62.6 * K, y * K, 52, INK); a.disc(62.6 * K, y * K, 40, a.rad(60 * K, (y - 2.4) * K, 60, (0, '#5a5346'), (.5, '#1c1814'), (1, '#050403')))
-
-
-def teacher():
-    """The hoop; Dumbledore or Madam Hooch comes from the model."""
-    a = Art(128 * K, 128 * K)
-    hooped(a)
-    return a
-
-
-def foe(lit, dark, x=5.5, y=5.5, right=46, bottom=46.5, ground=None):
-    """What is behind a foe's likeness, which breaks out of it. The foe is the game's model."""
-    a = Art(64 * K, 64 * K)
-    d = straight(f'{x} {y}, {right} {y}, {right} {bottom}, {x} {bottom}')
-    a.fill(d, a.rad((x + right) / 2 * K, (y + bottom) / 2 * K, (right - x) * .75 * K, (0, lit), (1, dark)))
-    if ground: ground(a)
-    return a
-
-
-def mound(a):
-    """Mist, the hills behind, and the grass the Willow stands on."""
-    a.fill(smooth('7 34!, 14 31, 22 33, 32 30, 40 32.6, 47.5 31!, 47.5 50!, 7 50!'), '#6d7d92', 'opacity=".7"')
-    grass = smooth('5.5 55, 10 50.6, 20 47.6, 32 46.6, 44 48, 53 51, 58 55, 52 58.6, 32 59.5, 12 58.6')
-    a.fill(grass, a.lin(0, 370, 0, 476, (0, '#a9ae3c'), (.5, '#6f7a22'), (1, '#2c3410')))
-    for x, y in ((12, 53), (17, 51), (23, 54), (30, 52), (38, 55), (45, 52), (51, 54), (34, 57), (20, 57)):
-        a.line(smooth(f'{x-1.4} {y}, {x-1.6} {y-1.8}', False), 5, '#c9cc58'); a.line(smooth(f'{x} {y+.3}, {x+.3} {y-2.2}', False), 5, '#4c5818')
-
-
-FOES = {
-    'aragog': ('#4a2460', '#0c0414'), 'gargoyle': ('#1f7078', '#041214'), 'gnome': ('#a01258', '#2c0318'),
-    'washer': ('#1f8c34', '#032008'), 'basilisk': ('#96123c', '#24020e'), 'bookcase': ('#2458c0', '#061640', 11.5, 11, 54, 59.5),
-    'gytrash': ('#b01c28', '#240408'), 'bowtruckle': ('#2438b4', '#04062c'), 'willow': ('#c4cedc', '#7c8ca8', 7, 13, 47.5, 54, mound),
-}
-
-
 ALL = {
     'remembrall': remembrall, 'bean': bean, 'sickle': sickle, 'house-points': house_points, 'two-houses': two_houses,
-    'card-tray': pentagon_box, 'card-pieces': pentagon_pieces, 'card-glow': pentagon_glow, 'wizard': wizard, 'scar': scar,
+    'card-tray': pentagon_box, 'card-pieces': pentagon_pieces, 'card-glow': pentagon_glow, 'scar': scar,
     'tube': lambda: tube('mid'), 'tube-right': lambda: tube('right'), 'tube-left': lambda: tube('left'),
     'life': lambda: juice('', False), 'life-end': lambda: juice('right', False),
     'foe': lambda: juice('', True), 'foe-end': lambda: juice('left', True),
     'arrows': arrows, 'frame': frame, 'box': box, 'tick': tick, 'blank-card': blank_card, 'held-card': held_card,
-    'card-border': card_border, 'star': star, 'little-harry': little_harry, 'snitch': snitch_mark,
+    'card-border': card_border, 'star': star, 'snitch': snitch_mark,
     'disc-gryffindor': disc_gryffindor, 'disc-hufflepuff': disc_hufflepuff, 'disc-ravenclaw': disc_ravenclaw,
     'disc-slytherin': disc_slytherin, 'broom': broom, 'pitch': pitch,
     **{f'shield-{h}': (lambda h=h: shield(h)) for h in HOUSES},
@@ -1088,7 +1035,6 @@ ALL = {
     'fred-glow': lambda: name_glow(25, 81), 'harry-glow': lambda: name_glow(25, 97),
     'numbers': lambda: counters(False), 'score': lambda: counters(True), 'ring': ring, 'ring-glow': ring_glow,
     'ring-missed': lambda: streaks('#c81400', '#ff4a24', '#ff9a70', '#ffe8d8'), 'ring-next': lambda: streaks('#0c9a10', '#4cf020', '#f4ff3c', '#fffff0'),
-    'dumbledore': teacher, 'hooch': teacher, **{f'foe-{n}': (lambda v=v: foe(*v)) for n, v in FOES.items()},
     'clock': clock, 'clock-hand': clock_hand, 'cup': cup, 'hogwarts': hogwarts, 'racing-snitch': racing_snitch,
     'snitch-trail': lambda: snitch_trail(False), 'snitch-trail-fast': lambda: snitch_trail(True), 'pad-buttons': pad_buttons,
     **{f'league-{h}': (lambda h=h: shield(h, 'translate(24.7 19.6) scale(.913)')) for h in HOUSES},

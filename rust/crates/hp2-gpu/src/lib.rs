@@ -1,7 +1,7 @@
-pub mod figure;
 pub mod geo;
 pub mod jumper;
 pub mod nv2a;
+pub mod restore;
 pub mod title;
 
 use bytemuck::{Pod, Zeroable};
