@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+<defs><filter id="d1" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="26"/></filter><filter id="d2" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="16"/></filter></defs>
+<path d="M512 208L816 448L704 824L320 824L208 448Z" fill="none" stroke="#fffcc4" stroke-width="34" stroke-linecap="round" stroke-linejoin="round" filter="url(#d1)"/>
+<path d="M512 208L816 448L704 824L320 824L208 448Z" fill="#fffcc4" filter="url(#d2)"/>
+</svg>

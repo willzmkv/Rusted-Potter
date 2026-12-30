@@ -320,7 +320,7 @@ pub type TexelDecoder = fn(&Nv2aTexture, u32, u32, u32) -> Option<u32>;
 
 /// Our own drawing in place of a texture of the game's, by the hash of its bytes: width, height and every level down
 /// to one pixel, RGBA with straight alpha. The shape on the screen, its light and its moves stay the game's.
-pub type Redraw = fn(u64) -> Option<(u32, u32, Vec<Vec<u8>>)>;
+pub type Redraw = fn(u64) -> Option<(u32, u32, &'static [Vec<u8>])>;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct BgKey {
@@ -1394,6 +1394,7 @@ impl Nv2aBackend {
     }
 
     fn upload_texture(&self, t: &Nv2aTexture, hash: u64, decode: TexelDecoder) -> Option<(wgpu::TextureView, [f32; 4])> {
+        log::debug!("texture {hash:#018x} {} x {}", t.width, t.height);
         // Their pixels stand at 0..1 whatever the size, only where the texture's own do too
         if let Some(drawing) = self.redraw.filter(|_| hash != 0 && is_normalised(t.color)).and_then(|f| f(hash)) {
             return Some((self.upload_drawing(drawing), [0.0; 4]));
@@ -1471,7 +1472,7 @@ impl Nv2aBackend {
         Some((tex.create_view(&wgpu::TextureViewDescriptor::default()), look))
     }
 
-    fn upload_drawing(&self, (width, height, levels): (u32, u32, Vec<Vec<u8>>)) -> wgpu::TextureView {
+    fn upload_drawing(&self, (width, height, levels): (u32, u32, &[Vec<u8>])) -> wgpu::TextureView {
         let tex = self.device.create_texture_with_data(
             &self.queue,
             &wgpu::TextureDescriptor {

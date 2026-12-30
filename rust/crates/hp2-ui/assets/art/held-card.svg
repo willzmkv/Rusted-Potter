@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+<defs><linearGradient id="d1" gradientUnits="userSpaceOnUse" x1="60" y1="40" x2="190" y2="220"><stop offset="0" stop-color="#6a76dc"/><stop offset="0.5" stop-color="#474fae"/><stop offset="1" stop-color="#333a8c"/></linearGradient></defs>
+<path d="M128 11.2L252.8 100.8L204.8 251.2L51.2 251.2L3.2 100.8Z" fill="none" stroke="#1a1c50" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M128 11.2L252.8 100.8L219.2 112L128 44.8Z" fill="#5a62bc" stroke="#5a62bc" stroke-width="1.5"/>
+<path d="M252.8 100.8L204.8 251.2L184 220.8L219.2 112Z" fill="#262a78" stroke="#262a78" stroke-width="1.5"/>
+<path d="M204.8 251.2L51.2 251.2L72 220.8L184 220.8Z" fill="#20246a" stroke="#20246a" stroke-width="1.5"/>
+<path d="M51.2 251.2L3.2 100.8L36.8 112L72 220.8Z" fill="#7d88dc" stroke="#7d88dc" stroke-width="1.5"/>
+<path d="M3.2 100.8L128 11.2L128 44.8L36.8 112Z" fill="#d9defa" stroke="#d9defa" stroke-width="1.5"/>
+<path d="M128 44.8L219.2 112L184 220.8L72 220.8L36.8 112Z" fill="url(#d1)" />
+<path d="M128 44.8L219.2 112L184 220.8L72 220.8L36.8 112Z" fill="none" stroke="#e2b84e" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M128 80C128 80 140.7 104.1 145.6 116.8C150.4 129.3 156.8 155.2 156.8 155.2C156.8 155.2 184 171.2 184 171.2C184 171.2 147.4 187.2 128 187.2C108.6 187.2 72 171.2 72 171.2C72 171.2 99.2 155.2 99.2 155.2C99.2 155.2 105.6 129.3 110.4 116.8C115.3 104.1 128 80 128 80Z" fill="#e9c766" opacity=".9"/>
+<path d="M99.2 155.2C108.8 158.4 117.9 164.8 128 164.8C138.1 164.8 147.2 158.4 156.8 155.2" fill="none" stroke="#474fae" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" />
+</svg>

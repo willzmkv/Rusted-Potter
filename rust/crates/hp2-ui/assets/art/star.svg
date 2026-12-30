@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+<defs><filter id="d1" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="5"/></filter><filter id="d2" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="8"/></filter></defs>
+<path d="M133 60L151.2 100.9L195.8 105.6L162.5 135.6L171.8 179.4L133 157L94.2 179.4L103.5 135.6L70.2 105.6L114.8 100.9Z" fill="none" stroke="#120400" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" filter="url(#d1)"/>
+<path d="M133 60L151.2 100.9L195.8 105.6L162.5 135.6L171.8 179.4L133 157L94.2 179.4L103.5 135.6L70.2 105.6L114.8 100.9Z" fill="none" stroke="#7c1f04" stroke-width="15" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M133 126L133 60L151.2 100.9Z" fill="#ffd21e" stroke="#ff9a14" stroke-width="1"/>
+<path d="M133 126L151.2 100.9L195.8 105.6Z" fill="#ff8a12" stroke="#ff9a14" stroke-width="1"/>
+<path d="M133 126L195.8 105.6L162.5 135.6Z" fill="#ffd21e" stroke="#ff9a14" stroke-width="1"/>
+<path d="M133 126L162.5 135.6L171.8 179.4Z" fill="#ff8a12" stroke="#ff9a14" stroke-width="1"/>
+<path d="M133 126L171.8 179.4L133 157Z" fill="#ffd21e" stroke="#ff9a14" stroke-width="1"/>
+<path d="M133 126L133 157L94.2 179.4Z" fill="#ffc21a" stroke="#ff9a14" stroke-width="1"/>
+<path d="M133 126L94.2 179.4L103.5 135.6Z" fill="#ff9a14" stroke="#ff9a14" stroke-width="1"/>
+<path d="M133 126L103.5 135.6L70.2 105.6Z" fill="#ffc21a" stroke="#ff9a14" stroke-width="1"/>
+<path d="M133 126L70.2 105.6L114.8 100.9Z" fill="#ff9a14" stroke="#ff9a14" stroke-width="1"/>
+<path d="M133 126L114.8 100.9L133 60Z" fill="#ffc21a" stroke="#ff9a14" stroke-width="1"/>
+<circle cx="133" cy="122" r="27" fill="#fff27a" filter="url(#d2)"/>
+</svg>

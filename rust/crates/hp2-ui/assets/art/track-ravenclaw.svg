@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2048" height="256" viewBox="0 0 2048 256">
+<defs><linearGradient id="d1" gradientUnits="userSpaceOnUse" x1="440" y1="0" x2="1636" y2="0"><stop offset="0" stop-color="#0e1450"/><stop offset="0.3" stop-color="#2c3a8c"/><stop offset="1" stop-color="#e2deff"/></linearGradient><clipPath id="d2"><path d="M506 38H1636V106Q1570 214 1480 214H444Z"/></clipPath><linearGradient id="d3" gradientUnits="userSpaceOnUse" x1="0" y1="40" x2="0" y2="100"><stop offset="0" stop-color="#fff" stop-opacity="0.55"/><stop offset="1" stop-color="#fff" stop-opacity="0.06"/></linearGradient><linearGradient id="d4" gradientUnits="userSpaceOnUse" x1="0" y1="160" x2="0" y2="214"><stop offset="0" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity="0.4"/></linearGradient></defs>
+<path d="M506 38H1636V106Q1570 214 1480 214H444Z" fill="none" stroke="#0a0705" stroke-width="26" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M506 38H1636V106Q1570 214 1480 214H444Z" fill="url(#d1)" />
+<g clip-path="url(#d2)">
+<path d="M400 30H1660V96H400Z" fill="url(#d3)" />
+<path d="M400 160H1660V220H400Z" fill="url(#d4)" />
+<path d="M640 128L612 98M640 128L612 158" fill="none" stroke="#fff" stroke-width="9" stroke-linecap="round" stroke-linejoin="round" opacity="0.1"/>
+<path d="M758 128L730 98M758 128L730 158" fill="none" stroke="#fff" stroke-width="9" stroke-linecap="round" stroke-linejoin="round" opacity="0.1"/>
+<path d="M876 128L848 98M876 128L848 158" fill="none" stroke="#fff" stroke-width="9" stroke-linecap="round" stroke-linejoin="round" opacity="0.2"/>
+<path d="M994 128L966 98M994 128L966 158" fill="none" stroke="#fff" stroke-width="9" stroke-linecap="round" stroke-linejoin="round" opacity="0.2"/>
+<path d="M1112 128L1084 98M1112 128L1084 158" fill="none" stroke="#fff" stroke-width="9" stroke-linecap="round" stroke-linejoin="round" opacity="0.2"/>
+<path d="M1230 128L1202 98M1230 128L1202 158" fill="none" stroke="#fff" stroke-width="9" stroke-linecap="round" stroke-linejoin="round" opacity="0.2"/>
+<path d="M1348 128L1320 98M1348 128L1320 158" fill="none" stroke="#fff" stroke-width="9" stroke-linecap="round" stroke-linejoin="round" opacity="0.2"/>
+<path d="M1466 128L1438 98M1466 128L1438 158" fill="none" stroke="#fff" stroke-width="9" stroke-linecap="round" stroke-linejoin="round" opacity="0.3"/>
+<path d="M1584 128L1556 98M1584 128L1556 158" fill="none" stroke="#fff" stroke-width="9" stroke-linecap="round" stroke-linejoin="round" opacity="0.3"/>
+<path d="M506 38H1636V106Q1570 214 1480 214H444Z" fill="none" stroke="#e2deff" stroke-width="12" stroke-linecap="round" stroke-linejoin="round" opacity=".55"/>
+</g>
+</svg>

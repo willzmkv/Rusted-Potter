@@ -869,6 +869,7 @@ impl ApplicationHandler for App {
             nv.set_lines(self.settings.render_lines(window.inner_size().height));
             nv.set_aniso(self.settings.aniso);
             nv.set_msaa(self.settings.msaa);
+            hp2_ui::redraw_ahead();
             nv.set_redraw(hp2_ui::redraw);
             nv.set_stochastic(self.settings.stochastic_tiling, self.settings.stochastic_strength);
             // SAFETY: guest memory layout is initialized before the event loop starts.
