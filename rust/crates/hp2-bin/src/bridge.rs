@@ -302,6 +302,60 @@ pub fn effects_volume() -> f32 {
     }
 }
 
+/// The game opens a model's file. Harry's comes with every level, right after the level's own; at the Burrow he is given
+/// his jumper as soon as the whole of him is in memory.
+///
+/// # Safety
+/// `name` is a C string.
+#[no_mangle]
+pub unsafe extern "C" fn hp2_geo_opened(name: *const std::ffi::c_char) {
+    static BURROW: AtomicBool = AtomicBool::new(false);
+    let name = std::ffi::CStr::from_ptr(name).to_string_lossy().to_ascii_lowercase();
+    if name.starts_with("burrow") {
+        BURROW.store(true, Relaxed);
+    } else if name == "harry.geo" && BURROW.swap(false, Relaxed) {
+        std::thread::spawn(dress_harry);
+    }
+}
+
+fn dress_harry() {
+    // Models lie where the console's graphics chip sees them (XBOX_CONTIG_BASE, XBOX_CONTIG_SIZE)
+    const FROM: usize = 0x8000_0000;
+    const SIZE: usize = 64 << 20;
+    let game = crate::find_game_dir();
+    let read = |name: &str| {
+        let mut all = std::fs::read_dir(&game).ok()?.flatten();
+        std::fs::read(all.find(|f| f.file_name().eq_ignore_ascii_case(name))?.path()).ok()
+    };
+    let patches = read("harry.geo").zip(read("BurChars.geo")).and_then(|(h, w)| hp2_gpu::jumper::dress(&h, &w));
+    let Some(patches) = patches else {
+        eprintln!("[JUMPER] Harry keeps his robes: harry.geo or BurChars.geo is not as expected");
+        return;
+    };
+    // SAFETY: the guest's memory is mapped for as long as the program runs, once its offset is known; it has opened a
+    // file by now.
+    let mut memory = unsafe { hp2_ffi::GuestMem::from_raw(hp2_ffi::g_xbox_mem_offset as *mut u8, FROM + SIZE) };
+    let first = &patches[0];
+    for _ in 0..300 {
+        std::thread::sleep(Duration::from_millis(100));
+        let found = memory.slice(FROM as u32, SIZE).and_then(|ram| {
+            (0..ram.len() - first.was.len()).step_by(4).find(|&at| ram[at..].starts_with(&first.was)).map(|at| at + FROM)
+        });
+        let Some(base) = found.and_then(|at| at.checked_sub(first.at)) else { continue };
+        if !patches.iter().all(|p| memory.slice((base + p.at) as u32, p.was.len()) == Some(&p.was[..])) {
+            continue;
+        }
+        for p in &patches {
+            if let Some(to) = memory.slice_mut((base + p.at) as u32, p.new.len()) {
+                to.copy_from_slice(&p.new);
+            }
+        }
+        eprintln!("[JUMPER] Harry has his jumper on (his model is at {base:08X})");
+        return;
+    }
+    eprintln!("[JUMPER] Harry keeps his robes: his model was not found in memory");
+}
+
 pub fn set_page_row(row: usize) {
     PAGE_ROW.store(row as i32, Relaxed);
 }

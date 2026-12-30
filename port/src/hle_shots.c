@@ -161,5 +161,9 @@ static void geo_path_hook(const char *path)
     fprintf(stderr, "%s\n", line);
     extern void hpcos_GeoOpened(const char *name);
     hpcos_GeoOpened(strrchr(path, '\\') ? strrchr(path, '\\') + 1 : path);
+#ifdef __linux__  /* the Rust host gives Harry his jumper at the Burrow */
+    extern void hp2_geo_opened(const char *name);
+    hp2_geo_opened(strrchr(path, '\\') ? strrchr(path, '\\') + 1 : path);
+#endif
 }
 __attribute__((constructor)) static void geo_path_hook_init(void) { g_xbox_path_hook = geo_path_hook; }

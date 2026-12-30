@@ -60,29 +60,29 @@ pub struct Geo {
 /// More of anything than this in one file means it was read wrong.
 const MANY: usize = 1 << 16;
 
-struct Reader<'a>(&'a [u8]);
+pub(crate) struct Reader<'a>(pub(crate) &'a [u8]);
 
 impl Reader<'_> {
-    fn bytes<const N: usize>(&self, at: usize) -> Option<[u8; N]> {
+    pub(crate) fn bytes<const N: usize>(&self, at: usize) -> Option<[u8; N]> {
         self.0.get(at..at.checked_add(N)?)?.try_into().ok()
     }
     fn u32(&self, at: usize) -> Option<u32> {
         self.bytes(at).map(u32::from_le_bytes)
     }
-    fn count(&self, at: usize) -> Option<usize> {
+    pub(crate) fn count(&self, at: usize) -> Option<usize> {
         self.u32(at).map(|n| n as usize).filter(|n| *n < MANY)
     }
-    fn f32s<const N: usize>(&self, at: usize) -> Option<[f32; N]> {
+    pub(crate) fn f32s<const N: usize>(&self, at: usize) -> Option<[f32; N]> {
         let mut out = [0.0; N];
         for (i, v) in out.iter_mut().enumerate() {
             *v = f32::from_le_bytes(self.bytes(at + 4 * i)?);
         }
         Some(out)
     }
-    fn pointer(&self, at: usize) -> Option<usize> {
+    pub(crate) fn pointer(&self, at: usize) -> Option<usize> {
         at.checked_add(self.u32(at).filter(|v| *v != 0)? as usize).filter(|p| *p < self.0.len())
     }
-    fn name(&self, at: usize) -> String {
+    pub(crate) fn name(&self, at: usize) -> String {
         let text = self.pointer(at).map_or(&[][..], |p| &self.0[p..(p + 48).min(self.0.len())]);
         text.iter().take_while(|c| **c != 0).map(|c| *c as char).collect()
     }
@@ -169,7 +169,7 @@ fn unpack_normal(n: u32) -> [f32; 3] {
     [((n << 21) >> 21) as f32 / 1023.0, ((n << 10) >> 21) as f32 / 1023.0, (n >> 22) as f32 / 511.0]
 }
 
-fn texture(r: &Reader, at: usize) -> Option<Texture> {
+pub(crate) fn texture(r: &Reader, at: usize) -> Option<Texture> {
     const DXT1: u32 = 2;
     const DXT3: u32 = 4;
     const ARGB_SWIZZLED: u32 = 6;
