@@ -49,6 +49,9 @@ void nv2a_vsh_set_cxt_write(uint32_t enable);         /* _CXT_WRITE_EN      */
  * FINAL flag within program memory), which the caller treats as "cannot
  * transform this batch" rather than drawing garbage. */
 int  nv2a_vsh_run(const float in[NV2A_VSH_INPUTS][4], Nv2aVshOutput *out);
+/* The same for `n` vertices of a batch, up to NV2A_VSH_LANES, an instruction at a time over all of them. */
+#define NV2A_VSH_LANES 8
+int  nv2a_vsh_run_many(const float in[][NV2A_VSH_INPUTS][4], Nv2aVshOutput *out, uint32_t n);
 uint16_t nv2a_vsh_input_mask(void);
 
 /* Direct access, for the self-test. */

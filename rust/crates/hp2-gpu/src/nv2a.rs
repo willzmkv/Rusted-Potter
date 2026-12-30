@@ -3,6 +3,7 @@
 
 use bytemuck::{Pod, Zeroable};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::Arc;
 
 #[repr(C)]
@@ -353,6 +354,218 @@ enum BatchCmd {
     },
 }
 
+/// What was drawn between two flushes, with all it is drawn with.
+#[derive(Default)]
+struct Job {
+    cmds: Vec<BatchCmd>,
+    ubuf_cpu: Vec<u8>,
+    vb_cpu: Vec<u8>,
+    ib_cpu: Vec<u8>,
+    color_rts: HashMap<u32, CachedRt, Quick>,
+    depth_rts: HashMap<u32, (u32, u32, wgpu::Texture, wgpu::TextureView), Quick>,
+    pipelines: HashMap<PipeKey, wgpu::RenderPipeline, Quick>,
+    bind_groups: HashMap<BgKey, wgpu::BindGroup, Quick>,
+    /// Goes before the draws, and after them.
+    enc: Option<wgpu::CommandEncoder>,
+    after: Option<wgpu::CommandEncoder>,
+    done: Option<std::sync::mpsc::Sender<()>>,
+}
+
+/// Turns the draws into the GPU's commands, on a thread of its own: a heavy frame takes too long to be drawn and
+/// recorded one after the other.
+struct Recorder {
+    device: Arc<wgpu::Device>,
+    queue: Arc<wgpu::Queue>,
+    ubuf: wgpu::Buffer,
+    vb: wgpu::Buffer,
+    ib: wgpu::Buffer,
+    belt: wgpu::util::StagingBelt,
+    /// Microseconds spent on the passes, and on everything.
+    took: Arc<[AtomicU64; 2]>,
+}
+
+struct RecorderHandle {
+    to: std::sync::mpsc::SyncSender<Job>,
+    back: std::sync::mpsc::Receiver<Job>,
+    took: Arc<[AtomicU64; 2]>,
+}
+
+impl Recorder {
+    fn start(mut self) -> RecorderHandle {
+        let (to, jobs) = std::sync::mpsc::sync_channel::<Job>(1);
+        let (give, back) = std::sync::mpsc::channel();
+        let took = Arc::clone(&self.took);
+        std::thread::spawn(move || {
+            for mut job in jobs {
+                match job.done.take() {
+                    Some(done) => drop(done.send(())),
+                    None => {
+                        self.record(&mut job);
+                        let _ = give.send(job);
+                    }
+                }
+            }
+        });
+        RecorderHandle { to, back, took }
+    }
+
+    fn record(&mut self, job: &mut Job) {
+        let t_sub = std::time::Instant::now();
+        // Through buffers used over again: `write_buffer` takes new memory for these megabytes every time
+        let mut up = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("hp2-nv2a-upload") });
+        for (to, from) in [(&self.ubuf, &job.ubuf_cpu), (&self.vb, &job.vb_cpu), (&self.ib, &job.ib_cpu)] {
+            if let Some(size) = wgpu::BufferSize::new(from.len() as u64) {
+                self.belt.write_buffer(&mut up, to, 0, size, &self.device).copy_from_slice(from);
+            }
+        }
+        self.belt.finish();
+        let t_pass = std::time::Instant::now();
+        if !job.cmds.is_empty() {
+            let mut enc = job.enc.take().unwrap_or_else(|| {
+                self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("hp2-nv2a-frame"),
+                })
+            });
+            let mut i = 0;
+            while i < job.cmds.len() {
+                match job.cmds[i] {
+                    BatchCmd::Clear { rt_base, zbase, clear_color, col, clear_z, z, clear_s, s } => {
+                        let rt = &job.color_rts[&rt_base];
+                        let (cview, resolve_target) = if let Some(ref mv) = rt.msaa_view {
+                            (mv, Some(&rt.view))
+                        } else {
+                            (&rt.view, None)
+                        };
+                        let dview = &job.depth_rts[&zbase].3;
+                        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("hp2-nv2a-pass"),
+                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                view: cview,
+                                resolve_target,
+                                ops: wgpu::Operations {
+                                    load: if clear_color {
+                                        wgpu::LoadOp::Clear(wgpu::Color {
+                                            r: col[0] as f64, g: col[1] as f64, b: col[2] as f64, a: col[3] as f64,
+                                        })
+                                    } else {
+                                        wgpu::LoadOp::Load
+                                    },
+                                    store: wgpu::StoreOp::Store,
+                                },
+                            })],
+                            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                                view: dview,
+                                depth_ops: Some(wgpu::Operations {
+                                    load: if clear_z { wgpu::LoadOp::Clear(z) } else { wgpu::LoadOp::Load },
+                                    store: wgpu::StoreOp::Store,
+                                }),
+                                stencil_ops: Some(wgpu::Operations {
+                                    load: if clear_s { wgpu::LoadOp::Clear(s) } else { wgpu::LoadOp::Load },
+                                    store: wgpu::StoreOp::Store,
+                                }),
+                            }),
+                            occlusion_query_set: None,
+                            timestamp_writes: None,
+                        });
+                        i += 1;
+                        // Fold consecutive draws targeting the same (rt_base, zbase) into this pass.
+                        while i < job.cmds.len() {
+                            if let BatchCmd::Draw {
+                                rt_base: drt, zbase: dz, tw, th, sx, sy, sw, sh,
+                                pipe, bg, u_off, base_vert, first_idx, idx_count, bcol, stencil_ref,
+                            } = job.cmds[i] {
+                                if drt != rt_base || dz != zbase { break; }
+                                pass.set_viewport(0.0, 0.0, tw as f32, th as f32, 0.0, 1.0);
+                                pass.set_scissor_rect(sx, sy, sw, sh);
+                                pass.set_pipeline(&job.pipelines[&pipe]);
+                                pass.set_stencil_reference(stencil_ref);
+                                pass.set_blend_constant(wgpu::Color {
+                                    r: bcol[0] as f64, g: bcol[1] as f64, b: bcol[2] as f64, a: bcol[3] as f64,
+                                });
+                                pass.set_bind_group(0, &job.bind_groups[&bg], &[u_off]);
+                                pass.set_vertex_buffer(0, self.vb.slice(..));
+                                pass.set_index_buffer(self.ib.slice(..), wgpu::IndexFormat::Uint32);
+                                pass.draw_indexed(first_idx..first_idx + idx_count, base_vert, 0..1);
+                                i += 1;
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                    BatchCmd::Draw { rt_base, zbase, .. } => {
+                        let rt = &job.color_rts[&rt_base];
+                        let (cview, resolve_target) = if let Some(ref mv) = rt.msaa_view {
+                            (mv, Some(&rt.view))
+                        } else {
+                            (&rt.view, None)
+                        };
+                        let dview = &job.depth_rts[&zbase].3;
+                        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("hp2-nv2a-pass"),
+                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                view: cview,
+                                resolve_target,
+                                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                            })],
+                            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                                view: dview,
+                                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                                stencil_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                            }),
+                            occlusion_query_set: None,
+                            timestamp_writes: None,
+                        });
+                        let mut last_vp = (0u32, 0u32);
+                        let mut last_sc = (u32::MAX, u32::MAX, 0u32, 0u32);
+                        let mut last_pipe: Option<PipeKey> = None;
+                        pass.set_vertex_buffer(0, self.vb.slice(..));
+                        pass.set_index_buffer(self.ib.slice(..), wgpu::IndexFormat::Uint32);
+                        while i < job.cmds.len() {
+                            if let BatchCmd::Draw {
+                                rt_base: drt, zbase: dz, tw, th, sx, sy, sw, sh,
+                                pipe, bg, u_off, base_vert, first_idx, idx_count, bcol, stencil_ref,
+                            } = job.cmds[i] {
+                                if drt != rt_base || dz != zbase { break; }
+                                if last_vp != (tw, th) {
+                                    pass.set_viewport(0.0, 0.0, tw as f32, th as f32, 0.0, 1.0);
+                                    last_vp = (tw, th);
+                                }
+                                if last_sc != (sx, sy, sw, sh) {
+                                    pass.set_scissor_rect(sx, sy, sw, sh);
+                                    last_sc = (sx, sy, sw, sh);
+                                }
+                                if last_pipe != Some(pipe) {
+                                    pass.set_pipeline(&job.pipelines[&pipe]);
+                                    last_pipe = Some(pipe);
+                                }
+                                pass.set_stencil_reference(stencil_ref);
+                                pass.set_blend_constant(wgpu::Color {
+                                    r: bcol[0] as f64, g: bcol[1] as f64, b: bcol[2] as f64, a: bcol[3] as f64,
+                                });
+                                pass.set_bind_group(0, &job.bind_groups[&bg], &[u_off]);
+                                pass.draw_indexed(first_idx..first_idx + idx_count, base_vert, 0..1);
+                                i += 1;
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            job.enc = Some(enc);
+            job.cmds.clear();
+            job.ubuf_cpu.clear();
+            job.vb_cpu.clear();
+            job.ib_cpu.clear();
+        }
+        self.took[0].fetch_add(t_pass.elapsed().as_micros() as u64, Relaxed);
+        let encs = [Some(up), job.enc.take(), job.after.take()];
+        self.queue.submit(encs.into_iter().flatten().map(wgpu::CommandEncoder::finish));
+        self.belt.recall();
+        self.took[1].fetch_add(t_sub.elapsed().as_micros() as u64, Relaxed);
+    }
+}
+
 const UBUF_CAP: usize = 8 * 1024 * 1024;
 const VB_CAP: usize = 16 * 1024 * 1024;
 const IB_CAP: usize = 4 * 1024 * 1024;
@@ -363,6 +576,7 @@ const fn align_up(n: usize, align: usize) -> usize {
 
 const CB_STRIDE: usize = align_up(std::mem::size_of::<DrawCB>(), 256);
 
+#[derive(Clone)]
 struct CachedRt {
     view_id: u64,
     gw: u32,
@@ -392,21 +606,22 @@ pub struct Nv2aBackend {
     default_sampler: wgpu::Sampler,
     rt_w: u32,
     rt_h: u32,
-    color_rts: HashMap<u32, CachedRt>,
-    depth_rts: HashMap<u32, (u32, u32, wgpu::Texture, wgpu::TextureView)>,
-    textures: HashMap<TexKey, CachedTex>,
-    samplers: HashMap<SampKey, wgpu::Sampler>,
-    bind_groups: HashMap<BgKey, wgpu::BindGroup>,
-    pipelines: HashMap<PipeKey, wgpu::RenderPipeline>,
+    color_rts: HashMap<u32, CachedRt, Quick>,
+    depth_rts: HashMap<u32, (u32, u32, wgpu::Texture, wgpu::TextureView), Quick>,
+    textures: HashMap<TexKey, CachedTex, Quick>,
+    samplers: HashMap<SampKey, wgpu::Sampler, Quick>,
+    bind_groups: HashMap<BgKey, wgpu::BindGroup, Quick>,
+    pipelines: HashMap<PipeKey, wgpu::RenderPipeline, Quick>,
     ubuf: wgpu::Buffer,
-    vb: wgpu::Buffer,
-    ib: wgpu::Buffer,
     ubuf_cpu: Vec<u8>,
     vb_cpu: Vec<u8>,
     ib_cpu: Vec<u8>,
     cmds: Vec<BatchCmd>,
     next_view_id: u64,
     pending_enc: Option<wgpu::CommandEncoder>,
+    recorder: RecorderHandle,
+    /// Room for a batch taken apart into triangles, kept from one draw to the next.
+    apart: (Vec<Nv2aGpuVertex>, Vec<u32>),
     guest_mem_offset: usize,
     frame_id: u32,
     latest_cb: u32,
@@ -426,8 +641,6 @@ pub struct Nv2aBackend {
     prof_hash_us: u64,
     prof_upload_us: u64,
     prof_buf_us: u64,
-    prof_pass_us: u64,
-    prof_submit_us: u64,
     prof_bad_verts: u64,
     prof_enabled: bool,
     spike_prev: (u64, u32, u32, Vec<u8>),
@@ -470,62 +683,130 @@ fn repeats(verts: &[Nv2aGpuVertex], indices: &[u32], t: usize) -> bool {
 /// Where the surfaces that carry a repeating texture end. Many textures are painted to meet the ones beside them (paving
 /// running into weeds), so a texture must be as it was there. A surface comes in many batches, and only when the whole
 /// frame has been drawn is it known which edges are shared; so each batch is given what the last frame found for it.
-#[derive(Default)]
+/// The finding out is done on a thread of its own, from whichever frames it has time for.
 struct Rims {
-    /// Each edge of this frame, and the third corner of its triangle; `SHARED` once triangles on two sides have it.
-    edges: HashMap<[u64; 2], u64>,
-    /// This frame's batches: which each is, and the corners of its triangles as `edges` knows them.
-    batches: Vec<(u64, Vec<[u64; 3]>)>,
+    /// This frame's batches.
+    batches: Vec<Batch>,
     /// How many times a batch has come in this frame: a thing drawn twice is two.
-    times: HashMap<u64, u32>,
-    inside: HashMap<u64, Vec<u8>>,
+    times: HashMap<u64, u32, Quick>,
+    inside: Inside,
+    work: std::sync::mpsc::SyncSender<Vec<Batch>>,
+    done: std::sync::mpsc::Receiver<Inside>,
+    /// Whether the thread has a frame it has not answered for.
+    busy: bool,
+}
+
+type Inside = HashMap<u64, Vec<u8>, Quick>;
+type Quick = std::hash::BuildHasherDefault<QuickHasher>;
+
+/// For numbers of the game's own, which nobody picks to collide: the standard hasher took a fifth of a frame.
+#[derive(Default)]
+struct QuickHasher(u64);
+
+impl std::hash::Hasher for QuickHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        let mut words = bytes.chunks_exact(8);
+        words.by_ref().for_each(|w| self.write_u64(u64::from_le_bytes(w.try_into().unwrap())));
+        let rest = words.remainder();
+        if !rest.is_empty() {
+            let mut last = [0; 8];
+            last[..rest.len()].copy_from_slice(rest);
+            self.write_u64(u64::from_le_bytes(last));
+        }
+    }
+    fn write_u32(&mut self, n: u32) {
+        self.write_u64(n as u64);
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0.rotate_left(23) ^ n).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+    fn finish(&self) -> u64 {
+        self.0 ^ self.0 >> 32
+    }
+}
+
+/// A batch as it was drawn: its number, its texture, and of each vertex the place in the texture and on the screen.
+struct Batch {
+    id: u64,
+    texture: u64,
+    corners: Vec<[u32; 5]>,
+    indices: Vec<u32>,
 }
 
 const SHARED: u64 = u64::MAX;
+
+/// What of each triangle of a frame's batches is inside its surface.
+fn insides(batches: &[Batch]) -> Inside {
+    use std::hash::BuildHasher;
+    // Each edge, and the third corner of its triangle; `SHARED` once triangles on two sides have it
+    let mut edges: HashMap<[u64; 2], u64, Quick> = HashMap::default();
+    let mut all = vec![];
+    for b in batches {
+        let keys: Vec<u64> = b.corners.iter().map(|c| Quick::default().hash_one((b.texture, c))).collect();
+        let corner = |i: u32| keys.get(i as usize).copied().unwrap_or_default();
+        let corners: Vec<_> = b.indices.chunks_exact(3).map(|tri| [corner(tri[0]), corner(tri[1]), corner(tri[2])]).collect();
+        for &[a, b, c] in &corners {
+            if a == b || b == c || c == a {
+                continue;
+            }
+            for (a, b, third) in [(a, b, c), (b, c, a), (c, a, b)] {
+                let known = edges.entry([a.min(b), a.max(b)]).or_insert(third);
+                if *known != third {
+                    *known = SHARED;
+                }
+            }
+        }
+        all.push((b.id, corners));
+    }
+    let rim: HashSet<u64, Quick> = edges.iter().filter(|e| *e.1 != SHARED).flat_map(|e| *e.0).collect();
+    let shared = |a: u64, b: u64| edges.get(&[a.min(b), a.max(b)]) == Some(&SHARED);
+    let what = |[a, b, c]: [u64; 3]| {
+        let inside = [!rim.contains(&a), !rim.contains(&b), !rim.contains(&c), shared(a, b), shared(b, c), shared(c, a)];
+        inside.iter().enumerate().fold(0, |bits, (i, inside)| bits | (*inside as u8) << i)
+    };
+    all.into_iter().map(|(id, corners)| (id, corners.into_iter().map(what).collect())).collect()
+}
+
+impl Default for Rims {
+    fn default() -> Self {
+        let (work, todo) = std::sync::mpsc::sync_channel::<Vec<Batch>>(1);
+        let (tell, done) = std::sync::mpsc::channel();
+        std::thread::spawn(move || todo.iter().all(|batches| tell.send(insides(&batches)).is_ok()));
+        Self { batches: vec![], times: HashMap::default(), inside: HashMap::default(), work, done, busy: false }
+    }
+}
 
 impl Rims {
     /// For each triangle of a batch what of it is inside the surface, not on its rim: the three corners, then the sides
     /// from the first to the second, the second to the third, and the third to the first, a bit each. Nothing for a
     /// batch not seen before.
     fn inside(&mut self, verts: &[Nv2aGpuVertex], indices: &[u32], t: usize, texture: u64) -> Vec<u8> {
-        use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
-        let hasher = BuildHasherDefault::<DefaultHasher>::default();
+        use std::hash::{BuildHasher, Hash, Hasher};
         // The camera moves the vertices, but not their places in the texture
-        let places: Vec<_> = verts.iter().map(|v| [v.tex[t][0], v.tex[t][1]].map(f32::to_bits)).collect();
-        let kind = hasher.hash_one((texture, &places, indices));
+        let mut kind = QuickHasher::default();
+        (texture, bytemuck::cast_slice::<u32, u8>(indices)).hash(&mut kind);
+        verts.iter().for_each(|v| kind.write_u64((v.tex[t][0].to_bits() as u64) << 32 | v.tex[t][1].to_bits() as u64));
+        let kind = kind.finish();
         let time = self.times.entry(kind).or_default();
         *time += 1;
-        let batch = hasher.hash_one((kind, *time));
-        let keys: Vec<u64> = (verts.iter().zip(&places))
-            .map(|(v, place)| hasher.hash_one((texture, place, [v.pos[0], v.pos[1], v.pos[2]].map(f32::to_bits))))
-            .collect();
-        let corner = |i: u32| keys.get(i as usize).copied().unwrap_or_default();
-        let corners: Vec<_> = indices.chunks_exact(3).map(|tri| [corner(tri[0]), corner(tri[1]), corner(tri[2])]).collect();
-        for &[a, b, c] in &corners {
-            if a == b || b == c || c == a {
-                continue;
-            }
-            for (a, b, third) in [(a, b, c), (b, c, a), (c, a, b)] {
-                let known = self.edges.entry([a.min(b), a.max(b)]).or_insert(third);
-                if *known != third {
-                    *known = SHARED;
-                }
-            }
+        let id = Quick::default().hash_one((kind, *time));
+        if !self.busy {
+            let corners = verts.iter().map(|v| [v.tex[t][0], v.tex[t][1], v.pos[0], v.pos[1], v.pos[2]].map(f32::to_bits)).collect();
+            self.batches.push(Batch { id, texture, corners, indices: indices.to_vec() });
         }
-        self.batches.push((batch, corners));
-        self.inside.get(&batch).cloned().unwrap_or_else(|| vec![0; indices.len() / 3])
+        self.inside.get(&id).cloned().unwrap_or_else(|| vec![0; indices.len() / 3])
     }
 
     fn next_frame(&mut self) {
-        let edges = std::mem::take(&mut self.edges);
-        let rim: HashSet<u64> = edges.iter().filter(|e| *e.1 != SHARED).flat_map(|e| *e.0).collect();
-        let shared = |a: u64, b: u64| edges.get(&[a.min(b), a.max(b)]) == Some(&SHARED);
-        let what = |[a, b, c]: [u64; 3]| {
-            let inside = [!rim.contains(&a), !rim.contains(&b), !rim.contains(&c), shared(a, b), shared(b, c), shared(c, a)];
-            inside.iter().enumerate().fold(0, |bits, (i, inside)| bits | (*inside as u8) << i)
-        };
         self.times.clear();
-        self.inside = self.batches.drain(..).map(|(batch, all)| (batch, all.into_iter().map(what).collect())).collect();
+        if self.busy {
+            if let Ok(inside) = self.done.try_recv() {
+                self.inside = inside;
+                self.busy = false;
+            }
+        } else {
+            self.busy = self.work.send(std::mem::take(&mut self.batches)).is_ok();
+        }
     }
 }
 
@@ -685,6 +966,16 @@ impl Nv2aBackend {
             mapped_at_creation: false,
         });
 
+        let recorder = Recorder {
+            device: Arc::clone(&device),
+            queue: Arc::clone(&queue),
+            ubuf: ubuf.clone(),
+            vb,
+            ib,
+            belt: wgpu::util::StagingBelt::new(VB_CAP as u64),
+            took: Default::default(),
+        }
+        .start();
         let rev_z = device.features().contains(wgpu::Features::DEPTH32FLOAT_STENCIL8);
         let depth_fmt = if rev_z {
             wgpu::TextureFormat::Depth32FloatStencil8
@@ -707,21 +998,21 @@ impl Nv2aBackend {
             msaa: 1,
             stochastic_strength: 0.0,
             rims: Rims::default(),
-            color_rts: HashMap::new(),
-            depth_rts: HashMap::new(),
-            textures: HashMap::new(),
-            samplers: HashMap::new(),
-            bind_groups: HashMap::new(),
-            pipelines: HashMap::new(),
+            color_rts: HashMap::default(),
+            depth_rts: HashMap::default(),
+            textures: HashMap::default(),
+            samplers: HashMap::default(),
+            bind_groups: HashMap::default(),
+            pipelines: HashMap::default(),
             ubuf,
-            vb,
-            ib,
             ubuf_cpu: Vec::with_capacity(2 * 1024 * 1024),
             vb_cpu: Vec::with_capacity(4 * 1024 * 1024),
             ib_cpu: Vec::with_capacity(1024 * 1024),
             cmds: Vec::with_capacity(2048),
             next_view_id: 1,
             pending_enc: None,
+            recorder,
+            apart: Default::default(),
             guest_mem_offset: 0,
             frame_id: 1,
             latest_cb: 0,
@@ -735,8 +1026,6 @@ impl Nv2aBackend {
             prof_hash_us: 0,
             prof_upload_us: 0,
             prof_buf_us: 0,
-            prof_pass_us: 0,
-            prof_submit_us: 0,
             prof_bad_verts: 0,
             prof_enabled: std::env::var("HP2_PROFILE").ok().as_deref() == Some("1"),
             spike_prev: (0, 0, 0, Vec::new()),
@@ -877,165 +1166,34 @@ impl Nv2aBackend {
     }
 
     fn flush(&mut self) {
-        if self.cmds.is_empty() && self.pending_enc.is_none() {
+        self.hand_over(None);
+    }
+
+    /// Gives everything drawn so far to the recorder, and `after` to go behind it.
+    fn hand_over(&mut self, after: Option<wgpu::CommandEncoder>) {
+        if self.cmds.is_empty() && self.pending_enc.is_none() && after.is_none() {
             return;
         }
-        let t_sub = if self.prof_enabled { Some(std::time::Instant::now()) } else { None };
-        if !self.ubuf_cpu.is_empty() {
-            self.queue.write_buffer(&self.ubuf, 0, &self.ubuf_cpu);
-        }
-        if !self.vb_cpu.is_empty() {
-            self.queue.write_buffer(&self.vb, 0, &self.vb_cpu);
-        }
-        if !self.ib_cpu.is_empty() {
-            self.queue.write_buffer(&self.ib, 0, &self.ib_cpu);
-        }
-        let t_pass = if self.prof_enabled { Some(std::time::Instant::now()) } else { None };
-        if !self.cmds.is_empty() {
-            let mut enc = self.pending_enc.take().unwrap_or_else(|| {
-                self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("hp2-nv2a-frame"),
-                })
-            });
-            let mut i = 0;
-            while i < self.cmds.len() {
-                match self.cmds[i] {
-                    BatchCmd::Clear { rt_base, zbase, clear_color, col, clear_z, z, clear_s, s } => {
-                        let rt = &self.color_rts[&rt_base];
-                        let (cview, resolve_target) = if let Some(ref mv) = rt.msaa_view {
-                            (mv, Some(&rt.view))
-                        } else {
-                            (&rt.view, None)
-                        };
-                        let dview = &self.depth_rts[&zbase].3;
-                        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                            label: Some("hp2-nv2a-pass"),
-                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                                view: cview,
-                                resolve_target,
-                                ops: wgpu::Operations {
-                                    load: if clear_color {
-                                        wgpu::LoadOp::Clear(wgpu::Color {
-                                            r: col[0] as f64, g: col[1] as f64, b: col[2] as f64, a: col[3] as f64,
-                                        })
-                                    } else {
-                                        wgpu::LoadOp::Load
-                                    },
-                                    store: wgpu::StoreOp::Store,
-                                },
-                            })],
-                            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                                view: dview,
-                                depth_ops: Some(wgpu::Operations {
-                                    load: if clear_z { wgpu::LoadOp::Clear(z) } else { wgpu::LoadOp::Load },
-                                    store: wgpu::StoreOp::Store,
-                                }),
-                                stencil_ops: Some(wgpu::Operations {
-                                    load: if clear_s { wgpu::LoadOp::Clear(s) } else { wgpu::LoadOp::Load },
-                                    store: wgpu::StoreOp::Store,
-                                }),
-                            }),
-                            occlusion_query_set: None,
-                            timestamp_writes: None,
-                        });
-                        i += 1;
-                        // Fold consecutive draws targeting the same (rt_base, zbase) into this pass.
-                        while i < self.cmds.len() {
-                            if let BatchCmd::Draw {
-                                rt_base: drt, zbase: dz, tw, th, sx, sy, sw, sh,
-                                pipe, bg, u_off, base_vert, first_idx, idx_count, bcol, stencil_ref,
-                            } = self.cmds[i] {
-                                if drt != rt_base || dz != zbase { break; }
-                                pass.set_viewport(0.0, 0.0, tw as f32, th as f32, 0.0, 1.0);
-                                pass.set_scissor_rect(sx, sy, sw, sh);
-                                pass.set_pipeline(&self.pipelines[&pipe]);
-                                pass.set_stencil_reference(stencil_ref);
-                                pass.set_blend_constant(wgpu::Color {
-                                    r: bcol[0] as f64, g: bcol[1] as f64, b: bcol[2] as f64, a: bcol[3] as f64,
-                                });
-                                pass.set_bind_group(0, &self.bind_groups[&bg], &[u_off]);
-                                pass.set_vertex_buffer(0, self.vb.slice(..));
-                                pass.set_index_buffer(self.ib.slice(..), wgpu::IndexFormat::Uint32);
-                                pass.draw_indexed(first_idx..first_idx + idx_count, base_vert, 0..1);
-                                i += 1;
-                            } else {
-                                break;
-                            }
-                        }
-                    }
-                    BatchCmd::Draw { rt_base, zbase, .. } => {
-                        let rt = &self.color_rts[&rt_base];
-                        let (cview, resolve_target) = if let Some(ref mv) = rt.msaa_view {
-                            (mv, Some(&rt.view))
-                        } else {
-                            (&rt.view, None)
-                        };
-                        let dview = &self.depth_rts[&zbase].3;
-                        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                            label: Some("hp2-nv2a-pass"),
-                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                                view: cview,
-                                resolve_target,
-                                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
-                            })],
-                            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                                view: dview,
-                                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
-                                stencil_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
-                            }),
-                            occlusion_query_set: None,
-                            timestamp_writes: None,
-                        });
-                        let mut last_vp = (0u32, 0u32);
-                        let mut last_sc = (u32::MAX, u32::MAX, 0u32, 0u32);
-                        let mut last_pipe: Option<PipeKey> = None;
-                        pass.set_vertex_buffer(0, self.vb.slice(..));
-                        pass.set_index_buffer(self.ib.slice(..), wgpu::IndexFormat::Uint32);
-                        while i < self.cmds.len() {
-                            if let BatchCmd::Draw {
-                                rt_base: drt, zbase: dz, tw, th, sx, sy, sw, sh,
-                                pipe, bg, u_off, base_vert, first_idx, idx_count, bcol, stencil_ref,
-                            } = self.cmds[i] {
-                                if drt != rt_base || dz != zbase { break; }
-                                if last_vp != (tw, th) {
-                                    pass.set_viewport(0.0, 0.0, tw as f32, th as f32, 0.0, 1.0);
-                                    last_vp = (tw, th);
-                                }
-                                if last_sc != (sx, sy, sw, sh) {
-                                    pass.set_scissor_rect(sx, sy, sw, sh);
-                                    last_sc = (sx, sy, sw, sh);
-                                }
-                                if last_pipe != Some(pipe) {
-                                    pass.set_pipeline(&self.pipelines[&pipe]);
-                                    last_pipe = Some(pipe);
-                                }
-                                pass.set_stencil_reference(stencil_ref);
-                                pass.set_blend_constant(wgpu::Color {
-                                    r: bcol[0] as f64, g: bcol[1] as f64, b: bcol[2] as f64, a: bcol[3] as f64,
-                                });
-                                pass.set_bind_group(0, &self.bind_groups[&bg], &[u_off]);
-                                pass.draw_indexed(first_idx..first_idx + idx_count, base_vert, 0..1);
-                                i += 1;
-                            } else {
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-            self.pending_enc = Some(enc);
-            self.cmds.clear();
-            self.ubuf_cpu.clear();
-            self.vb_cpu.clear();
-            self.ib_cpu.clear();
-        }
-        if let Some(t_pass) = t_pass { self.prof_pass_us += t_pass.elapsed().as_micros() as u64; }
-        if let Some(enc) = self.pending_enc.take() {
-            self.queue.submit(std::iter::once(enc.finish()));
-        }
-        if let Some(t_sub) = t_sub {
-            self.prof_submit_us += t_sub.elapsed().as_micros() as u64;
-        }
+        let mut job = self.recorder.back.try_recv().unwrap_or_default();
+        std::mem::swap(&mut job.cmds, &mut self.cmds);
+        std::mem::swap(&mut job.ubuf_cpu, &mut self.ubuf_cpu);
+        std::mem::swap(&mut job.vb_cpu, &mut self.vb_cpu);
+        std::mem::swap(&mut job.ib_cpu, &mut self.ib_cpu);
+        job.enc = self.pending_enc.take();
+        job.after = after;
+        job.color_rts.clone_from(&self.color_rts);
+        job.depth_rts.clone_from(&self.depth_rts);
+        job.pipelines.clone_from(&self.pipelines);
+        job.bind_groups.clone_from(&self.bind_groups);
+        let _ = self.recorder.to.send(job);
+    }
+
+    /// Waits until all that was handed over is with the GPU.
+    fn settle(&mut self) {
+        self.flush();
+        let (done, wait) = std::sync::mpsc::channel();
+        let _ = self.recorder.to.send(Job { done: Some(done), ..Default::default() });
+        let _ = wait.recv();
     }
 
     fn encoder(&mut self) -> &mut wgpu::CommandEncoder {
@@ -1692,7 +1850,9 @@ impl Nv2aBackend {
             verts
         };
         let tiles: Vec<_> = (0..4).filter(|t| cb.misc[3] >> (16 + t) & 1 != 0 && view_ids[*t] != 0).collect();
-        let (mut apart, mut apart_indices) = (vec![], vec![]);
+        let (mut apart, mut apart_indices) = std::mem::take(&mut self.apart);
+        apart.clear();
+        apart_indices.clear();
         let (verts_slice, indices) = if tiles.is_empty() {
             (verts_slice, indices)
         } else {
@@ -1726,6 +1886,9 @@ impl Nv2aBackend {
         self.vb_cpu.extend_from_slice(v_bytes);
         let first_idx = (self.ib_cpu.len() / 4) as u32;
         self.ib_cpu.extend_from_slice(i_bytes);
+        let idx_count = indices.len() as u32;
+        // The lists `indices` may lie in go back for the next draw
+        self.apart = (apart, apart_indices);
 
         let bg_key = BgKey { views: view_ids, samps: s_keys };
         if !self.bind_groups.contains_key(&bg_key) {
@@ -1798,7 +1961,7 @@ impl Nv2aBackend {
             u_off,
             base_vert,
             first_idx,
-            idx_count: indices.len() as u32,
+            idx_count,
             bcol,
             stencil_ref: st.stencil_ref & 0xFF,
         });
@@ -1809,7 +1972,7 @@ impl Nv2aBackend {
         self.rims.next_frame();
         self.frame_id = self.frame_id.wrapping_add(1).max(1);
         self.latest_cb = color_base;
-        self.flush();
+        let mut copy = None;
         if let Some(rt) = self.color_rts.get(&color_base) {
             let cw = self.px(rt.gw).min(self.rt_w);
             let ch = self.px(rt.gh).min(self.rt_h);
@@ -1821,8 +1984,9 @@ impl Nv2aBackend {
                 self.output_tex.as_image_copy(),
                 wgpu::Extent3d { width: cw, height: ch, depth_or_array_layers: 1 },
             );
-            self.queue.submit(std::iter::once(enc.finish()));
+            copy = Some(enc);
         }
+        self.hand_over(copy);
         if let Ok(bdir) = std::env::var("HP2_BURST_DIR") {
             let start_f: u64 = std::env::var("HP2_BURST_START").ok().and_then(|s| s.parse().ok()).unwrap_or(580);
             let count: u64 = std::env::var("HP2_BURST_COUNT").ok().and_then(|s| s.parse().ok()).unwrap_or(10);
@@ -1893,8 +2057,8 @@ impl Nv2aBackend {
                     self.prof_hash_us as f64 / 1000.0,
                     self.prof_upload_us as f64 / 1000.0,
                     self.prof_buf_us as f64 / 1000.0,
-                    self.prof_pass_us as f64 / 1000.0,
-                    self.prof_submit_us as f64 / 1000.0,
+                    self.recorder.took[0].load(Relaxed) as f64 / 1000.0,
+                    self.recorder.took[1].load(Relaxed) as f64 / 1000.0,
                     self.textures.len(),
                     self.pipelines.len(),
                 );
@@ -1906,14 +2070,13 @@ impl Nv2aBackend {
             self.prof_hash_us = 0;
             self.prof_upload_us = 0;
             self.prof_buf_us = 0;
-            self.prof_pass_us = 0;
-            self.prof_submit_us = 0;
+            self.recorder.took.iter().for_each(|t| t.store(0, Relaxed));
         }
     }
 
     /// Read back the latest flipped frame as tightly packed RGBA8888 `(w, h, rgba)`.
     pub fn read_output_rgba(&mut self) -> (u32, u32, Vec<u8>) {
-        self.flush();
+        self.settle();
         let w = self.rt_w;
         let h = self.rt_h;
         let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -1979,6 +2142,9 @@ mod tests {
                 }
             }
             rims.next_frame();
+            if frame == 0 {
+                rims.inside = rims.done.recv().unwrap();
+            }
         }
         // Ground in pieces of half a sheet
         let ground: Vec<_> = (0..40)

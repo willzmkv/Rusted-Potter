@@ -10,6 +10,7 @@
 #include "nv2a_vsh_interp.h"
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 
 enum { T = 1, V = 2, C = 3 };             /* source mux */
 #define XYZW 0x1B                         /* swizzle x,y,z,w */
@@ -62,6 +63,28 @@ int main(void)
         printf("FAIL: pos %g %g %g %g, want 480 180 125 2\n",
                o.pos[0], o.pos[1], o.pos[2], o.pos[3]);
         return 1;
+    }
+
+    /* Eight at a time comes out as one at a time does */
+    {
+        float many[NV2A_VSH_LANES][NV2A_VSH_INPUTS][4] = {{{0}}};
+        Nv2aVshOutput got[NV2A_VSH_LANES], want;
+        int l;
+
+        for (l = 0; l < NV2A_VSH_LANES; l++) {
+            many[l][0][0] = (float)l; many[l][0][1] = 0.5f - l; many[l][0][2] = 0.25f; many[l][0][3] = 2.0f + l;
+        }
+        if (!nv2a_vsh_run_many((const float (*)[NV2A_VSH_INPUTS][4])many, got, NV2A_VSH_LANES - 1)) {
+            puts("FAIL: program did not run on many");
+            return 1;
+        }
+        for (l = 0; l < NV2A_VSH_LANES - 1; l++) {
+            nv2a_vsh_run((const float (*)[4])many[l], &want);
+            if (memcmp(&want, &got[l], sizeof want)) {
+                printf("FAIL: vertex %d of many differs\n", l);
+                return 1;
+            }
+        }
     }
     puts("ok");
     return 0;

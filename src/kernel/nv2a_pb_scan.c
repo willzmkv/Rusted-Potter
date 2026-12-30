@@ -227,6 +227,9 @@ static uint32_t pb_walk(uint32_t va, uint32_t end_va, int in_call,
     return words;
 }
 
+/* The channel's DMA_GET, as the title reads it; set by the thread that runs the ring. */
+volatile uint32_t *g_nv2a_dma_get;
+
 /* Hardware-accurate DMA_GET -> DMA_PUT ring walker.
  * Follows JUMP words directly instead of guessing put_lo/put_hi, and refuses
  * to start a method header whose payload passes put_va (avoiding split
@@ -244,6 +247,10 @@ uint32_t nv2a_pb_exec_ring(uint32_t get_va, uint32_t put_va)
         return put_va;
 
     while (va != put_va && words < 0x400000u) {
+        /* Everything before this is done with. The title goes by it when it asks for an interrupt at a fence it takes
+         * to be still ahead (0x1355A0, called by BlockOnTime): from an old value it slept on one already passed, or
+         * was woken early and wrote over commands not read yet. */
+        if (g_nv2a_dma_get) *g_nv2a_dma_get = va & 0x0FFFFFFFu;
         if (va < XBOX_CONTIG_BASE || va + 4 > XBOX_CONTIG_BASE + 0x04000000u) {
             fprintf(stderr, "[PB-RING-BAIL] bad va=0x%08X put=0x%08X\n", va, put_va);
             return put_va;

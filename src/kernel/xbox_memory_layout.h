@@ -199,6 +199,12 @@ uint32_t xbox_ContiguousAllocatedBytes(void);
 /* 1 if a live contiguous block contains window address va; its extent out. */
 int xbox_ContiguousBlockOf(uint32_t va, uint32_t *start, uint32_t *size);
 
+/* The fence as the push buffer itself carries it, for the executor: a semaphore release (NV097 0x1D70), and software
+ * method 5 (0x0100), which sets the event the title sleeps on, `event_off` into its device. */
+void xbox_Nv2aFenceEvent(uint32_t event_off);
+void xbox_Nv2aFenceReached(uint32_t number);
+void xbox_Nv2aFenceInterrupt(void);
+
 int xbox_Nv2aMirrorFence(uint32_t device_ptr_va,
                          uint32_t put_off, uint32_t get_ptr_off);
 

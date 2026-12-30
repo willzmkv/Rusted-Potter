@@ -511,6 +511,8 @@ ULONG_PTR xbox_resolve_ordinal(ULONG ordinal);
 
 /* Kernel bridge (kernel_bridge.c) - resolve kernel thunks in Xbox memory */
 void xbox_kernel_bridge_init(void);
+void xbox_kernel_bridge_setup(void);
+void xbox_GuestMainThread(void);
 
 /**
  * Per-title kernel ordinal remap.

@@ -680,6 +680,28 @@ static int edge_top_left(float dx, float dy)
 }
 
 static int s_use_gpu;
+
+/* A host that draws on a thread of its own (rust/crates/hp2-bin/src/drawer.rs) calls f(arg) when it gets this far. */
+#ifndef _WIN32
+__attribute__((weak)) void hp2_nv2a_gpu_then(void (*f)(uint32_t), uint32_t arg);
+#endif
+
+static void after_drawn(void (*f)(uint32_t), uint32_t arg)
+{
+#ifndef _WIN32
+    if (s_use_gpu && hp2_nv2a_gpu_then) {
+        hp2_nv2a_gpu_then(f, arg);
+        return;
+    }
+#endif
+    f(arg);
+}
+
+static void fence_interrupt(uint32_t unused)
+{
+    (void)unused;
+    xbox_Nv2aFenceInterrupt();
+}
 static void gpu_state(Nv2aGpuState *g);
 
 static void clear_surface(uint32_t param)
@@ -2343,9 +2365,8 @@ static int ws_batch_2d(float *pos, size_t stride, uint32_t nv, const uint32_t *r
 #undef POS
 }
 
-static int transform_vertex(uint32_t index, Nv2aVshOutput *out)
+static void fetch_vertex(uint32_t index, float in[NV2A_VSH_INPUTS][4])
 {
-    float in[NV2A_VSH_INPUTS][4];
     uint16_t mask = nv2a_vsh_input_mask();
 
     for (uint32_t m = mask; m; m &= m - 1) {
@@ -2356,6 +2377,12 @@ static int transform_vertex(uint32_t index, Nv2aVshOutput *out)
             in[a][0] = 0.0f; in[a][1] = 0.0f; in[a][2] = 0.0f; in[a][3] = 1.0f;
         }
     }
+}
+
+static int transform_vertex(uint32_t index, Nv2aVshOutput *out)
+{
+    float in[NV2A_VSH_INPUTS][4];
+    fetch_vertex(index, in);
     return nv2a_vsh_run((const float (*)[4])in, out);
 }
 
@@ -2581,6 +2608,8 @@ static void gpu_batch(void)
         return;
     if (cprof) t0 = prof_now_us();
     if ((s_gpu.xf_mode & 3) == 2 && !no_vsh) {
+        float in[NV2A_VSH_LANES][NV2A_VSH_INPUTS][4];
+        uint32_t done = 0;
         s_gen++;
         if (s_gen == 0) { memset(s_ht_gen, 0, sizeof s_ht_gen); s_gen = 1; }
         for (i = 0; i < n; i++) {
@@ -2590,13 +2619,19 @@ static void gpu_batch(void)
                 s_remap[i] = s_ht_slot[h];
                 continue;
             }
-            if (!transform_vertex(vi, &s_xf[nv]))
-                return;                                /* no program loaded */
+            fetch_vertex(vi, in[nv - done]);
             s_ht_gen[h] = s_gen;
             s_ht_idx[h] = vi;
             s_ht_slot[h] = nv;
             s_remap[i] = nv++;
+            if (nv - done == NV2A_VSH_LANES) {
+                if (!nv2a_vsh_run_many((const float (*)[NV2A_VSH_INPUTS][4])in, &s_xf[done], NV2A_VSH_LANES))
+                    return;                            /* no program loaded */
+                done = nv;
+            }
         }
+        if (nv > done && !nv2a_vsh_run_many((const float (*)[NV2A_VSH_INPUTS][4])in, &s_xf[done], nv - done))
+            return;
         if (cprof) { t1 = prof_now_us(); s_prof_vsh_us += (uint64_t)(t1 - t0); s_prof_verts += nv; s_prof_batches++; }
         s_gpu.batches_program++;
         s_gpu.verts_program += nv;
@@ -3479,6 +3514,15 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         if (s_gpu.prim && s_gpu.idx_count < NV_MAX_INDICES)
             s_gpu.idx[s_gpu.idx_count++] = param;
         break;
+
+    case 0x0100:   /* NO_OPERATION: a number in it is a software method */
+        if ((param & 0x1Fu) == 5u)
+            after_drawn(fence_interrupt, 0);
+        return;
+
+    case 0x1D70:   /* BACK_END_WRITE_SEMAPHORE_RELEASE */
+        after_drawn(xbox_Nv2aFenceReached, param);
+        return;
 
     case NV097_SET_FLIP_READ:
         if (s_ftrace == 2)

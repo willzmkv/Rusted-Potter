@@ -2,6 +2,8 @@
 mod bridge;
 mod crash;
 #[cfg(feature = "link-xboxrecomp")]
+mod drawer;
+#[cfg(feature = "link-xboxrecomp")]
 mod scene;
 
 use hp2_audio::AudioOutput;
@@ -50,52 +52,6 @@ fn c_texel_decode(t: &hp2_gpu::nv2a::Nv2aTexture, face_offset: u32, u: u32, v: u
 #[no_mangle]
 pub extern "C" fn hp2_nv2a_gpu_enabled() -> i32 {
     hp2_ffi::ffi_guard(0, || if SHARED_NV2A.get().is_some() { 1 } else { 0 })
-}
-
-#[cfg(feature = "link-xboxrecomp")]
-#[no_mangle]
-pub extern "C" fn hp2_nv2a_gpu_clear(
-    st: *const hp2_gpu::nv2a::Nv2aGpuState,
-    param: u32,
-    color: u32,
-    zs: u32,
-) {
-    hp2_ffi::ffi_guard((), || {
-        if st.is_null() {
-            return;
-        }
-        let Some(lock) = SHARED_NV2A.get() else { return };
-        let Ok(mut nv) = lock.lock() else { return };
-        // SAFETY: C caller provides a valid `Nv2aGpuState` pointer for the call duration.
-        nv.clear(unsafe { &*st }, param, color, zs);
-    });
-}
-
-#[cfg(feature = "link-xboxrecomp")]
-#[no_mangle]
-pub extern "C" fn hp2_nv2a_gpu_draw(
-    st: *const hp2_gpu::nv2a::Nv2aGpuState,
-    v: *const hp2_gpu::nv2a::Nv2aGpuVertex,
-    nv_count: u32,
-    idx: *const u32,
-    nidx: u32,
-) {
-    hp2_ffi::ffi_guard((), || {
-        if st.is_null() || v.is_null() || idx.is_null() || nv_count == 0 || nidx < 3 {
-            return;
-        }
-        let Some(lock) = SHARED_NV2A.get() else { return };
-        let Ok(mut nv) = lock.lock() else { return };
-        // SAFETY: C caller provides valid pointers and counts for vertices and indices.
-        let (state, verts, indices) = unsafe {
-            (
-                &*st,
-                std::slice::from_raw_parts(v, nv_count as usize),
-                std::slice::from_raw_parts(idx, nidx as usize),
-            )
-        };
-        nv.draw(state, verts, indices, c_texel_decode);
-    });
 }
 
 /// The mouse in the cameras port/src/hle_mousecam.c does not run: the developers' free camera, and the few that circle
@@ -175,28 +131,6 @@ fn apply_free_mouse_look() {
 }
 
 #[cfg(feature = "link-xboxrecomp")]
-#[no_mangle]
-pub extern "C" fn hp2_nv2a_gpu_flip(color_base: u32) {
-    hp2_ffi::ffi_guard((), || {
-        bridge::wait_while_paused();
-        apply_free_mouse_look();
-        let Some(lock) = SHARED_NV2A.get() else { return };
-        let Ok(mut nv) = lock.lock() else { return };
-        nv.flip(color_base);
-        bridge::show_play();
-        let flips = nv.flips;
-        NV2A_FLIPS.store(flips, std::sync::atomic::Ordering::Relaxed);
-        if flips == 1 || flips % 300 == 0 {
-            log::info!(
-                "[NV2A-GPU] flip={flips} draws={} clears={} last_cb=0x{color_base:08X}",
-                nv.draws,
-                nv.clears
-            );
-        }
-    });
-}
-
-#[cfg(feature = "link-xboxrecomp")]
 fn nv2a_gpu_requested() -> bool {
     env::var("RECOMP_GPU").ok().as_deref() != Some("0")
 }
@@ -269,7 +203,7 @@ pub extern "C" fn hp2_audio_submit_samples(samples: *const i16, num_frames: i32)
         1
     })
 }
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::{DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
@@ -484,9 +418,10 @@ fn init_guest_memory_early(game_dir: &PathBuf, settings: &Settings) -> Result<(V
         }
         hp2_ffi::xbox_kernel_init();
         hp2_ffi::xbox_path_init(game_c.as_ptr(), std::ptr::null());
-        hp2_ffi::xbox_kernel_bridge_init();
+        hp2_ffi::xbox_kernel_bridge_setup();
         hp2_ffi::xbox_OhciInit();
         hp2_ffi::xbox_Nv2aMirrorFence(0x0014_0888, 0x2C, 0x30);
+        hp2_ffi::xbox_Nv2aFenceEvent(0x1964);
         hp2_ffi::recomp_dispatch_init();
     }
     apply_guest_aspect(settings.aspect);
@@ -506,6 +441,7 @@ fn spawn_guest_thread(xbe_keepalive: Vec<u8>, status: Arc<Mutex<String>>) {
             unsafe {
                 hp2_ffi::hp2_init_guest_stack();
                 hp2_ffi::xbox_WatchdogStart();
+                hp2_ffi::xbox_GuestMainThread();
                 if let Ok(mut s) = status.lock() {
                     *s = format!("Guest running ({xbe_len} bytes XBE)");
                 }
@@ -599,6 +535,9 @@ struct App {
     #[cfg(feature = "link-xboxrecomp")]
     xbe_data: Option<Vec<u8>>,
     last_frame: Instant,
+    /// When the counter last changed and how many frames the game had drawn; the window's since then.
+    fps_since: (Instant, u64),
+    fps_frames: u32,
     guest_started: bool,
     cursor_captured: bool,
     focused: bool,
@@ -824,6 +763,8 @@ impl App {
             #[cfg(feature = "link-xboxrecomp")]
             xbe_data,
             last_frame: Instant::now(),
+            fps_since: (Instant::now(), 0),
+            fps_frames: 0,
             guest_started: false,
             cursor_captured: false,
             focused: true,
@@ -928,7 +869,7 @@ impl ApplicationHandler for App {
             let (rw, rh) = nv.resolution();
             renderer.set_nv2a_output_sized(&nv.output_view, rw, rh);
             log::info!("[NV2A-GPU] active (wgpu/Vulkan) internal={rw}x{rh}");
-            let _ = SHARED_NV2A.set(Mutex::new(nv));
+            drawer::start(nv);
         }
         #[cfg_attr(not(feature = "link-xboxrecomp"), allow(unused_mut))]
         let mut overlay = SettingsOverlay::new(&renderer.device, renderer.config.format, &window);
@@ -1276,9 +1217,17 @@ impl ApplicationHandler for App {
                             }
                         }
                     }
-                    if dt > 0.0 {
-                        let next_fps = overlay.fps() * 0.9 + (1.0 / dt) * 0.1;
-                        overlay.set_fps(next_fps);
+                    // The game's own frames: the window's say nothing of how the game runs. While it draws none, the window's
+                    self.fps_frames += 1;
+                    let since = self.fps_since.0.elapsed().as_secs_f32();
+                    if since >= 0.5 {
+                        #[cfg(feature = "link-xboxrecomp")]
+                        let flips = NV2A_FLIPS.load(std::sync::atomic::Ordering::Relaxed);
+                        #[cfg(not(feature = "link-xboxrecomp"))]
+                        let flips = 0;
+                        let game = flips.saturating_sub(self.fps_since.1);
+                        overlay.set_fps(if game > 0 { game as f32 } else { self.fps_frames as f32 } / since);
+                        (self.fps_since, self.fps_frames) = ((now, flips), 0);
                     }
                     let sz = window.inner_size();
                     if sz.width > 0 && sz.height > 0 && renderer.surface_size() != (sz.width, sz.height) {
@@ -1331,6 +1280,11 @@ impl ApplicationHandler for App {
                             log::warn!("[GPU] surface error (other); skipping frame");
                         }
                     }
+                    // More pictures than the screen can show only take the machine's time from the game
+                    if !self.settings.vsync {
+                        let rate = window.current_monitor().and_then(|m| m.refresh_rate_millihertz()).unwrap_or(60_000).max(60_000);
+                        std::thread::sleep(Duration::from_secs_f64(1000.0 / rate as f64).saturating_sub(now.elapsed()));
+                    }
                     window.request_redraw();
                 }
             }
@@ -1372,7 +1326,7 @@ fn main() {
                         nv.set_stochastic(settings.stochastic_tiling, settings.stochastic_strength);
                         // SAFETY: guest memory layout is initialized above.
                         nv.set_guest_mem_offset(unsafe { hp2_ffi::g_xbox_mem_offset } as usize);
-                        let _ = SHARED_NV2A.set(Mutex::new(nv));
+                        drawer::start(nv);
                     }
                     Err(e) => log::warn!("[NV2A-GPU] headless init failed, using software: {e}"),
                 }

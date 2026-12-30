@@ -12,6 +12,9 @@
  * 4. Set memory protection (read-only for .rdata)
  */
 
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
 #include "xbox_memory_layout.h"
 #include "kernel.h"
 #include "guest_vmem.h"
@@ -258,6 +261,9 @@ static const struct { uint32_t offset; uint32_t busy_mask; } NV2A_ACK[] = {
 #define NV2A_PMC_INTR_PCRTC     (1u << 24)
 static volatile LONG s_vblank_owned;
 static volatile LONG s_vblank_count;
+/* Held over raising and over acknowledging. The ISR's last write to PCRTC_INTR_0 can land after its acknowledge was
+ * taken, and left there it would answer for the next vblank before the ISR has looked at it. */
+static CRITICAL_SECTION s_vblank_lock;
 
 uint32_t xbox_Nv2aVblankCount(void)
 {
@@ -288,13 +294,16 @@ void xbox_Nv2aRaiseVblank(void)
 
     if (!g_nv2a_memory)
         return;
+    EnterCriticalSection(&s_vblank_lock);
     s_vblank_owned = 1;
+    *(volatile uint32_t *)((char *)g_nv2a_memory + NV2A_PCRTC_INTR_0_OFF) = 0;
     pmc = (volatile uint32_t *)((char *)g_nv2a_memory + NV2A_PMC_INTR_0_OFF);
     do {
         old = (LONG)*pmc;
     } while (InterlockedCompareExchange((volatile LONG *)pmc,
                                         (LONG)((uint32_t)old | NV2A_PMC_INTR_PCRTC),
                                         old) != old);
+    LeaveCriticalSection(&s_vblank_lock);
 }
 
 /*
@@ -926,6 +935,45 @@ static void fence_mirrors_commit(const uint32_t snap[XBOX_MAX_FENCE_MIRRORS])
     }
 }
 
+/* What D3D puts in the push buffer for the same fence, taken when the executor comes to it: a semaphore release that
+ * writes the fence's number, and the software method that wakes a title asleep on it (BlockOnTime, 0x1359D0). From the
+ * first release on the mirror above is out of it: it can only say that everything is done, not how far the GPU is. */
+static volatile LONG s_fence_exact;
+static uint32_t s_fence_event_off;
+
+void xbox_Nv2aFenceEvent(uint32_t event_off)
+{
+    s_fence_event_off = event_off;
+}
+
+static uint32_t fence_device(void)
+{
+    if (!g_fence_mirror_count || !fence_readable(g_fence_mirrors[0].device_ptr_va, 4))
+        return 0;
+    return *(volatile uint32_t *)((uintptr_t)g_fence_mirrors[0].device_ptr_va + g_memory_offset);
+}
+
+void xbox_Nv2aFenceReached(uint32_t number)
+{
+    uint32_t dev = fence_device(), at;
+    if (!dev || !fence_readable(dev + g_fence_mirrors[0].get_ptr_off, 4))
+        return;
+    at = *(volatile uint32_t *)((uintptr_t)(dev + g_fence_mirrors[0].get_ptr_off) + g_memory_offset);
+    if (!fence_readable(at, 4))
+        return;
+    s_fence_exact = 1;
+    __sync_synchronize();
+    *(volatile uint32_t *)((uintptr_t)at + g_memory_offset) = number;
+}
+
+void xbox_Nv2aFenceInterrupt(void)
+{
+    extern void xbox_SetTitleEvent(uint32_t guest_va);
+    uint32_t dev = s_fence_event_off ? fence_device() : 0;
+    if (dev && fence_readable(dev + s_fence_event_off, 16))
+        xbox_SetTitleEvent(dev + s_fence_event_off);
+}
+
 static int s_nv2a_trace = 0;
 
 /* The display framebuffer, as reported by AvSetDisplayMode. Checksummed once a
@@ -986,6 +1034,76 @@ static void framebuffer_probe_tick(void)
     fflush(stderr);
 }
 
+/* What the hardware answers at once, whatever else the GPU is doing: busy bits, interrupt acknowledges, clocks. */
+static void nv2a_ack_tick(volatile uint32_t *regs)
+{
+    EnterCriticalSection(&s_vblank_lock);
+    int vblank = s_vblank_owned != 0;
+    for (size_t i = 0; i < sizeof(NV2A_ACK) / sizeof(NV2A_ACK[0]); i++) {
+        volatile uint32_t *r =
+            (volatile uint32_t *)((char *)regs + NV2A_ACK[i].offset);
+        uint32_t mask = NV2A_ACK[i].busy_mask;
+        if (vblank && NV2A_ACK[i].offset == NV2A_PMC_INTR_0_OFF)
+            mask &= ~NV2A_PMC_INTR_PCRTC;
+        if (vblank && NV2A_ACK[i].offset == NV2A_PCRTC_INTR_0_OFF)
+            mask = 0;
+        if (*r & mask)
+            nv2a_reg_and(r, ~mask);
+    }
+    if (vblank) {
+        volatile uint32_t *pcrtc =
+            (volatile uint32_t *)((char *)regs + NV2A_PCRTC_INTR_0_OFF);
+        if (*pcrtc) {
+            *pcrtc = 0;
+            nv2a_reg_and((volatile uint32_t *)((char *)regs + NV2A_PMC_INTR_0_OFF),
+                         ~NV2A_PMC_INTR_PCRTC);
+        }
+    }
+    LeaveCriticalSection(&s_vblank_lock);
+    for (size_t i = 0; i < sizeof(NV2A_IDLE) / sizeof(NV2A_IDLE[0]); i++) {
+        volatile uint32_t *r =
+            (volatile uint32_t *)((char *)regs + NV2A_IDLE[i].offset);
+        if ((*r & NV2A_IDLE[i].idle_mask) != NV2A_IDLE[i].idle_mask) {
+            *r |= NV2A_IDLE[i].idle_mask;
+        }
+    }
+    dsp_ack_tick();
+
+    if (g_mcpx_regs && !g_apu_mmio_trapped) {
+        for (size_t i = 0; i < sizeof(MCPX_COUNTERS) / sizeof(MCPX_COUNTERS[0]); i++) {
+            volatile uint32_t *c =
+                (volatile uint32_t *)((char *)g_mcpx_regs + MCPX_COUNTERS[i]);
+            *c += 1;
+        }
+    }
+
+    /* Advance KeTickCount. It was written once at init and left frozen,
+     * which silently breaks every timeout that polls it: Halo's DHCP setup
+     * waits on a tick deadline that never arrives and spins forever bringing
+     * up XNet. A live clock is also just the truth -- KeTickCount ticks on
+     * hardware whether or not anyone is asleep. Every millisecond like the
+     * console's, not GetTickCount's ~15.6 ms steps (xbox_ClockTime100ns). */
+    *(volatile uint32_t *)((uintptr_t)(XBOX_KERNEL_DATA_BASE + KDATA_TICK_COUNT)
+                           + g_memory_offset) = xbox_TickCountMs();
+}
+
+#ifdef __linux__
+/* On its own thread. The executor below takes tens of milliseconds over a large frame, and for that long the title span
+ * on the flush kick at 0x135810 and its vblank ISR on the PMC bit at 0x139130, on the one core they share: guest and GPU
+ * took turns instead of running side by side, and the game ran at a third of its speed. */
+static HANDLE g_nv2a_bits_thread = NULL;
+static DWORD WINAPI nv2a_bits_thread(LPVOID param)
+{
+    struct timespec ts = { 0, 50 * 1000 };
+    prctl(PR_SET_TIMERSLACK, 1000UL);   /* the title waits for this: 50 us, not 50 more of slack */
+    while (!InterlockedCompareExchange(&g_nv2a_ack_stop, 0, 0)) {
+        nv2a_ack_tick((volatile uint32_t *)param);
+        nanosleep(&ts, NULL);
+    }
+    return 0;
+}
+#endif
+
 static DWORD WINAPI nv2a_ack_thread(LPVOID param)
 {
     volatile uint32_t *regs = (volatile uint32_t *)param;
@@ -1000,34 +1118,9 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
     ack_delay.QuadPart = -ack_sleep_us * 10;
 #endif
     while (!InterlockedCompareExchange(&g_nv2a_ack_stop, 0, 0)) {
-        int vblank = s_vblank_owned != 0;
-        for (size_t i = 0; i < sizeof(NV2A_ACK) / sizeof(NV2A_ACK[0]); i++) {
-            volatile uint32_t *r =
-                (volatile uint32_t *)((char *)regs + NV2A_ACK[i].offset);
-            uint32_t mask = NV2A_ACK[i].busy_mask;
-            if (vblank && NV2A_ACK[i].offset == NV2A_PMC_INTR_0_OFF)
-                mask &= ~NV2A_PMC_INTR_PCRTC;
-            if (vblank && NV2A_ACK[i].offset == NV2A_PCRTC_INTR_0_OFF)
-                mask = 0;
-            if (*r & mask)
-                nv2a_reg_and(r, ~mask);
-        }
-        if (vblank) {
-            volatile uint32_t *pcrtc =
-                (volatile uint32_t *)((char *)regs + NV2A_PCRTC_INTR_0_OFF);
-            if (*pcrtc) {
-                *pcrtc = 0;
-                nv2a_reg_and((volatile uint32_t *)((char *)regs + NV2A_PMC_INTR_0_OFF),
-                             ~NV2A_PMC_INTR_PCRTC);
-            }
-        }
-        for (size_t i = 0; i < sizeof(NV2A_IDLE) / sizeof(NV2A_IDLE[0]); i++) {
-            volatile uint32_t *r =
-                (volatile uint32_t *)((char *)regs + NV2A_IDLE[i].offset);
-            if ((*r & NV2A_IDLE[i].idle_mask) != NV2A_IDLE[i].idle_mask) {
-                *r |= NV2A_IDLE[i].idle_mask;
-            }
-        }
+#ifndef __linux__
+        nv2a_ack_tick(regs);
+#endif
         /* DMA_GET used to be set to DMA_PUT here, at the top of the tick,
          * before the scan below had executed anything.
          *
@@ -1041,7 +1134,6 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
          *
          * The advance now happens after the scan, further down, which is
          * also the only ordering that gives the title real back-pressure. */
-        dsp_ack_tick();
         poke_tick();
         frame_counters_tick();
         framebuffer_probe_tick();
@@ -1079,7 +1171,10 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                 {
                     extern uint32_t nv2a_pb_exec_ring(uint32_t, uint32_t);
                     extern void nv2a_pb_scan_report(void);
+                    extern volatile uint32_t *g_nv2a_dma_get;
                     static DWORD last_report;
+
+                    g_nv2a_dma_get = (volatile uint32_t *)((char *)regs + NV2A_USER_DMA_GET);
 
                     if (last_put && put != last_put) {
                         uint32_t g_va = XBOX_CONTIG_BASE | (last_put & 0x0FFFFFFFu);
@@ -1119,7 +1214,7 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                     *get = new_get;
                 }
                 if (new_get == put) {
-                    fence_mirrors_commit(fence_snap);
+                    if (!s_fence_exact) fence_mirrors_commit(fence_snap);
                     counter_mirrors_commit(counter_snap);
                 }
                 last_put = new_get; last_put_ms = now_ms;
@@ -1152,23 +1247,6 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
             }
         }
 
-        if (g_mcpx_regs && !g_apu_mmio_trapped) {
-            for (size_t i = 0; i < sizeof(MCPX_COUNTERS) / sizeof(MCPX_COUNTERS[0]); i++) {
-                volatile uint32_t *c =
-                    (volatile uint32_t *)((char *)g_mcpx_regs + MCPX_COUNTERS[i]);
-                *c += 1;
-            }
-        }
-
-        /* Advance KeTickCount. It was written once at init and left frozen,
-         * which silently breaks every timeout that polls it: Halo's DHCP setup
-         * waits on a tick deadline that never arrives and spins forever bringing
-         * up XNet. A live clock is also just the truth -- KeTickCount ticks on
-         * hardware whether or not anyone is asleep. Every millisecond like the
-         * console's, not GetTickCount's ~15.6 ms steps (xbox_ClockTime100ns). */
-        *(volatile uint32_t *)((uintptr_t)(XBOX_KERNEL_DATA_BASE + KDATA_TICK_COUNT)
-                               + g_memory_offset) = xbox_TickCountMs();
-
         /* Yield; the waiter is spinning on another core. Sleep(0) returns at once when no other thread wants
          * the core, so this loop alone kept one host core at 100%. RECOMP_ACK_SLEEP_US rests that many
          * microseconds instead. A whole millisecond was too long for the DSP acknowledge the audio waits on
@@ -1190,11 +1268,15 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
 
 static void xbox_Nv2aAckStart(void)
 {
+    InitializeCriticalSection(&s_vblank_lock);
     dsp_ack_init();
     poke_init();
     g_nv2a_ack_stop = 0;
     g_nv2a_ack_thread = CreateThread(NULL, 0, nv2a_ack_thread,
                                      g_nv2a_memory, 0, NULL);
+#ifdef __linux__
+    g_nv2a_bits_thread = CreateThread(NULL, 0, nv2a_bits_thread, g_nv2a_memory, 0, NULL);
+#endif
     if (g_nv2a_ack_thread) {
         fprintf(stderr, "  NV2A busy-bit ack: %zu register(s) acknowledged\n",
                 sizeof(NV2A_ACK) / sizeof(NV2A_ACK[0]));
@@ -2866,6 +2948,13 @@ void xbox_MemoryLayoutShutdown(void)
         CloseHandle(g_nv2a_ack_thread);
         g_nv2a_ack_thread = NULL;
     }
+#ifdef __linux__
+    if (g_nv2a_bits_thread) {
+        WaitForSingleObject(g_nv2a_bits_thread, 1000);
+        CloseHandle(g_nv2a_bits_thread);
+        g_nv2a_bits_thread = NULL;
+    }
+#endif
     if (g_nv2a_memory) {
         VirtualFree(g_nv2a_memory, 0, MEM_RELEASE);
         g_nv2a_memory = NULL;

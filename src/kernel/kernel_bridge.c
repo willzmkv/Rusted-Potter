@@ -1604,6 +1604,17 @@ static void bridge_KeSetEvent(void)
         g_eax = 0;
 }
 
+/* The same for an event of the title's own, from the runtime: what an interrupt routine of the title would have done. */
+void xbox_SetTitleEvent(uint32_t guest_va)
+{
+    int type;
+    HANDLE h = ke_guest_event(guest_va, &type);
+    if (h) {
+        BRIDGE_MEM32(guest_va + 4) = 1;
+        SetEvent(h);
+    }
+}
+
 /* ── KeWaitForSingleObject (ordinal 159) ─────────────────── */
 static void bridge_KeWaitForSingleObject(void)
 {
@@ -10273,14 +10284,27 @@ void xbox_kernel_set_ordinal_remap(const unsigned short *map, int count)
 
 void xbox_kernel_bridge_init(void)
 {
+    xbox_GuestMainThread();    /* the caller goes on to run the title's entry point */
+    xbox_kernel_bridge_setup();
+}
+
+/* What makes the calling thread the title's main one. */
+void xbox_GuestMainThread(void)
+{
+    guest_cpu_join();
+    g_xbox_guest_main = 1;
+}
+
+/* For a host that runs the title on another thread than this: that one calls xbox_GuestMainThread. Whatever is started
+ * from a thread of the title's is kept to its processor too, the graphics driver's threads among them. */
+void xbox_kernel_bridge_setup(void)
+{
     int i;
     int resolved = 0;
     int bridged = 0;
     int unbridged = 0;
     DWORD old_protect;
 
-    guest_cpu_join();          /* the caller goes on to run the title's entry point */
-    g_xbox_guest_main = 1;
     fprintf(stderr, "  Kernel thunk bridge: resolving %d entries at 0x%08X\n",
             g_thunk_table_count, g_thunk_table_base);
 

@@ -131,9 +131,11 @@ extern "C" {
     pub fn xbox_kernel_init();
     pub fn xbox_kernel_shutdown();
     pub fn xbox_path_init(game_dir: *const c_char, save_dir: *const c_char);
-    pub fn xbox_kernel_bridge_init();
+    pub fn xbox_kernel_bridge_setup();
+    pub fn xbox_GuestMainThread();
     pub fn xbox_OhciInit();
     pub fn xbox_Nv2aMirrorFence(dev_ptr_va: u32, inserted_off: u32, completed_off: u32);
+    pub fn xbox_Nv2aFenceEvent(event_off: u32);
     pub fn xbox_WatchdogStart();
     pub fn mcpx_apu_init_standalone(ram_ptr: *mut u8) -> *mut c_void;
     pub fn apu_hook_handle_mmio_signal(uctx: *mut c_void, fault_xbox_va: u32) -> bool;

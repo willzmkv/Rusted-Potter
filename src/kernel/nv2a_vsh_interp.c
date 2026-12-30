@@ -605,3 +605,127 @@ int nv2a_vsh_run(const float in[NV2A_VSH_INPUTS][4], Nv2aVshOutput *out)
     out->pos[0]=opos.v[0]; out->pos[1]=opos.v[1]; out->pos[2]=opos.v[2]; out->pos[3]=opos.v[3];
     return 1;
 }
+
+/* ---- execution, eight vertices at a time --------------------------------- */
+
+/* The vectors below only pass between functions of this file. */
+#pragma GCC diagnostic ignored "-Wpsabi"
+typedef float lanes __attribute__((vector_size(4 * NV2A_VSH_LANES)));
+typedef int   lanes_i __attribute__((vector_size(4 * NV2A_VSH_LANES)));
+
+static inline __attribute__((always_inline)) lanes lanes_of(float f) { return f - (lanes){0}; }
+static inline __attribute__((always_inline)) lanes pick(lanes_i which, lanes a, lanes b)
+{
+    return (lanes)((which & (lanes_i)a) | (~which & (lanes_i)b));
+}
+
+static inline __attribute__((always_inline)) void load_many(const DecIns *d, const DecSrc *ds, const lanes in[NV2A_VSH_INPUTS][4],
+                             lanes temp[13][4], const int a0[NV2A_VSH_LANES], lanes r[4])
+{
+    const uint8_t sw[4] = { ds->s0, ds->s1, ds->s2, ds->s3 };
+    int i, l;
+
+    if (ds->mux == 1 || ds->mux == 2) {
+        const lanes *s = ds->mux == 2 ? in[d->iidx] : temp[ds->reg <= 12 ? ds->reg : 0];
+        for (i = 0; i < 4; i++) r[i] = s[sw[i]];
+    } else if (d->rel) {
+        for (l = 0; l < NV2A_VSH_LANES; l++) {
+            unsigned ci = (unsigned)((int)d->cidx + a0[l]);
+            const float *s = s_const[ci < NV2A_VSH_CONSTANTS ? ci : 0u];
+            for (i = 0; i < 4; i++) r[i][l] = s[sw[i]];
+        }
+    } else {
+        const float *s = s_const[d->cidx < NV2A_VSH_CONSTANTS ? d->cidx : 0u];
+        for (i = 0; i < 4; i++) r[i] = lanes_of(s[sw[i]]);
+    }
+    if (ds->neg)
+        for (i = 0; i < 4; i++) r[i] = -r[i];
+}
+
+static inline __attribute__((always_inline)) void store_many(lanes *dst, const lanes src[4], uint32_t mask)
+{
+    for (int i = 0; i < 4; i++)
+        if (mask & (8u >> i)) dst[i] = src[i];
+}
+
+#if defined(__linux__) && defined(__x86_64__)
+__attribute__((target_clones("avx2", "default")))   /* all eight in one register, where the processor has them */
+#endif
+int nv2a_vsh_run_many(const float in[][NV2A_VSH_INPUTS][4], Nv2aVshOutput *out, uint32_t n)
+{
+    static int dump = -1;
+    lanes v[NV2A_VSH_INPUTS][4], temp[13][4] = {{{0}}}, o[13][4];
+    const lanes one = lanes_of(1.0f), zero = {0};
+    int a0[NV2A_VSH_LANES] = {0};
+    uint32_t s, l, m;
+    int i;
+
+    if (dump < 0) dump = getenv("RECOMP_VSH_DUMP") != NULL;
+    if (s_prog_dirty) analyze_program();
+    /* The two fixed programs have code of their own, and a program that writes constants needs its vertices in turn */
+    if (dump || !s_prog_has_final || s_prog_kind || s_cxt_write || n < 3) {
+        for (l = 0; l < n; l++)
+            if (!nv2a_vsh_run(in[l], &out[l])) return 0;
+        return 1;
+    }
+    for (m = s_in_mask; m; m &= m - 1) {
+        int r = __builtin_ctz(m);
+        for (i = 0; i < 4; i++)
+            for (l = 0; l < NV2A_VSH_LANES; l++) v[r][i][l] = in[l < n ? l : 0][r][i];
+    }
+    for (int r = 0; r < 13; r++)
+        for (i = 0; i < 4; i++) o[r][i] = i == 3 && r != 5 ? one : zero;   /* fog alone starts at 0,0,0,0 */
+
+    for (s = s_start_slot; s < s_prog_end; s++) {
+        const DecIns *d = &s_decoded[s];
+        lanes a[4] = {{0}}, b[4] = {{0}}, c[4] = {{0}}, mres[4] = {{0}}, ires[4] = {{0}};
+
+        if (d->mac) {
+            load_many(d, &d->src[0], v, temp, a0, a);
+            if (d->mac != 1 && d->mac != 3 && d->mac != 13) load_many(d, &d->src[1], v, temp, a0, b);
+        }
+        if (d->ilu || d->mac == 3 || d->mac == 4) load_many(d, &d->src[2], v, temp, a0, c);
+
+        switch (d->mac) {
+        case 0: break;
+        case 2: for (i = 0; i < 4; i++) mres[i] = a[i] * b[i]; break;
+        case 3: for (i = 0; i < 4; i++) mres[i] = a[i] + c[i]; break;
+        case 4: for (i = 0; i < 4; i++) mres[i] = a[i] * b[i] + c[i]; break;
+        case 5: mres[0] = mres[1] = mres[2] = mres[3] = a[0]*b[0] + a[1]*b[1] + a[2]*b[2]; break;
+        case 6: mres[0] = mres[1] = mres[2] = mres[3] = a[0]*b[0] + a[1]*b[1] + a[2]*b[2] + b[3]; break;
+        case 7: mres[0] = mres[1] = mres[2] = mres[3] = a[0]*b[0] + a[1]*b[1] + a[2]*b[2] + a[3]*b[3]; break;
+        case 8: mres[0] = one; mres[1] = a[1] * b[1]; mres[2] = a[2]; mres[3] = b[3]; break;
+        case 9: for (i = 0; i < 4; i++) mres[i] = pick(a[i] < b[i], a[i], b[i]); break;
+        case 10: for (i = 0; i < 4; i++) mres[i] = pick(a[i] >= b[i], a[i], b[i]); break;
+        case 11: for (i = 0; i < 4; i++) mres[i] = pick(a[i] < b[i], one, zero); break;
+        case 12: for (i = 0; i < 4; i++) mres[i] = pick(a[i] >= b[i], one, zero); break;
+        case 13: for (l = 0; l < NV2A_VSH_LANES; l++) a0[l] = (int)floorf(a[0][l] + 0.001f); break;
+        default: for (i = 0; i < 4; i++) mres[i] = a[i]; break;
+        }
+        if (d->ilu == 1) {
+            for (i = 0; i < 4; i++) ires[i] = c[i];
+        } else if (d->ilu) {
+            for (l = 0; l < NV2A_VSH_LANES; l++) {
+                vec4 r = run_ilu(d->ilu, (vec4){{ c[0][l], c[1][l], c[2][l], c[3][l] }});
+                for (i = 0; i < 4; i++) ires[i][l] = r.v[i];
+            }
+        }
+
+        if (d->mac && d->mac != 13 && d->tdst <= 12) store_many(temp[d->tdst], mres, d->mac_mask);
+        if (d->ilu && (d->mac || d->tdst <= 12)) store_many(temp[d->mac ? 1 : d->tdst], ires, d->ilu_mask);
+        if (d->omask && d->out_to_o) {
+            const lanes *src = d->out_ilu ? ires : mres;
+            if (d->oaddr == 0) store_many(temp[12], src, d->omask);
+            else if (d->oaddr < 13) store_many(o[d->oaddr], src, d->omask);
+        }
+    }
+    for (l = 0; l < n; l++)
+        for (i = 0; i < 4; i++) {
+            out[l].pos[i] = temp[12][i][l];
+            out[l].d0[i] = o[3][i][l];
+            out[l].d1[i] = o[4][i][l];
+            out[l].fog[i] = o[5][i][l];
+            for (int t = 0; t < 4; t++) out[l].tex[t][i] = o[9 + t][i][l];
+        }
+    return 1;
+}
