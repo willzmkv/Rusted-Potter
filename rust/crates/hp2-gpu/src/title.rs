@@ -4,7 +4,7 @@
 
 use crate::geo::{self, Geo, Model};
 use bytemuck::{Pod, Zeroable};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use wgpu::util::DeviceExt;
 
@@ -151,6 +151,18 @@ impl Builder {
             let (from, to) = (base as usize, marked as usize);
             self.vertices.extend_from_within(from..to);
             self.vertices[to..].iter_mut().for_each(|v| v.color[3] = 0);
+            // The torches' orange is off these walls, and so off the stone that joins them
+            let key = |v: &Vertex| v.pos.map(|x| (x * 100.0).round() as i32);
+            let panes = model.strips.iter().filter(|s| windowed(s.texture.filter(|t| *t < geo.textures.len())));
+            let edges: BTreeSet<_> =
+                panes.flat_map(|s| s.triangles.iter().flatten()).map(|i| key(&self.vertices[from + *i as usize])).collect();
+            for v in &mut self.vertices[from..to] {
+                if edges.contains(&key(v)) {
+                    let [r, g, b, a] = v.color;
+                    let least = r.min(b);
+                    v.color = [least, g.min(least), least, a];
+                }
+            }
         }
         for s in &model.strips {
             let texture = s.texture.filter(|t| *t < geo.textures.len());

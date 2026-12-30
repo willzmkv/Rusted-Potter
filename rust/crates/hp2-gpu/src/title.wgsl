@@ -129,6 +129,11 @@ fn vs(@location(0) pos: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) 
     return out;
 }
 
+// The builder's mark on the walls that have windows in their picture.
+fn windowed(i: Varying) -> bool {
+    return i.color.a < 0.002 && m.kind.x < 0.5;
+}
+
 fn lit(i: Varying, base: vec3<f32>) -> vec3<f32> {
     let flash = g.right.w;
     let from_flash = -stroke_way();
@@ -146,23 +151,25 @@ fn lit(i: Varying, base: vec3<f32>) -> vec3<f32> {
     // The light painted on is kept for its hollows; which side is lit comes from the moon behind the clouds
     let n = normalize(cross(dpdx(i.world), dpdy(i.world)));
     let face = select(-n, n, dot(n, g.eye.xyz - i.world) > 0.0);
-    let light = i.color.rgb * 2.0;
+    // On a wall with windows the torch's colour goes to the panes (`panes`), and its stone keeps only a trace of it
+    let torch = smoothstep(0.02, 0.2, i.color.r - i.color.b) * select(0.8, 0.07, windowed(i));
+    let light = mix(i.color.rgb, vec3<f32>(min(i.color.r, i.color.b)), select(0.0, 1.0, windowed(i))) * 2.0;
     let painted = base * light / (0.55 + 0.6 * light);
     let grey = dot(painted, vec3<f32>(0.3, 0.55, 0.15));
     let side = 0.16 + 0.62 * max(dot(face, normalize(vec3<f32>(-0.45, 0.5, -0.74))), 0.0) + 0.16 * max(face.y, 0.0);
     let stone = mix(vec3<f32>(grey), painted, 0.45) * vec3<f32>(1.05, 1.15, 1.45) * side;
     let struck = mix(vec3<f32>(grey), painted, 0.3) * vec3<f32>(1.1, 1.3, 1.8) * flash * (0.12 + 0.9 * max(-dot(face, from_flash), 0.0));
     // Where a torch was painted, its own colour
-    let torch = smoothstep(0.02, 0.2, i.color.r - i.color.b);
-    return mix(stone, painted * vec3<f32>(1.25, 0.8, 0.42), torch * 0.8) + struck;
+    return mix(stone, painted * vec3<f32>(1.25, 0.8, 0.42), torch) + struck;
 }
 
 // The glass in a wall's picture, which is blue where the stone is yellow: in some rooms there is light.
 fn panes(i: Varying, t: vec3<f32>) -> vec3<f32> {
-    if (i.color.a > 0.002 || m.kind.x > 0.5) { return vec3<f32>(0.0); }
+    if (!windowed(i)) { return vec3<f32>(0.0); }
     let glass = smoothstep(0.0, 0.07, t.b - t.r);
     let window = vec2<f32>(floor(i.uv.x) * 2.0 + step(0.46, fract(i.uv.x)), floor(i.uv.y));
-    let room = hash(window * 1.37 + floor(i.world.xz / 48.0) * 5.1 + 3.0);
+    let torch = smoothstep(0.02, 0.2, i.color.r - i.color.b);
+    let room = max(hash(window * 1.37 + floor(i.world.xz / 48.0) * 5.1 + 3.0), torch * 0.95);
     let flicker = 0.93 + 0.07 * noise(vec2<f32>(g.eye.w * 1.7, room * 91.0));
     return vec3<f32>(1.0, 0.6, 0.2) * glass * step(0.5, room) * (0.45 + 0.9 * room) * flicker * (0.45 + 0.9 * dot(t, vec3<f32>(0.33)));
 }
