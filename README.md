@@ -110,6 +110,7 @@ repeat steps 2 and 3.
 ### 🪄 Spells at hand
 - The left button casts; **1** to **0** choose a spell, or what to throw.
 - Spell and item signs redrawn as vectors, sharp at any size, in the game's own colours.
+- The other flat pictures too: Remembrall, crests, coins, foes, match and challenge pieces, 94 drawings of our own.
 - Prompts show the key or button of whichever you last used.
 - The HUD, the map and the inventory keep their shape in 16:9 and 21:9.
 
