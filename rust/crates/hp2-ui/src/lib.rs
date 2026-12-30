@@ -46,6 +46,30 @@ pub enum MenuNavAction {
     NextTab,
 }
 
+/// What the game itself is showing, as the guest reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GameScreen {
+    Playing,
+    Title {
+        has_save: bool,
+    },
+    Paused,
+    /// Loading, a movie, a cutscene, or one of the game's own pages.
+    #[default]
+    Other,
+}
+
+/// A row of the game's own menus, chosen in the hub. The values are port/linux/host.h's `HP2_CMD_*`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GameCommand {
+    NewGame = 1,
+    Continue = 2,
+    GameOptions = 3,
+    Resume = 4,
+    QuitToTitle = 5,
+    PauseOptions = 6,
+}
+
 #[inline]
 fn tr<'a>(lang: UiLanguage, en: &'a str, pt: &'a str) -> &'a str {
     match lang {

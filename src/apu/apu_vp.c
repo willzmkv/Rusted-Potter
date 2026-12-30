@@ -867,6 +867,8 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
 
     int sample_count = 0;
     extern uint8_t *mcpx_apu_sample_ptr(uint64_t addr);
+    extern void mcpx_apu_sample_ptr_reset(void);
+    mcpx_apu_sample_ptr_reset();
     uint8_t *stream_base = stream ? mcpx_apu_sample_ptr(segment_offset) : NULL;
     for (; (sample_count < num_samples_requested) && (cbo <= ebo);
          sample_count++, cbo++) {

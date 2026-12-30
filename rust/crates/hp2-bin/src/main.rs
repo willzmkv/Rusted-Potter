@@ -1,3 +1,5 @@
+#[cfg(feature = "link-xboxrecomp")]
+mod bridge;
 mod crash;
 
 use hp2_audio::AudioOutput;
@@ -171,6 +173,7 @@ fn apply_free_mouse_look() {
 #[no_mangle]
 pub extern "C" fn hp2_nv2a_gpu_flip(color_base: u32) {
     hp2_ffi::ffi_guard((), || {
+        bridge::wait_while_paused();
         apply_free_mouse_look();
         let Some(lock) = SHARED_NV2A.get() else { return };
         let Ok(mut nv) = lock.lock() else { return };
@@ -240,6 +243,7 @@ pub extern "C" fn hp2_audio_submit_samples(samples: *const i16, num_frames: i32)
         let Some(audio) = SHARED_AUDIO.get() else {
             return 0;
         };
+        bridge::wait_while_paused();
         let total = (num_frames as usize).saturating_mul(2);
         // SAFETY: C caller guarantees `num_frames` stereo i16 frames at `samples`.
         let slice = unsafe { std::slice::from_raw_parts(samples, total) };
@@ -405,13 +409,7 @@ fn set_default_recomp_env() {
 
 #[cfg(feature = "link-xboxrecomp")]
 fn apply_guest_aspect(aspect: hp2_config::AspectMode) {
-    let ratio = match aspect {
-        hp2_config::AspectMode::Standard => 4.0f32 / 3.0f32,
-        hp2_config::AspectMode::Wide => 16.0f32 / 9.0f32,
-        hp2_config::AspectMode::Ultrawide => 21.0f32 / 9.0f32,
-        hp2_config::AspectMode::SuperWide => 32.0f32 / 9.0f32,
-        hp2_config::AspectMode::Stretch => 4.0f32 / 3.0f32,
-    };
+    let ratio = bridge::aspect_ratio(aspect);
     // Match port/src/renderer/xdk/hle_d3d8.cpp: patch HP2's camera aspect constant (0x001E2FC0)
     // for true Hor+ widescreen/ultrawide and adjust 2D HUD squeeze accordingly.
     // SAFETY: guest RAM is initialized before this helper runs.
@@ -999,6 +997,10 @@ fn main() {
                     Err(e) => log::warn!("[NV2A-GPU] headless init failed, using software: {e}"),
                 }
             }
+            let mut nav = bridge::NavScript::parse(&env::var("HP2_NAV_SCRIPT").unwrap_or_default());
+            let scripted = !nav.is_empty();
+            bridge::set_native_menu(nav.uses_menu());
+            bridge::publish(&settings, false);
             let status = Arc::new(Mutex::new(String::new()));
             if let Some(xbe) = preloaded_xbe {
                 spawn_guest_thread(xbe, Arc::clone(&status));
@@ -1015,46 +1017,15 @@ fn main() {
                 .map(|s| s.split(',').filter_map(|p| p.trim().parse::<u64>().ok()).collect())
                 .filter(|v: &Vec<u64>| !v.is_empty())
                 .unwrap_or_else(|| vec![8, 12, 16, 20, 24, 28]);
-            let nav_events: Vec<(u128, u128, String)> = env::var("HP2_NAV_SCRIPT")
-                .ok()
-                .map(|s| {
-                    s.split(',')
-                        .filter_map(|item| {
-                            let mut it = item.trim().split(':');
-                            let t0 = it.next()?.parse::<u128>().ok()?;
-                            let btn = it.next()?.to_string();
-                            let dur = it.next().and_then(|d| d.parse::<u128>().ok()).unwrap_or(220);
-                            Some((t0, dur, btn))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
             let start_t = Instant::now();
             while start_t.elapsed() < std::time::Duration::from_secs(secs) {
                 let elapsed_s = start_t.elapsed().as_secs();
                 let elapsed_ms = start_t.elapsed().as_millis();
-                if !nav_events.is_empty() {
-                    if let Some(lock) = SHARED_INPUT.get() {
-                        if let Ok(mut st) = lock.lock() {
-                            st.packet_number = st.packet_number.wrapping_add(1);
-                            st.gamepad.buttons = 0;
-                            st.gamepad.analog_buttons = [0; 8];
-                            for (t0, dur, btn) in &nav_events {
-                                if elapsed_ms >= *t0 && elapsed_ms < t0 + dur {
-                                    match btn.as_str() {
-                                        "START" => st.gamepad.buttons |= hp2_ffi::buttons::START,
-                                        "BACK" => st.gamepad.buttons |= hp2_ffi::buttons::BACK,
-                                        "UP" => st.gamepad.buttons |= hp2_ffi::buttons::DPAD_UP,
-                                        "DOWN" => st.gamepad.buttons |= hp2_ffi::buttons::DPAD_DOWN,
-                                        "LEFT" => st.gamepad.buttons |= hp2_ffi::buttons::DPAD_LEFT,
-                                        "RIGHT" => st.gamepad.buttons |= hp2_ffi::buttons::DPAD_RIGHT,
-                                        "A" => st.gamepad.analog_buttons[hp2_ffi::analog::A] = 255,
-                                        "B" => st.gamepad.analog_buttons[hp2_ffi::analog::B] = 255,
-                                        _ => {}
-                                    }
-                                }
-                            }
-                        }
+                if scripted {
+                    let gamepad = nav.pad_at(elapsed_ms);
+                    if let Some(mut st) = SHARED_INPUT.get().and_then(|l| l.lock().ok()) {
+                        st.packet_number = st.packet_number.wrapping_add(1);
+                        st.gamepad = gamepad;
                     }
                 } else if auto_start && elapsed_s >= 4 {
                     if let Some(lock) = SHARED_INPUT.get() {
@@ -1118,7 +1089,7 @@ fn main() {
                         next_dump += 1;
                     }
                 }
-                std::thread::sleep(std::time::Duration::from_millis(80));
+                std::thread::sleep(std::time::Duration::from_millis(16));
             }
             log::info!(
                 "[HEADLESS] io input_polls={} audio_submits={} audio_peak={}",

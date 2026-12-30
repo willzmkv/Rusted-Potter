@@ -123,6 +123,43 @@ pub fn shape_stick(raw_x: f32, raw_y: f32, deadzone_pct: u32, sensitivity_pct: u
     (out_x, out_y)
 }
 
+/// The share of full tilt that counts as full: some PC pads fall short in one direction, and the game only runs past
+/// half tilt after its own deadzone (`stick_compensate` in port/src/hle_input.c).
+const STICK_RANGE: f32 = 0.65;
+
+fn stick_compensate(x: i16, y: i16) -> (i16, i16) {
+    let (fx, fy) = (x as f32 / 32767.0, y as f32 / 32767.0);
+    let m = (fx * fx + fy * fy).sqrt();
+    if m <= 0.0 {
+        return (0, 0);
+    }
+    let s = (1.0 / STICK_RANGE).min(1.0 / m);
+    let out = |v: f32| (v * s * 32767.0).round().clamp(-32767.0, 32767.0) as i16;
+    (out(fx), out(fy))
+}
+
+/// The movement keys as a stick tilt that gives the chosen pace. The game takes each axis past a 0.35 deadzone and
+/// makes the speed 0.8534 (e^m - 1) of full, so the tilt is that inverted (port/src/renderer/app/input.cpp).
+fn move_keys_stick(dx: f32, dy: f32, mode: MoveMode) -> (i16, i16) {
+    const K: f32 = 0.8534;
+    const DEAD: f32 = 0.35;
+    let speed: f32 = match mode {
+        MoveMode::SlowWalk => 0.30,
+        MoveMode::Walk => 0.5625,
+        MoveMode::Run => 1.0,
+    };
+    let m = (1.0 + speed / K).ln();
+    let len = (dx * dx + dy * dy).sqrt();
+    let axis = |d: f32| -> i16 {
+        if d == 0.0 {
+            return 0;
+        }
+        let v = m * d / len;
+        ((DEAD + (1.0 - DEAD) * v.abs()).min(1.0) * 32767.0).copysign(v) as i16
+    };
+    (axis(dx), axis(dy))
+}
+
 fn merge_stick(dst_x: &mut i16, dst_y: &mut i16, ox: i16, oy: i16) {
     let d_mag = (*dst_x as i32) * (*dst_x as i32) + (*dst_y as i32) * (*dst_y as i32);
     let o_mag = (ox as i32) * (ox as i32) + (oy as i32) * (oy as i32);
@@ -159,6 +196,8 @@ pub struct InputManager {
     pressed_vks: HashSet<u32>,
     mouse_aim: MouseAim,
     packet: u32,
+    rumble: (u16, u16),
+    rumble_effect: Option<gilrs::ff::Effect>,
     pub one_player: bool,
     pub active_device: PromptDevice,
 }
@@ -180,6 +219,8 @@ impl InputManager {
             pressed_vks: HashSet::new(),
             mouse_aim: MouseAim::default(),
             packet: 1,
+            rumble: (0, 0),
+            rumble_effect: None,
             one_player,
             active_device: PromptDevice::KeyboardMouse,
         }
@@ -191,6 +232,40 @@ impl InputManager {
             self.active_device = PromptDevice::KeyboardMouse;
         } else {
             self.pressed_vks.remove(&vk);
+        }
+    }
+
+    /// Let go of every key: a window that loses focus never hears of their release.
+    pub fn release_keys(&mut self) {
+        self.pressed_vks.clear();
+    }
+
+    /// Run the pads' motors at the speeds the game asked for.
+    pub fn set_rumble(&mut self, settings: &Settings, left: u16, right: u16) {
+        use gilrs::ff::{BaseEffect, BaseEffectType, EffectBuilder, Replay, Ticks};
+        let speeds = scale_rumble(left, right, settings.vibration, settings.vibration_strength);
+        if speeds == self.rumble {
+            return;
+        }
+        self.rumble = speeds;
+        self.rumble_effect = None;
+        let Some(gilrs) = self.gilrs.as_mut() else { return };
+        let pads: Vec<_> = gilrs.gamepads().filter(|(_, p)| p.is_ff_supported()).map(|(id, _)| id).collect();
+        if speeds == (0, 0) || pads.is_empty() {
+            return;
+        }
+        // The motors stop by themselves after two seconds should the game's "off" never come.
+        let scheduling = Replay { play_for: Ticks::from_ms(2000), ..Default::default() };
+        let motor = |kind| BaseEffect { kind, scheduling, ..Default::default() };
+        let effect = EffectBuilder::new()
+            .add_effect(motor(BaseEffectType::Strong { magnitude: speeds.0 }))
+            .add_effect(motor(BaseEffectType::Weak { magnitude: speeds.1 }))
+            .repeat(gilrs::ff::Repeat::For(Ticks::from_ms(2000)))
+            .gamepads(&pads)
+            .finish(gilrs);
+        match effect.and_then(|e| e.play().map(|()| e)) {
+            Ok(e) => self.rumble_effect = Some(e),
+            Err(e) => log::warn!("[INPUT] rumble failed: {e}"),
         }
     }
 
@@ -277,6 +352,7 @@ impl InputManager {
                     let lx = pad.value(Axis::LeftStickX);
                     let ly = pad.value(Axis::LeftStickY);
                     let (slx, sly) = shape_stick(lx, ly, settings.deadzone_left, settings.sensitivity_left);
+                    let (slx, sly) = stick_compensate(slx, sly);
                     p.thumb_lx = slx;
                     p.thumb_ly = sly;
 
@@ -289,8 +365,7 @@ impl InputManager {
                         ry = -ry;
                     }
                     let (srx, sry) = shape_stick(rx, ry, settings.deadzone_right, settings.sensitivity_right);
-                    p.thumb_rx = srx;
-                    p.thumb_ry = sry;
+                    (p.thumb_rx, p.thumb_ry) = stick_compensate(srx, sry);
 
                     if p.buttons != 0
                         || p.analog_buttons.iter().any(|&a| a > 32)
@@ -335,17 +410,10 @@ impl InputManager {
                     gp.buttons |= mask;
                 }
             }
-            let pace: f32 = match settings.move_mode {
-                MoveMode::SlowWalk => 0.35,
-                MoveMode::Walk => 0.65,
-                MoveMode::Run => 1.0,
-            };
             let mx: f32 = (if down(19) { 1.0 } else { 0.0 }) - (if down(18) { 1.0 } else { 0.0 });
             let my: f32 = (if down(16) { 1.0 } else { 0.0 }) - (if down(17) { 1.0 } else { 0.0 });
             if mx != 0.0 || my != 0.0 {
-                let len = (mx * mx + my * my).sqrt();
-                let kx = ((mx / len) * pace * 32767.0) as i16;
-                let ky = ((my / len) * pace * 32767.0) as i16;
+                let (kx, ky) = move_keys_stick(mx, my, settings.move_mode);
                 merge_stick(&mut gp.thumb_lx, &mut gp.thumb_ly, kx, ky);
             }
             let cx: f32 = (if down(23) { 1.0 } else { 0.0 }) - (if down(22) { 1.0 } else { 0.0 });
@@ -394,6 +462,28 @@ mod tests {
         merge_gamepad(&mut a, &b);
         assert_eq!(a.buttons, buttons::DPAD_UP | buttons::START);
         assert_eq!(a.thumb_lx, 20000);
+    }
+
+    #[test]
+    fn move_keys_reach_each_pace_past_the_games_deadzone() {
+        // The game's own reading of the stick: speed as a share of full.
+        let speed = |x: i16, y: i16| {
+            let past = |v: i16| ((v as f32 / 32768.0).abs() - 0.35).max(0.0) / 0.65;
+            0.8534 * ((past(x).hypot(past(y))).exp() - 1.0)
+        };
+        for (mode, want) in [(MoveMode::SlowWalk, 0.30), (MoveMode::Walk, 0.5625), (MoveMode::Run, 1.0)] {
+            for (dx, dy) in [(0.0, 1.0), (1.0, -1.0)] {
+                let (x, y) = move_keys_stick(dx, dy, mode);
+                assert!((speed(x, y) - want).abs() < 0.01, "{mode:?} {dx} {dy}: {}", speed(x, y));
+            }
+        }
+    }
+
+    #[test]
+    fn short_pads_still_reach_full_tilt() {
+        assert_eq!(stick_compensate(0, -21900).1, -32767);
+        assert_eq!(stick_compensate(0, 0), (0, 0));
+        assert!(stick_compensate(8000, 0).0 < 13000);
     }
 
     #[test]

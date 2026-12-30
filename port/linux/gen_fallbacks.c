@@ -2,12 +2,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include "kernel/xbox_memory_layout.h"
-extern void sub_00011100_gen(void);
-void sub_00011100(void) { sub_00011100_gen(); }
-extern void sub_00011106_gen(void);
-void sub_00011106(void) { sub_00011106_gen(); }
-extern void sub_00016100_gen(void);
-void sub_00016100(void) { sub_00016100_gen(); }
+#include "host.h"
 extern void sub_00136520_gen(void);
 extern void sub_001366A0_gen(void);
 extern void sub_00018D40_gen(void);
@@ -105,9 +100,8 @@ void sub_00018D40(void) {
     extern RECOMP_TLS uint32_t g_eax, g_esp;
     uint32_t name = *(volatile uint32_t *)((uintptr_t)g_xbox_mem_offset + g_esp + 4);
     const char *n = name ? (const char *)((uintptr_t)g_xbox_mem_offset + name) : "";
-    const char *skip = getenv("HP2_INTRO_SKIP");
-    if (skip && *skip == '1' && (strncasecmp(n, "D:\\ea_logo_", 11) == 0 || strcasecmp(n, "D:\\warner.xmv") == 0)) {
-        fprintf(stderr, "[XMV] %s skipped (HP2_INTRO_SKIP=1)\n", n);
+    if (hp2_setting(HP2_SET_INTRO_SKIP) && (strncasecmp(n, "D:\\ea_logo_", 11) == 0 || strcasecmp(n, "D:\\warner.xmv") == 0)) {
+        fprintf(stderr, "[XMV] %s skipped (intro_skip)\n", n);
         g_eax = 0;
         g_esp += 4;
         return;
@@ -116,76 +110,8 @@ void sub_00018D40(void) {
 }
 extern void sub_0001A360_gen(void);
 void sub_0001A360(void) { sub_0001A360_gen(); }
-extern void sub_0001C9B0_gen(void);
-void sub_0001C9B0(void) { sub_0001C9B0_gen(); }
-extern void sub_0001F140_gen(void);
-void sub_0001F140(void) { sub_0001F140_gen(); }
-extern void sub_00020210_gen(void);
-void sub_00020210(void) { sub_00020210_gen(); }
-extern void sub_00024E00_gen(void);
-void sub_00024E00(void) { sub_00024E00_gen(); }
-extern void sub_000254F0_gen(void);
-void sub_000254F0(void) { sub_000254F0_gen(); }
-extern void sub_00025E10_gen(void);
-void sub_00025E10(void) { sub_00025E10_gen(); }
-extern void sub_00026830_gen(void);
-void sub_00026830(void) { sub_00026830_gen(); }
-extern void sub_00027090_gen(void);
-void sub_00027090(void) { sub_00027090_gen(); }
-extern void sub_000274D0_gen(void);
-void sub_000274D0(void) { sub_000274D0_gen(); }
-extern void sub_00031E20_gen(void);
-void sub_00031E20(void) { sub_00031E20_gen(); }
-extern void sub_00032980_gen(void);
-void sub_00032980(void) { sub_00032980_gen(); }
-extern void sub_00033D40_gen(void);
-void sub_00033D40(void) { sub_00033D40_gen(); }
-extern void sub_00034950_gen(void);
-void sub_00034950(void) { sub_00034950_gen(); }
-extern void sub_00039020_gen(void);
-void sub_00039020(void) { sub_00039020_gen(); }
-extern void sub_0003BAC0_gen(void);
-void sub_0003BAC0(void) { sub_0003BAC0_gen(); }
-extern void sub_0003CF20_gen(void);
-void sub_0003CF20(void) { sub_0003CF20_gen(); }
-extern void sub_00040A00_gen(void);
-void sub_00040A00(void) { sub_00040A00_gen(); }
-extern void sub_00041A40_gen(void);
-void sub_00041A40(void) { sub_00041A40_gen(); }
-extern void sub_00042D60_gen(void);
-void sub_00042D60(void) { sub_00042D60_gen(); }
-extern void sub_00048A10_gen(void);
-void sub_00048A10(void) { sub_00048A10_gen(); }
-extern void sub_00049440_gen(void);
-void sub_00049440(void) { sub_00049440_gen(); }
-extern void sub_0004E540_gen(void);
-void sub_0004E540(void) { sub_0004E540_gen(); }
-extern void sub_0004E9B0_gen(void);
-void sub_0004E9B0(void) { sub_0004E9B0_gen(); }
-extern void sub_00053710_gen(void);
-void sub_00053710(void) { sub_00053710_gen(); }
-extern void sub_0007C5B0_gen(void);
-void sub_0007C5B0(void) { sub_0007C5B0_gen(); }
-extern void sub_000818C0_gen(void);
-void sub_000818C0(void) { sub_000818C0_gen(); }
-extern void sub_000818E0_gen(void);
-void sub_000818E0(void) { sub_000818E0_gen(); }
 extern void sub_000AE1F0_gen(void);
 void sub_000AE1F0(void) { sub_000AE1F0_gen(); }
-extern void sub_000C7850_gen(void);
-void sub_000C7850(void) { sub_000C7850_gen(); }
-extern void sub_000D18B0_gen(void);
-void sub_000D18B0(void) { sub_000D18B0_gen(); }
-extern void sub_000D19E0_gen(void);
-void sub_000D19E0(void) { sub_000D19E0_gen(); }
-extern void sub_000E6A40_gen(void);
-void sub_000E6A40(void) { sub_000E6A40_gen(); }
-extern void sub_000FC800_gen(void);
-void sub_000FC800(void) { sub_000FC800_gen(); }
-extern void sub_000FC830_gen(void);
-void sub_000FC830(void) { sub_000FC830_gen(); }
-extern void sub_000FFE60_gen(void);
-void sub_000FFE60(void) { sub_000FFE60_gen(); }
 extern void sub_00130640_gen(void);
 void sub_00130640(void) { sub_00130640_gen(); }
 extern void sub_001306F0_gen(void);
@@ -438,8 +364,7 @@ void sub_0014ED3D(void) { sub_0014ED3D_gen(); }
 #define HP2_XPP_MU_TYPE      0x00176340u
 #define HP2_PAD_HANDLE_BASE  0x5ADE0010u
 
-extern int hp2_input_get_state(uint32_t port, void *pState);
-extern int hp2_input_is_connected(uint32_t port);
+extern void hp2_pad_fixups(void *gamepad);  /* host.c */
 
 static struct { int used; uint32_t port; } s_pad_h[32];
 
@@ -530,6 +455,7 @@ void sub_0017743B(void) { /* XInputGetState */
     } else {
         uint8_t *dst = (uint8_t *)((uintptr_t)g_xbox_mem_offset + st);
         g_eax = (hp2_input_get_state(s_pad_h[idx].port, dst) == 0) ? 0 : 1167;
+        if (g_eax == 0 && s_pad_h[idx].port == 0) hp2_pad_fixups(dst + 4);
     }
     g_esp += 12;
 }
@@ -557,8 +483,6 @@ void recomp_unimpl(const char *text, uint32_t va) {
     }
 }
 
-/* Excluded HP2 override entry points (initial Linux stubs before full HLE port) */
-void sub_000387F0(void) {}
 extern void xbox_GuestSetEvent(uint32_t handle);
 void sub_001774A7(void) { /* XInputSetState */
     extern RECOMP_TLS uint32_t g_eax, g_esp;
@@ -567,23 +491,15 @@ void sub_001774A7(void) { /* XInputSetState */
         uint32_t ev = *(volatile uint32_t *)((uintptr_t)g_xbox_mem_offset + fb + 4);
         *(volatile uint32_t *)((uintptr_t)g_xbox_mem_offset + fb) = 0; /* ERROR_SUCCESS */
         if (ev) xbox_GuestSetEvent(ev);
+        hp2_input_rumble(*(volatile uint16_t *)((uintptr_t)g_xbox_mem_offset + fb + 0x42),
+                         *(volatile uint16_t *)((uintptr_t)g_xbox_mem_offset + fb + 0x44));
     }
     g_eax = 997; /* ERROR_IO_PENDING */
     g_esp += 12;
 }
 
-/* Optional HP2 gameplay patch hooks (default = original Xbox behavior) */
-int hpcos_AllRooms(void) { return 0; }
-int hpcos_GroundsWarps(void) { return 0; }
-void hpcos_CollisionHit(uint32_t q, uint32_t o, uint32_t strip) { (void)q; (void)o; (void)strip; }
-int hpcos_GroundsPromptOpen(uint32_t dest) { (void)dest; return 0; }
-int hpcos_GroundsWarpAllowed(uint32_t dest) { (void)dest; return 1; }
-uint32_t hpcos_GroundsArea(void) { return 0; }
-int hpcos_BroomLandHere(void) { return 0; }
-int hpcos_NightGrounds(void) { return 0; }
 
 /* Initialize thread-local guest stack pointer (must run on the guest thread). */
-#include "kernel/xbox_memory_layout.h"
 extern RECOMP_TLS uint32_t g_esp;
 void hp2_init_guest_stack(void) {
     g_esp = XBOX_STACK_TOP;

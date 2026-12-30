@@ -3,8 +3,15 @@ project(hp2_gen C)
 set(CMAKE_C_STANDARD 11)
 set(REPO "${CMAKE_CURRENT_SOURCE_DIR}/../..")
 file(GLOB GEN_SRCS "${REPO}/port/src/recomp/gen/*.c")
-add_library(hp2_gen STATIC ${GEN_SRCS} "${CMAKE_CURRENT_SOURCE_DIR}/gen_fallbacks.c")
+# The port's hand-written overrides that need no D3D12 renderer or DirectSound HLE; host.c answers for the rest.
+set(HLE_SRCS)
+foreach(h crc gringotts fade switch rain shots skip debug)
+    list(APPEND HLE_SRCS "${REPO}/port/src/hle_${h}.c")
+endforeach()
+add_library(hp2_gen STATIC ${GEN_SRCS} ${HLE_SRCS} gen_fallbacks.c host.c frontend.c)
 target_include_directories(hp2_gen PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/compat"
+    "${REPO}/src/platform"
     "${REPO}/port/src"
     "${REPO}/port/src/recomp"
     "${REPO}/port/src/recomp/gen"
@@ -17,4 +24,4 @@ target_compile_options(hp2_gen PRIVATE
     -Wno-unused-label -Wno-unused-variable -Wno-unused-but-set-variable
     -Wno-parentheses -Wno-sign-compare -Wno-dangling-else -Wno-implicit-fallthrough
 )
-target_compile_definitions(hp2_gen PRIVATE RECOMP_GENERATED_CODE)
+target_compile_definitions(hp2_gen PRIVATE RECOMP_GENERATED_CODE __stdcall=)

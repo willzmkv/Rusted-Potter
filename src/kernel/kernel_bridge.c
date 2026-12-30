@@ -2322,6 +2322,10 @@ static int kernel_raise_interrupt(uint32_t vector)
  */
 #define NV2A_VECTOR            3u
 
+/* How many times as fast as the console the frame clock, the flips and the audio engine run: 1, or more while a host
+ * fast-forwards a cutscene. */
+volatile LONG g_xbox_host_speed = 1;
+
 static void kernel_vblank_tick(void)
 {
     static int enabled = -1;
@@ -2349,7 +2353,7 @@ static void kernel_vblank_tick(void)
             QueryPerformanceFrequency(&freq);
         QueryPerformanceCounter(&qpc);
         now = qpc.QuadPart;
-        period = freq.QuadPart * 1001 / 60000;
+        period = freq.QuadPart * 1001 / 60000 / g_xbox_host_speed;
         if (!next_ms || now - next_ms > 4 * period)
             next_ms = now;
         if (now < next_ms)

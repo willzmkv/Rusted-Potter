@@ -92,14 +92,29 @@ uint8_t *mcpx_apu_phys(uint64_t addr)
 /* Sample-data resolver: DirectSound can stream PCM/ADPCM out of low-RAM heap
  * allocations (e.g. HP2's 0x00FCxxxx stream), where MmGetPhysicalAddress passes
  * the VA through unchanged while contiguous RAM overlaps the same offsets. */
-uint8_t *mcpx_apu_sample_ptr(uint64_t addr)
+static uint8_t *resolve_sample(uint32_t a)
 {
-    uint32_t a = (uint32_t)addr & 0x0FFFFFFFu;
     if (a >= g_xbox_image_lo && a < g_xbox_image_hi)
         return g_apu_ram_ptr + a;
     if (a < xbox_ContiguousAllocatedBytes() && !xbox_HeapBlockSize(a))
         return g_apu_ram_ptr + 0x80000000u + a;
     return g_apu_ram_ptr + (a & 0x03FFFFFFu);
+}
+
+/* The page resolved last. The heap lookup walks every block, too slow for each sample of each voice; the voice
+ * processor forgets it before each voice (APU thread only). */
+static uint32_t s_sample_page = ~0u;
+static uint8_t *s_sample_page_base;
+void mcpx_apu_sample_ptr_reset(void) { s_sample_page = ~0u; }
+
+uint8_t *mcpx_apu_sample_ptr(uint64_t addr)
+{
+    uint32_t a = (uint32_t)addr & 0x0FFFFFFFu, page = a >> 12;
+    if (page != s_sample_page) {
+        s_sample_page = page;
+        s_sample_page_base = resolve_sample(a) - (a & 0xFFFu);
+    }
+    return s_sample_page_base + (a & 0xFFFu);
 }
 
 /* The interrupt line, as the frame thread sees it. update_irq used to call
@@ -111,6 +126,7 @@ static unsigned long s_irq_raised, s_irq_delivered, s_irq_no_routine;
 static unsigned long s_frames, s_se_frames;
 static int s_dsp_filled;
 extern volatile long g_apu_notify_count;
+extern volatile LONG g_xbox_host_speed;  /* kernel_bridge.c */
 void mcpx_apu_vp_dump(MCPXAPUState *d);
 extern volatile long g_apu_method_count, g_apu_voice_on_count, g_apu_voice_frames;
 
@@ -434,7 +450,8 @@ void mcpx_apu_monitor_frame(MCPXAPUState *d)
         if (!g_audio_muted && g_mixer_active_count > 0)
             mixer_render(d->monitor.frame_buf, MIXER_FRAME_SAMPLES);
 
-        xa2_submit_samples((const int16_t *)d->monitor.frame_buf, MIXER_FRAME_SAMPLES);
+        if (g_xbox_host_speed == 1)  /* fast-forwarding: played at its own rate it would pile up */
+            xa2_submit_samples((const int16_t *)d->monitor.frame_buf, MIXER_FRAME_SAMPLES);
         memset(d->monitor.frame_buf, 0, sizeof(d->monitor.frame_buf));
         s_dsp_filled = 0;
         return;
@@ -520,7 +537,7 @@ static void throttle(MCPXAPUState *d)
             break;
         }
     }
-    d->next_frame_time_us += EP_FRAME_US;
+    d->next_frame_time_us += EP_FRAME_US / g_xbox_host_speed;
 
     d->sleep_acc_us += (int)(qemu_clock_get_us(QEMU_CLOCK_REALTIME) - now_us);
 }

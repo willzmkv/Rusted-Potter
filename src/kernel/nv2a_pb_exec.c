@@ -2764,10 +2764,25 @@ static void gpu_batch(void)
     note_drawn();
 }
 
+/* A host that fast-forwards wants the title's steps, not its pictures: one frame in every FAST_SHOW_MS is drawn. */
+#define FAST_SHOW_MS 250u
+extern volatile LONG g_xbox_host_speed;  /* kernel_bridge.c */
+static int s_frame_skipped;
+static void frame_skip_next(void)
+{
+    static DWORD shown;
+    DWORD now = GetTickCount();
+    s_frame_skipped = g_xbox_host_speed > 1 && now - shown < FAST_SHOW_MS;
+    if (!s_frame_skipped) shown = now;
+}
+
 static void raster_batch(void)
 {
     uint32_t i;
     uint32_t before = s_gpu.tris_drawn;
+
+    if (s_frame_skipped)
+        return;
 
     if (s_use_gpu) {
         if (s_gpu.idx_count >= 3)
@@ -3639,7 +3654,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
                 LONGLONG period;
                 if (!freq.QuadPart)
                     QueryPerformanceFrequency(&freq);
-                period = freq.QuadPart * 1001 / 60000;
+                period = freq.QuadPart * 1001 / 60000 / g_xbox_host_speed;
                 QueryPerformanceCounter(&now);
                 if (!next.QuadPart || now.QuadPart - next.QuadPart > 4 * period)
                     next.QuadPart = now.QuadPart;
@@ -3654,8 +3669,9 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             memset(s_ws_row_mid_cur, 0, sizeof(s_ws_row_mid_cur));
             s_ws_menu_prev = s_ws_menu_cur;
             s_ws_menu_cur = 0;
-            if (done)
+            if (done && !s_frame_skipped)
                 nv2a_gpu_flip(dma_resolve(done));
+            frame_skip_next();
             if (s_prof_batches >= 100 && s_gpu.flips % 15 == 0) {
                 fprintf(stderr, "[CPROF] f=%u m=%u pb=%.1fms batches=%u verts=%u vsh=%.1fms fetch=%.1fms state=%.1fms gpu_draw=%.1fms\n",
                         s_gpu.flips, s_prof_methods, g_prof_pb_us * 1e-3,
