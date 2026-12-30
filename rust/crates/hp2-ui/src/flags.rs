@@ -67,7 +67,7 @@ impl Flags {
             let size = vec2(w, w * 2.0 / 3.0);
             let mid = pos2(
                 area.center().x + angle.sin() * (area.width() * 0.5 - size.x * 0.42) * (0.66 + 0.45 * near).min(1.0),
-                area.top() + area.height() * (0.09 + 0.46 * near),
+                area.top() + area.height() * (0.17 + 0.38 * near),
             );
             let r = Rect::from_center_size(mid, size);
             let Some(textures) = languages.get(i).and_then(|l| cloth.get(*l)) else { continue };

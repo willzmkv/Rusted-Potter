@@ -228,6 +228,8 @@ struct MenuState {
     game_page: Option<GamePage>,
     came_from: Option<GameCommand>,
     page_input: Vec<PageInput>,
+    /// The row the mouse asked the game for, until the game moves.
+    asked_row: Option<usize>,
     flags: flags::Flags,
     cue: Option<Cue>,
     answer_yes: bool,

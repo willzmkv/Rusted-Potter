@@ -217,8 +217,10 @@ impl MenuState {
         };
         if !same {
             self.answer_yes = false;
+            self.asked_row = None;
             self.focused_at = self.now;
         } else if self.game_page.as_ref().map(|p| p.at) != page.as_ref().map(|p| p.at) {
+            self.asked_row = None;
             self.focused_at = self.now;
         }
         self.game_page = page;
@@ -349,7 +351,9 @@ impl MenuState {
             let r = full.shrink2(vec2(0.0, 3.0));
             let hit = ui.interact(r, ui.id().with(("game row", i)), Sense::CLICK);
             let on = page.at == i;
-            if !on && (hit.clicked() || (hit.hovered() && moving)) {
+            // The game answers a frame or more later: it is asked, and heard, once
+            if !on && (hit.clicked() || (hit.hovered() && moving && self.asked_row != Some(i))) {
+                self.asked_row = Some(i);
                 self.page_input.push(PageInput::Row(i));
                 self.sound(Cue::Move);
             }
