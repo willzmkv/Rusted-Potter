@@ -16,5 +16,5 @@ International licence, from
 
     https://creativecommons.org/licenses/by-sa/4.0/legalcode.txt
 
-It applies to the lion and the eagle of the house crests, by Peeperman, and to
+It applies to the lion and the eagle of the crests, by Peeperman, and to
 the drawings made with them; the top-level README lists the files.

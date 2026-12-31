@@ -168,93 +168,8 @@ def taper(text, widths):
     return poly(left + right[::-1])
 
 
-def beast(a, parts, colour, ink=INK, w=9):
-    """Parts that make one body: one outline around them all, the seams between them thin."""
-    for d in parts: a.line(d, 2 * w, ink); 
-    for d in parts: a.fill(d, colour)
-
-
-def lion(a):
-    gold = a.lin(120, 130, 350, 370, (0, '#ffe27a'), (.5, '#f3b51c'), (1, '#c47a08'))
-    tail = taper('38 36, 41.6 35, 42.6 31.5, 40.4 27.5, 38.8 24, 39.6 20.5', [2.6, 2, 1.8, 1.7, 1.6, 1.4])
-    parts = [tail,
-        smooth('38.4 21.4, 39 17.2!, 41 18.6, 43.4 17.8!, 43.2 20.4, 45.2 22!, 43.2 23, 43.8 25.6!, 41.4 24.2, 39.6 23.6'),
-        smooth('27 22, 33 19, 36 24, 36.6 30, 39.4 34.6, 39 39, 34 39.6, 30 37, 28 33.4, 24 31, 22.6 27'),
-        smooth('31 34, 35 36, 32 39, 28.2 39.4, 26.6 41.4, 28 43, 30 43.6!, 28.6 44.6, 28.8 46.4!, 26.8 45.2, 25 46.6!, 24.6 44.8, 22.2 45.4!, 22.8 43.2, 21.4 42.2!, 23 40.6, 23.6 37.6, 27 35'),
-        smooth('34 34, 39.4 33.6, 41.2 37.6, 40 40.4, 42 41.8, 44.4 41.8!, 43.2 43.4, 44.8 45!, 42.2 44.8, 41.2 46.6!, 39.6 45, 37.4 46.2!, 37.4 44, 35 42.5, 33.6 39'),
-        smooth('27 24.6, 23 23.4, 20.8 22, 20.4 18.6!, 18.8 18.6, 18 16!, 17 18.6, 15.2 18!, 16.4 20.4, 15.4 21.8!, 17.8 22.8, 20 25, 23.5 28.5, 27 30'),
-        smooth('26 27.8, 22 28, 19.8 26.6!, 18.8 28.2, 16.6 27.6!, 17 29.8, 15 30.8!, 17.2 31.6, 16.6 33.4!, 19.2 32.4, 22 32.8, 26 33.2, 29 32'),
-        smooth('25 17.4, 27.4 14.8!, 29 16.4, 31.6 14.6!, 32.6 16.8, 36 15.8!, 35.6 19, 38.2 21!, 36.2 23, 38 26.4!, 35 27, 35.4 30.6!, 32 29.4, 30 32.4!, 28.4 29, 25.4 30.2!, 25.8 26.6, 23.6 26!, 25 23.6'),
-    ]
-    head = smooth('26 17, 23.8 17.8, 22.2 19.4, 20 19.8!, 20.2 21.2, 22.8 21.8, 21.6 23.2!, 23.4 24.4, 26.4 24.4, 29.4 22.6, 29.6 19, 28 17.2')
-    beast(a, parts + [head], gold)
-    # mane, joints and ribs in the darker gold
-    for d in ('30 18, 32 20, 31.4 23, 32.6 26', '33 17.6, 34.4 20.4, 33.8 24, 34.6 27.4', '29.6 24.6, 30 27, 29 29.6', '27.4 25.4, 27.4 27.4',
-              '35.6 30, 35 34, 36 37.6', '31 33.4, 33 35.6', '38.6 38.6, 37.4 41, 38 43.4', '26.8 37.4, 25.4 39.8, 25.6 42.8', '19 20, 18.8 21.6', '17.8 29, 19 29.8'):
-        a.line(smooth(d, False), 6, '#8a4a04')
-    a.line(smooth('30 16.6, 31.6 18.6, 31 21', False), 4, '#ffefa8')
-    a.fill(smooth('20 21.6, 18 22.2, 17.6 23.8!, 19.2 23.4, 21.4 22.6'), '#c8101c')
-    a.disc(25.2 * K, 19.6 * K, 6, '#3a0a00'); a.disc(24.9 * K, 19.3 * K, 2, '#fff')
-    a.line(smooth('26.8 18, 25.2 17.9, 24.2 18.8', False), 5, '#7a3c02')
-
-
-def badger(a):
-    gold = a.lin(140, 120, 340, 370, (0, '#ffe45c'), (.55, '#f6b90e'), (1, '#c77e04'))
-    parts = [
-        smooth('43 36, 45.6 38.6, 47 42!, 44 41.8, 42 41'),
-        smooth('33 36.4, 29 36.6, 26.8 35.8!, 26.8 37.4, 24.6 37.8!, 26.2 39.2, 25.4 41!, 28 40.4, 30 41, 34 41'),
-        smooth('25 22, 29 24, 34 23.4, 39 25.8, 43 30.4, 44.8 36, 44 41, 40 42, 36 41, 33 38, 31 34.4, 28 33.6, 25 32, 23.4 27'),
-        smooth('37 38, 34.8 42, 32.6 42.4!, 32.4 43.8, 30 44.6!, 32.2 45.6, 32 47.2!, 34.4 46, 37 45, 41 42.8, 43.4 39.6'),
-        smooth('25 28.4, 21.4 25.4, 18.8 21.8, 17.4 20.4, 14.8 19.4!, 16.6 18.4, 16 15.8!, 18.2 17.2, 19.2 14.8!, 20 17.4, 22.2 17.2!, 21.6 20, 23.6 22.4, 26 24'),
-        smooth('25.4 29, 22.4 32.4, 20 33.6, 17.6 33.8!, 18.6 35.4, 17.2 37.2!, 19.6 37, 20 39!, 21.8 37.4, 23.8 37.6!, 23.8 36, 26.6 34.4, 29.6 33'),
-    ]
-    head = smooth('24.4 25, 24 20, 25 17.4, 25.4 14.6!, 27.8 15, 31 14.8, 35 16.2, 38.4 17.4, 40 18.4, 39.4 20, 36.4 21.2, 33.6 22.6, 31 25.4, 27.6 26.4')
-    beast(a, parts + [head], gold)
-    dark = '#4a1c02'
-    a.fill(smooth('38 18, 34.6 17.2, 30.6 16.8, 27.4 18.2, 25.4 21.6, 25.6 25!, 28 25.4!, 28.4 22, 30.4 19.8, 34 19'), dark)
-    a.line(smooth('27.4 26, 31.4 26.6, 36 27.6, 40 31.4, 41.8 36.6', False), 12, '#b36a02')
-    for d in ('34.6 26.4, 36.6 24.8', '38.4 29, 41 27.8', '40.6 32.6, 43.6 32', '41.8 36.6, 44.4 36.8', '26 29.6, 28.6 30.6', '35.8 38, 37.4 34.8, 40 34'):
-        a.line(smooth(d, False), 5, '#8a4a04')
-    a.disc(32.8 * K, 18.2 * K, 5.5, '#fff3b0'); a.disc(33 * K, 18.2 * K, 3, '#000')
-    a.disc(39.4 * K, 18.6 * K, 6, '#1a0800')
-    a.line(smooth('38.6 20.2, 36 20.2, 34.4 20.8', False), 4, dark)
-
-
-def raven(a):
-    grey = a.lin(150, 110, 330, 370, (0, '#eef2fb'), (.5, '#aab3cb'), (1, '#6d7793'))
-    for d in ('31 37.6, 29.6 40.4, 25.4 41.6, 21 42.4', '25.4 41.6, 21.4 40.6', '25.4 41.6, 23 44.4', '34 38.4, 33.4 41.2, 30 43.4', '33.4 41.2, 34.6 44', '33.4 41.2, 29 41.8'):
-        a.line(smooth(d, False), 17); a.line(smooth(d, False), 8, '#c3cadb')
-    body = smooth('15.4 14.8!, 18.6 13.4, 21.4 13.2, 24.6 13.8, 27.2 16.8, 28.2 20, 31.2 24, 35.4 29.4, 40.4 35.2, 46 41.6!, 43.4 41.6, 45 46!, 41 43, 38.6 43!, 36.6 39.6, 33 38.8, 29 37, 25 33.6, 22.4 29, 21.4 24, 21.2 20.4, 19.6 18.6, 15.8 19.2!, 18 16.8')
-    beast(a, [body], grey)
-    wing = smooth('25 22.4, 28.8 22.8, 33.4 28.6, 38.2 34.4, 43 40.6!, 39 39.4, 37 38.6!, 34.4 37.4, 32 35.6!, 29.4 34, 27.4 31!, 25.6 28')
-    a.fill(wing, a.lin(200, 180, 340, 330, (0, '#8f9ab6'), (1, '#4c5674'))); a.line(wing, 5, '#2d3550')
-    for d in ('27 24.6, 30.4 29, 34.6 33.4, 40.6 38.8', '26 26.4, 29.4 30.6, 33 34, 37 37.4', '29 23.6, 33 28.6, 38 34.2'):
-        a.line(smooth(d, False), 5, '#dfe5f2')
-    for x, y in ((23.6, 21.6), (24, 25), (23.8, 28.2), (25.6, 31.4), (28.6, 34.8), (32, 37), (25.8, 19.8)):
-        a.line(smooth(f'{x} {y}, {x+.9} {y+1}, {x+2} {y+1.1}', False), 4, '#66708e')
-    a.line(smooth('16.4 16.8, 19 16.4, 20.6 16.8', False), 5, '#2d3550')
-    a.disc(22.6 * K, 16 * K, 7, '#12182c'); a.disc(22.3 * K, 15.7 * K, 2.4, '#fff')
-
-
-def snake(a):
-    silver = a.lin(160, 110, 340, 380, (0, '#f4f2f8'), (.5, '#b5aebd'), (1, '#7e7789'))
-    whole = taper('23.6 19.6, 26.4 16.6, 31 15.2, 35.6 16.4, 38 20.2, 37 24.8, 32 28.2, 26.6 31, 24.6 34.4, 27.6 37, 33 36.8, 37.6 37.4, 39.8 40.6, 37 44, 31 45, 25.4 44.8, 21.6 46, 19.4 44.6, 20 42',
-                  [3, 3.4, 3.8, 4.1, 4.4, 4.6, 4.8, 4.8, 4.8, 4.7, 4.5, 4.4, 4.2, 3.9, 3.4, 2.7, 2, 1.3, .3])
-    a.line(whole, 17, '#04180a'); a.fill(whole, silver)
-    # the rings of its belly
-    for x, y, u, v in ((33, 16, 33.6, 18.2), (37.2, 18.4, 35.2, 19.6), (38.6, 22.6, 36.2, 22), (36, 26, 34.6, 24), (31.6, 28.8, 30.8, 26.6), (27, 31.4, 25.4, 29.6), (24.4, 35, 22.4, 34), (28.4, 39.2, 28.6, 36.8), (33.2, 38.8, 33, 36.4), (39, 43, 37, 41.4), (34.8, 45.8, 34, 43.8), (29.6, 46.2, 29.6, 44.4)):
-        a.line(smooth(f'{x} {y}, {u} {v}', False), 4, '#5d5668')
-    for d in ('27 15.8, 31 14.2, 35.4 15.2', '39 20.6, 38.2 25, 33 28.6', '23.4 33, 25.6 30', '28 35.2, 33 35, 38 35.8'):
-        a.line(smooth(d, False), 4, '#fff', 'opacity=".8"')
-    head = smooth('27 16.6, 24.4 16.8, 21.8 18.8, 19.6 21.6, 19.4 23.2, 21.4 23.4, 23.6 22.4, 23.2 24.2, 24.8 24.6, 26.6 22, 27.4 19.2')
-    a.line(head, 17, '#04180a'); a.fill(head, silver)
-    a.line('M158 184L150 200M158 184L138 196', 5, '#d2182c')
-    a.line(smooth('20.6 22.4, 23 21.4, 24.4 20', False), 4, '#3c3644')
-    a.fill(smooth('22.6 19.6!, 24.4 18.6, 24.6 20!'), '#0c5a24')
-
-
-HOUSES = {'gryffindor': (lion, '#a50a10', '#5c0002', '#f0a5a0'), 'hufflepuff': (badger, '#4e1a78', '#230640', '#c9b0e0'),
-          'ravenclaw': (raven, '#10207c', '#040a3c', '#a8b4ea'), 'slytherin': (snake, '#0c6428', '#02280e', '#a4d8b0')}
+HOUSES = {'gryffindor': ('#a50a10', '#5c0002', '#f0a5a0'), 'hufflepuff': ('#4e1a78', '#230640', '#c9b0e0'),
+          'ravenclaw': ('#10207c', '#040a3c', '#a8b4ea'), 'slytherin': ('#0c6428', '#02280e', '#a4d8b0')}
 
 
 MASCOTS = pathlib.Path(__file__).parent / 'mascots'
@@ -262,13 +177,12 @@ MASCOTS = pathlib.Path(__file__).parent / 'mascots'
 
 def mascot(a, name, x, y, w, h, ink=3.2, flip=False):
     """One of the houses' beasts (mascots/), whole, in the middle of a box, with the dark line round it that all the icons have."""
-    svg = (MASCOTS / f'{name}.svg').read_text()
-    bx, by, bw, bh = map(float, re.search(r'viewBox="([^"]+)"', svg)[1].split())
+    xml, (bx, by, bw, bh) = picture(name)
     k = min(w / bw, h / bh); i = a._id()
     a.defs.append(f'<filter id="{i}" x="-20%" y="-20%" width="140%" height="140%"><feMorphology in="SourceAlpha" operator="dilate" radius="{ink/k:.3f}"/>'
                   '<feColorMatrix values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0"/><feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter>')
     a.add(f'<g filter="url(#{i})" transform="translate({x+w/2:.2f} {y+h/2:.2f}) scale({-k if flip else k:.4f} {k:.4f}) translate({-bx-bw/2:.2f} {-by-bh/2:.2f})">'
-          + re.search(r'<svg[^>]*>(.*)</svg>', re.sub(r'<!--.*?-->', '', svg, flags=re.S), re.S)[1].strip() + '</g>')
+          + xml + '</g>')
 
 
 # Each house's beast and where it stands: on the shield, on the medal, on the seeker's coin
@@ -277,7 +191,7 @@ BEASTS = {'gryffindor': ('lion', (134, 96, 232, 272), None, None), 'hufflepuff':
 
 
 def shield(house, move='', shadow=False):
-    _, mid, deep, light = HOUSES[house]
+    mid, deep, light = HOUSES[house]
     a = Art(512, 512)
     outer = smooth('15 3.2, 31 2.8, 47 3.2, 49.8 6!, 50.4 20, 51 36, 48 46.4, 41 54.6, 31 62!, 21 54.6, 14 46.4, 11 36, 11.8 20, 12.2 6!')
     inner = smooth('17.4 9!, 31 8.6, 44.8 9!, 45.2 22, 45.4 36, 42.8 44.4, 37.6 51, 31 56.6!, 24.4 51, 19.2 44.4, 16.8 36, 17.2 22')
@@ -356,75 +270,89 @@ def sickle():
     return a
 
 
+def relief(a,blur,high,sharp=70,gloss=.8,shadow=None,az=300,el=52,dark=.3):
+    """Makes what is drawn stand out: its own outline as a height, lit from the upper left, with a gleam and a shadow."""
+    i = a._id(); light=f'<feDistantLight azimuth="{az}" elevation="{el}"/>'
+    s=(f'<feGaussianBlur in="SourceAlpha" stdDeviation="{shadow[2]}"/><feOffset dx="{shadow[0]}" dy="{shadow[1]}"/><feColorMatrix values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 {shadow[3]} 0" result="sh"/>' if shadow else '')
+    a.defs.append(f'<filter id="{i}" x="-20%" y="-20%" width="140%" height="140%" color-interpolation-filters="sRGB">{s}'
+      f'<feGaussianBlur in="SourceAlpha" stdDeviation="{blur}" result="h"/>'
+      f'<feDiffuseLighting in="h" surfaceScale="{high}" diffuseConstant="{1/math.sin(math.radians(el)):.3f}" lighting-color="#fff" result="d">{light}</feDiffuseLighting>'
+      f'<feComposite in="SourceGraphic" in2="d" operator="arithmetic" k1="{1-dark}" k2="{dark}" k3="0" k4="0" result="lit"/>'
+      f'<feSpecularLighting in="h" surfaceScale="{high}" specularConstant="{gloss}" specularExponent="{sharp}" lighting-color="#fff6dc" result="s">{light}</feSpecularLighting>'
+      f'<feComposite in="lit" in2="s" operator="arithmetic" k1="0" k2="1" k3="1" k4="0"/><feComposite in2="SourceAlpha" operator="in" result="o"/>'
+      f'<feMerge>{"<feMergeNode in=%ssh%s/>"%(chr(34),chr(34)) if shadow else ""}<feMergeNode in="o"/></feMerge></filter>')
+    return f'filter="url(#{i})"'
+
+
+def hammered(a, seed, q, deep):
+    """The small dents of beaten metal."""
+    i = a._id()
+    a.defs.append(f'<filter id="{i}" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="{q}" numOctaves="3" seed="{seed}" result="n"/>'
+      f'<feColorMatrix in="n" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1.5 -.25" result="b"/><feDiffuseLighting in="b" surfaceScale="{deep}" diffuseConstant="1.15" lighting-color="#fff" result="d"><feDistantLight azimuth="300" elevation="60"/></feDiffuseLighting>'
+      f'<feComposite in="SourceGraphic" in2="d" operator="arithmetic" k1="1.05" k2="0" k3="0" k4="0"/><feComposite in2="SourceAlpha" operator="in"/></filter>')
+    return f'filter="url(#{i})"'
+
+
+def plate(a, outer, inner, s, field):
+    """A thick shield of beaten gold, and out of it swells its enamelled field. `s` is the scale of its measures."""
+    a.line(outer, 17 * s, INK)
+    # its side, seen on the right and below
+    for k in range(9):
+        a.fill(outer, '#2e1c06' if k < 5 else '#5d3c0e', f'transform="translate({(8-k)*1.5*s:.1f} {(8-k)*.9*s:.1f})" stroke="{INK if k == 0 else "none"}" stroke-width="{12*s}"')
+    a.group(relief(a, 3 * s, 4 * s, 40, .5, dark=.2)); a.group(hammered(a, 7, .045 / s, 1.5 * s))
+    a.fill(outer + inner, a.lin(60 * s, 20 * s, 440 * s, 470 * s, (0, '#d9a548'), (.35, '#c08a34'), (.7, '#94651c'), (1, '#6b430e')), 'fill-rule="evenodd"'); a.end(); a.end()
+    # the shadow of the swelling on the gold
+    a.group(a.clip(outer)); a.line(inner, 13 * s, '#1c0d00', a.blur(4 * s) + f' opacity=".85" transform="translate({4*s} {5*s})"'); a.end()
+    a.group(a.clip(inner)); field(a)
+    # the light on its near edge, the dark on its far one
+    a.line(inner, 44 * s, a.lin(200 * s, 200 * s, 430 * s, 440 * s, (0, '#000', 0), (.5, '#000', .38), (1, '#000', .7)), a.blur(9 * s))
+    a.line(inner, 26 * s, a.lin(90 * s, 40 * s, 330 * s, 330 * s, (0, '#fff', .62), (.45, '#fff', .3), (1, '#fff', 0)), a.blur(2.2 * s))
+    small = f'transform="translate({236*s} {215*s}) scale(.875) translate({-236*s} {-215*s})"'
+    a.line(inner, 5 * s, a.lin(80 * s, 40 * s, 300 * s, 250 * s, (0, '#fff', .75), (.5, '#fff', .35), (1, '#fff', 0)), small + ' ' + a.blur(3 * s))
+    a.end(); a.line(inner, 3.5 * s, '#2b1702')
+
+
+def picture(name):
+    """What is in one of mascots/ and the box it fills."""
+    svg = (MASCOTS / f'{name}.svg').read_text()
+    return re.search(r'<svg[^>]*>(.*)</svg>', re.sub(r'<!-- .*?-->', '', svg, flags=re.S), re.S)[1].strip(), [float(v) for v in re.search(r'viewBox="([^"]+)"', svg)[1].split()]
+
+
+def put(a, name, at, extra):
+    """One of mascots/ with its middle at a point, so many times its size."""
+    xml, b = picture(name)
+    a.add(f'<g {extra}><g transform="translate({at[0]} {at[1]}) scale({at[2]}) translate({-b[0]-b[2]/2:.2f} {-b[1]-b[3]/2:.2f})">{xml}</g></g>')
+
+
 def house_points():
-    a = Art(512, 512)
-    outer = smooth('6 8.4!, 18 4.2, 31 3, 45 4.2, 57 8.4!, 57.6 22, 55 36, 48 47.4, 39 54.6, 29.6 59.4!, 20 54.6, 12 47, 7.4 36, 6 22')
-    inner = smooth('9.6 11!, 19.6 7.4, 31 6.4, 43 7.2, 53 10.6!, 53.6 22, 51.2 34.4, 45.2 44.6, 37.6 51, 29.6 55!, 21.8 51, 15 44.4, 10.8 34.4, 9.6 22')
-    a.line(outer, 16)
-    a.fill(outer, a.lin(50, 30, 470, 440, (0, '#7a5312'), (.2, '#d9b04c'), (.42, '#fff2bb'), (.6, '#c8932c'), (.8, '#6d4708'), (1, '#c79a3e')))
-    a.line(inner, 9, '#3e2605')
-    a.group(a.clip(inner))
-    red = lambda x, y: a.rad(x, y, 230, (0, '#d81a1c'), (.6, '#a80408'), (1, '#6c0004'))
-    gold = lambda x, y: a.rad(x, y, 210, (0, '#ffe05a'), (.45, '#f9b40c'), (1, '#e47c00'))
-    for (x, y), c in (((0, 0), red(200, 100)), ((236, 0), gold(310, 90)), ((0, 224), gold(200, 250)), ((236, 224), red(290, 270))):
-        a.fill(f'M{x} {y}h280v300h-280Z', c)
-    a.fill('M236 0V480M0 224H512', '#000')
-    a.line('M236 0V480M0 224H512', 13, '#5a3404'); a.line('M234 0V480M0 222H512', 6, '#ffe38a')
-    a.fill('M60 60Q240 20 440 70L420 130Q240 70 84 140Z', '#fff', 'opacity=".2"')
-    a.fill(inner, a.lin(0, 260, 0, 450, (0, '#000', 0), (1, '#200', .35)))
-    a.end()
-    for x, y in ((7.8, 14), (55.2, 14), (29.6, 57.2), (31, 4.7)):
-        a.disc(x * K, y * K, 8, '#4a2d06'); a.disc(x * K - 1.5, y * K - 1.5, 5, '#ffeeb0')
-    return a
+    """Gryffindor's shield, for the house points."""
+    a=Art(512,512)
+    outer=smooth('6 8.4!, 18 4.2, 31 3, 45 4.2, 56.4 8.4!, 56.8 22, 54.2 36, 47.4 47, 38.6 54, 29.6 58.6!, 20 54, 12 46.6, 7.4 36, 6 22')
+    inner=smooth('9.8 11.2!, 19.6 7.8, 31 6.8, 42.6 7.6, 52 10.8!, 52.4 22, 50.2 34.2, 44.4 44, 37 50.2, 29.4 54!, 21.8 50.2, 15.2 44, 11 34.2, 9.8 22')
+    def field(a):
+        red=lambda x,y:a.rad(x,y,250,(0,'#cc1614'),(.5,'#a00407'),(1,'#540004')); gold=lambda x,y:a.rad(x,y,230,(0,'#ffcf2c'),(.45,'#f59a08'),(1,'#cc5a00'))
+        for (x,y),c in (((0,0),red(225,190)),((236,0),gold(300,130)),((0,224),gold(200,270)),((236,224),red(290,260))): a.fill(f'M{x} {y}h280v300h-280Z',c)
+        # the light down the gold, as the game's own has it
+        a.fill('M268 40Q300 20 340 40Q352 130 338 224H262Q276 130 268 40Z','#fff6c4',a.blur(9)+' opacity=".75"')
+        a.fill('M120 60Q170 40 224 40L226 90Q170 92 112 124Z','#ffb0a0',a.blur(8)+' opacity=".38"')
+        a.fill('M252 236H420Q400 270 330 268Q280 266 252 280Z','#ff9080',a.blur(8)+' opacity=".35"'); a.fill('M96 236H224V262Q150 262 100 290Z','#fff0a0',a.blur(8)+' opacity=".5"')
+        a.line('M236 0V480M0 224H512',3,'#3a0a00',a.blur(1.2)+' opacity=".7"'); a.line('M233.5 0V480M0 221.5H512',2,'#ffe9a8','opacity=".45"')
+    plate(a,outer,inner,1,field); return a
 
 
 def two_houses():
     """Gryffindor against Slytherin, behind the counter of a duel."""
-    a = Art(1024, 1024)
-    outer = smooth('21 26!, 42 19.6, 64 17.6, 86 19.6, 106.6 26!, 107 44, 104.6 64, 98 82, 84 99, 64 110!, 45 100, 30.4 82, 23.4 64, 21 44')
-    inner = smooth('28 31!, 45 25.8, 64 24.4, 83 25.8, 99.6 31!, 99.6 46, 97.6 62, 92 78, 80 92, 64 101.4!, 48.4 92, 36.6 78, 30.4 62, 28 46')
-    a.line(outer, 24)
-    a.fill(outer, a.lin(170, 140, 850, 860, (0, '#8a5f1a'), (.25, '#e4bf62'), (.45, '#fff0b8'), (.6, '#c39030'), (.85, '#6d460a'), (1, '#b98a34')))
-    a.line(inner, 14, '#3b2404')
-    a.group(a.clip(inner))
-    a.fill('M0 0H1024V1024H0Z', a.rad(420, 300, 460, (0, '#d42024'), (1, '#7c060a')))
-    cut = 'M280 670L840 220V1024H280Z'
-    a.fill(cut, a.rad(640, 660, 380, (0, '#3d9a1c'), (1, '#0f4c10')))
-    a.group('transform="translate(0 0)"')
-    a.group(a.clip('M0 0H870L280 655H0Z'))
-    # the mane, lock by lock from the back
-    red = a.lin(230, 260, 480, 600, (0, '#ffa62e'), (1, '#c44c08'))
-    for far, wide, step in ((25, 12, 0), (17.5, 11, 13)):
-        for k in range(9):
-            t = math.radians(-66 - k * 26 - step)
-            q = [(50 + r * math.cos(t - b), 48 + r * math.sin(t - b)) for r, b in ((3, 0), (far * .5, .02), (far * .82, .16), (far * 1.06, .42))]
-            lock = taper(', '.join(f'{x:.2f} {y:.2f}' for x, y in q), [wide, wide, wide * .6, .1])
-            a.line(lock, 11, '#5a1804'); a.fill(lock, red)
-    face = smooth('42 37, 50 34.4, 57 38, 62.6 40.4, 67 41.4, 69.4 43.2, 68.4 46.4, 65.6 48, 60 48.6, 57.4 50.6!, 60.4 53.6, 65.6 53.6!, 66 56.4, 63 59, 57 60.4, 48 59, 41 50')
-    a.line(face, 13, '#5a1804'); a.fill(face, a.lin(380, 300, 520, 480, (0, '#ffdc84'), (1, '#f0982c')))
-    a.fill(smooth('59 50.4!, 66 48.6!, 65.4 53.4!, 61 52.8'), '#5c0a08'); a.fill(smooth('60.6 51.4, 65 50.6, 70 51.4, 72.6 49.6!, 71.6 53.4, 67 53.6, 62 52.8'), '#e0303a')
-    a.fill(straight('66.8 47.4, 64 48.2, 65.6 51.2'), '#fff'); a.fill(straight('64.4 54, 62 53.8, 63.4 51.2'), '#fff')
-    a.fill(smooth('65.4 41.2, 69.2 42.8!, 68.6 45.4!, 66 44'), '#3a0c04')
-    a.fill(smooth('55.4 43.4!, 58 42, 60.8 44!, 58 44.8'), '#fff4c0'); a.disc(58.6 * K, 43.4 * K, 7, '#2a0800')
-    a.line(smooth('53.6 41.2, 57.4 40.4, 61.4 42.6', False), 9, '#7a2a04')
-    for t in ('62 45.6, 60 47', '49 41, 47.6 46', '52 54.6, 56 57'): a.line(smooth(t, False), 7, '#b05a10')
-    a.end(); a.end()
-    silver = a.lin(480, 500, 740, 740, (0, '#f2f7ee'), (1, '#8aa388'))
-    body = taper('76 65.6, 67 66.4, 59 71.4, 55.6 78.6, 59.6 85.6, 67.4 87.4, 74 90.6, 76 95.6', [8, 9.6, 10, 9.6, 8.4, 6.6, 4.2, .4])
-    jaw = smooth('78 69!, 84 72.6, 91 76!, 88.6 79, 82 78.6, 74 74.4, 71 69')
-    skull = smooth('70 61.6, 77 58.8, 84 60, 90 62.4, 95.6 66!, 95.4 69.4, 90 70.6, 84 70, 78 71.6!, 71.4 71')
-    for d in (body, jaw): a.line(d, 18, '#0a3208'); a.fill(d, silver)
-    a.fill(straight('78 70.6, 92 70, 87 75.4'), '#7c0c16')
-    a.line(smooth('82 73, 88 73.4, 93 72.4, 96 74.6', False), 8, '#e0283c'); a.line(smooth('93 72.4, 96.4 71.8', False), 6, '#e0283c')
-    a.line(skull, 18, '#0a3208'); a.fill(skull, silver)
-    for t in ('92.6 69.6, 89.6 70.4, 91.4 75.4', '86.4 69.8, 84 70.2, 85.4 73.4'): a.fill(straight(t), '#fff')
-    for x, y, u, v in ((69.6, 71, 68, 62.6), (63.4, 73.6, 58, 66.6), (60, 77.6, 51.6, 75.4), (60, 80.6, 52.6, 84), (63, 82.4, 59.6, 89)):
-        a.line(smooth(f'{x} {y}, {u} {v}', False), 7, '#5f7a5c')
-    a.fill(smooth('81.4 64!, 84.6 62.4, 88 65!, 84.6 66'), '#ffd23c'); a.line('M676 502L680 526', 8, '#1a0a00'); a.line(smooth('79 62.6, 84 61, 89.4 64', False), 8, '#29462a')
-    a.line('M280 670L840 220', 34, '#5a3806'); a.line('M280 670L840 220', 21, '#ffd766'); a.line('M278 664L836 215', 6, '#fff6cc')
-    a.fill('M230 250Q512 170 800 250L780 320Q512 240 250 330Z', '#fff', 'opacity=".18"')
-    a.end()
-    return a
+    a=Art(1024,1024)
+    outer=smooth('21 26!, 42 19.6, 64 17.6, 86 19.6, 105.4 26!, 105.8 44, 103.4 64, 97 81.6, 83.4 98, 64 109!, 45 99.4, 30.4 82, 23.4 64, 21 44')
+    inner=smooth('27.4 30.8!, 45 25.6, 64 24, 83 25.6, 98.8 30.8!, 98.8 46, 96.8 62, 91.2 77.8, 79.6 91.4, 64 100.6!, 48.4 91.6, 36.4 77.8, 30 62, 27.4 46')
+    cut='M255 690L850 212V1024H255Z'
+    def field(a):
+        a.fill('M0 0H1024V1024H0Z',a.rad(420,330,480,(0,'#c41a1a'),(.55,'#96060c'),(1,'#4c0004'))); a.fill(cut,a.rad(650,650,400,(0,'#358c18'),(.55,'#1c6410'),(1,'#062a08')))
+        a.fill('M250 250Q512 170 790 245L770 330Q512 236 270 350Z','#ffb4a8',a.blur(18)+' opacity=".38"')
+        a.group(a.clip('M0 0H1024V72L235 706L0 895Z')); put(a, 'lion', (438, 560, 3.1), relief(a, 5, 6, 60, .35, (-5, 9, 8, .7), dark=.25)); a.end()
+        a.group(a.clip('M1024 72L235 706L0 895V1024H1024Z')); put(a, 'snake', (618, 748, 2.75), relief(a, 5, 6, 60, .35, (-5, 9, 8, .7), dark=.25)); a.end()
+    plate(a,outer,inner,2,field)
+    a.group(a.clip(inner)); a.group(relief(a,5,9,50,.8,(-4,9,8,.75))); a.line('M235 706L870 196',26,'#efb93c'); a.end(); a.end(); return a
 
 
 def pentagon_box():
@@ -906,40 +834,13 @@ def cup():
 
 
 def hogwarts():
-    """The school's arms, the four beasts about the H, over its motto."""
-    a = Art(64 * K, 64 * K)
-    edge = smooth('19 8!, 25 9.4, 32 6.8!, 39 9.4, 45 8!, 46.6 14!, 44.6 18, 47.4 27, 47 35, 41 41.6, 32 46.6!, 23 41.6, 17 35, 16.6 27, 19.4 18, 17.4 14!')
-    a.line(edge, 30, '#2c1804'); a.line(edge, 20, '#f0c862'); a.line(edge, 7, '#8a5a14')
-    a.group(a.clip(edge))
-    for house, x, y in (('gryffindor', 0, 0), ('slytherin', 32, 0), ('hufflepuff', 0, 26), ('ravenclaw', 32, 26)):
-        animal, mid, deep, light = HOUSES[house]
-        mid = {'hufflepuff': '#f2b61c', 'ravenclaw': '#1e50c8', 'gryffindor': '#c81c22', 'slytherin': '#12803a'}[house]
-        deep = {'hufflepuff': '#b87808'}.get(house, deep)
-        a.add(f'<rect x="{x*K}" y="{y*K}" width="256" height="{208 if y == 0 else 240}" fill="{a.rad((x+17)*K if x == 0 else (x+14)*K, (y+16)*K, 170, (0, mid), (1, deep))}"/>')
-        s = .37
-        a.group(f'transform="translate({f((24.4 if x == 0 else 39.8)*K - 30.5*K*s)} {f((17.6 if y == 0 else 33.4)*K - 30.6*K*s)}) scale({s})"')
-        if house == 'hufflepuff': a.group('style="filter:none"')
-        animal(a)
-        if house == 'hufflepuff': a.end()
-        a.end()
-    a.line('M256 40V390M120 208H392', 13, '#5a3806'); a.line('M256 40V390M120 208H392', 7, '#f0c862'); a.end()
-    a.fill(smooth('26.6 20.4!, 32 19, 37.4 20.4!, 38 26, 36.6 30.4, 32 33.4!, 27.4 30.4, 26 26'), '#fbe9b4'); a.line(smooth('26.6 20.4!, 32 19, 37.4 20.4!, 38 26, 36.6 30.4, 32 33.4!, 27.4 30.4, 26 26'), 6, '#5a3806')
-    a.fill(lettered((28.4, 21.6, 35.6, 30), 'H', 'Cinzel-Bold', 0), '#1a1410')
-    # the scroll, the motto along it
-    c = [(3.6 + 56.8 * i / 40, 32 + 24.4 * (1 - ((i - 20) / 20) ** 2) ** .8) for i in range(41)]
-    band = 'M' + 'L'.join(f'{f(x*K)} {f(y*K)}' for x, y in c)
-    a.line(band, 46, '#2c1804'); a.line(band, 34, '#f7ecca'); a.line(band, 34, '#caa868', 'stroke-dasharray="3 9" opacity=".18"')
-    for x in (3.6, 60.4): a.disc(x * K, 32 * K, 19, '#2c1804'); a.disc(x * K, 32 * K, 13, '#e2cd98')
-    motto = 'DRACO·DORMIENS·NVNQVAM·TITILLANDVS'
-    long = [0]
-    for p, q in zip(c, c[1:]): long.append(long[-1] + math.dist(p, q))
-    for i, ch in enumerate(motto):
-        s = long[-1] * (.06 + .88 * (i + .5) / len(motto)); j = next(j for j in range(1, 41) if long[j] >= s)
-        t = (s - long[j-1]) / (long[j] - long[j-1]); (x, y), (u, v) = c[j-1], c[j]
-        ang = math.degrees(math.atan2(v - y, u - x))
-        if ch == '·': a.disc((x + (u-x)*t) * K, (y + (v-y)*t) * K, 3, '#6a3c0c'); continue
-        w = .5 if ch == 'I' else .95
-        a.group(f'transform="translate({f((x+(u-x)*t)*K)} {f((y+(v-y)*t)*K)}) rotate({f(ang)})"'); a.fill(lettered((-w, -1.2, w, 1.2), ch, 'Cinzel-Bold', 0), '#6a3c0c'); a.end()
+    """The school's arms over its motto, with the lion of Gryffindor's shield."""
+    a = Art(512, 512)
+    a.defs.append('<filter id="under" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="1.5" stdDeviation="4" flood-color="#000" flood-opacity=".6"/></filter>')
+    before, after = picture('arms')[0].split('<!--LION-->')
+    a.group('transform="translate(3 13) scale(.7956)"')
+    a.add(before); a.group('filter="url(#under)"'); mascot(a, 'lion', 187, 85, 129, 146, ink=1.2); a.end(); a.add(after)
+    a.end()
     return a
 
 
