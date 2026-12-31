@@ -18,6 +18,8 @@
 #include "recomp/gen/recomp_types.h"
 #include "host.h"
 
+extern void sub_00043960_gen(void);
+
 enum {
     kSlots = 0x527EFC,      /* s16[3]: what B, Y and X do; -1 nothing */
     kBroomSlots = 0x527F02, /* the same while on the broom */
@@ -131,4 +133,22 @@ void hp2_spell_keys(void *gamepad)
         }
     }
     if (held >= 0) g->bAnalogButtons[held] = 255;
+}
+
+/* A new movement begins (skeleton, share of the blend each frame, ...). The last pose is kept and fades out from 1. When
+ * another movement began before that was over, the title turned the share round: 0.9 of the old pose became 0.1, and it
+ * was gone in a frame. So after a spell, which goes by way of the ready stance to standing, Harry jumped. Here his old
+ * pose goes on fading, or what he is seen doing by then is kept instead. */
+void sub_00043960(void)
+{
+    enum { kHarry = 0x530408, kSkeleton = 0xB8, kFlags = 0x1C, kBlending = 1, kShare = 0xA0 };
+    uint32_t harry = MEM32(kHarry), who = MEM32(g_esp + 0x14), skeleton = who ? MEM32(who + kSkeleton) : MEM32(g_esp + 4);
+    if (harry && skeleton && skeleton == MEM32(harry + kSkeleton) && MEM32(skeleton + kFlags) & kBlending) {
+        if (MEMF(skeleton + kShare) > 0.5f) {
+            MEMF(skeleton + kShare) = 1.0f - MEMF(skeleton + kShare);
+            if (MEMF(g_esp + 8) > 0.05f) MEMF(g_esp + 8) = 0.05f;  /* a quarter of a second, from a lunge to standing */
+        }
+        else MEM32(skeleton + kFlags) &= ~(uint32_t)kBlending;
+    }
+    sub_00043960_gen();
 }

@@ -803,6 +803,7 @@ void sub_0004E9B0(void)
 extern void sub_00028060_gen(void);
 extern void sub_00033060_gen(void);
 extern void sub_00033870_gen(void);
+extern void sub_00043960_gen(void);
 extern void sub_0004B090_gen(void);
 extern void sub_0004B290_gen(void);
 extern void sub_0004DCA0_gen(void);
@@ -812,6 +813,7 @@ extern void sub_000A98F0_gen(void);
 void sub_00028060(void) { sub_00028060_gen(); }  /* a camera made ready */
 void sub_00033060(void) { sub_00033060_gen(); }  /* a letter of a font */
 void sub_00033870(void) { sub_00033870_gen(); }  /* text draw */
+void sub_00043960(void) { sub_00043960_gen(); }  /* a new movement begins, blended from the last */
 void sub_0004B090(void) { sub_0004B090_gen(); }  /* loading picture */
 void sub_0004B290(void) { sub_0004B290_gen(); }  /* a frame of the level: load, run */
 void sub_0004DCA0(void) { sub_0004DCA0_gen(); }  /* the messages about saving */
