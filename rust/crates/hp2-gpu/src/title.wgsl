@@ -178,8 +178,11 @@ fn panes(i: Varying, t: vec3<f32>) -> vec3<f32> {
 fn solid(i: Varying) -> @location(0) vec4<f32> {
     let t = textureSample(tex, smp, i.uv);
     if (t.a < 0.4) { discard; }
+    // For title_rush.wgsl: how far ahead the car is, and 1 for all else
+    let far = max(dot(i.world - g.eye.xyz, g.forward.xyz), 0.0);
+    let ahead = select(1.0, far / (far + 8.0), m.kind.x > 0.5);
     return vec4<f32>(graded(misted(lit(i, t.rgb), i.world, false, i.clip.xy))
-        + misted(panes(i, t.rgb), i.world, true, i.clip.xy), 1.0);
+        + misted(panes(i, t.rgb), i.world, true, i.clip.xy), ahead);
 }
 
 @fragment

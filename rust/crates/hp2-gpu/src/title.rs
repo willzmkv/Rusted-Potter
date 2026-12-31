@@ -91,11 +91,93 @@ struct Set {
     model_group: wgpu::BindGroup,
 }
 
+/// What title_rush.wgsl is told.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct RushUniform {
+    car: [f32; 4],
+    view: [f32; 4],
+    much: [f32; 4],
+}
+
+/// The pass that smears what moves.
+struct Rush {
+    pipeline: wgpu::RenderPipeline,
+    uniform: wgpu::Buffer,
+    sampler: wgpu::Sampler,
+    /// Which way the view went at the last picture.
+    last: Option<V3>,
+}
+
+impl Rush {
+    fn new(device: &wgpu::Device) -> Self {
+        let shader = device.create_shader_module(wgpu::include_wgsl!("title_rush.wgsl"));
+        Self {
+            pipeline: device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("hp2-title-rush"),
+                layout: None,
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(COLOR.into())],
+                }),
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview: None,
+                cache: None,
+            }),
+            uniform: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("hp2-title-rush"),
+                size: std::mem::size_of::<RushUniform>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            sampler: device.create_sampler(&wgpu::SamplerDescriptor {
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                ..Default::default()
+            }),
+            last: None,
+        }
+    }
+
+    fn told(&mut self, camera: &Camera, aspect: f32, flight: &Flight, dt: f32) -> RushUniform {
+        let [right, up, forward] = camera.axes();
+        let (wide, tall) = camera.reach(aspect);
+        // Where a direction is on the screen
+        let on = |v: V3| {
+            let ahead = dot(v, forward).max(0.05);
+            [dot(v, right) / wide / ahead, dot(v, up) / tall / ahead]
+        };
+        let way = unit(Flight::curve(flight.along).1);
+        let go = mul(way, flight.speed * SHUTTER);
+        // How far what lay in the middle of the last picture has moved since
+        let turned = on(self.last.replace(forward).unwrap_or(forward))
+            .map(|v| if dt > 1e-4 { (v * SHUTTER / dt).clamp(-0.12, 0.12) } else { 0.0 });
+        let heading = on(way).map(|v| v.clamp(-0.9, 0.9));
+        RushUniform {
+            car: [dot(go, right) / wide, dot(go, up) / tall, dot(go, forward), dot(sub(flight.at(), camera.eye), forward)],
+            view: [turned[0], turned[1], heading[0], heading[1]],
+            much: [flight.jolt, flight.time, aspect, 0.0],
+        }
+    }
+}
+
 struct Target {
     size: (u32, u32),
     msaa: wgpu::TextureView,
     depth: wgpu::TextureView,
+    drawn: wgpu::TextureView,
     out: wgpu::TextureView,
+    rush: wgpu::BindGroup,
     /// The same, read as sRGB, which is what the menus take.
     shown: wgpu::TextureView,
     #[cfg(test)]
@@ -111,6 +193,7 @@ pub struct TitleScene {
     solid: wgpu::RenderPipeline,
     blend: wgpu::RenderPipeline,
     glow: wgpu::RenderPipeline,
+    rush: Rush,
     target: Option<Target>,
     flight: Flight,
     struck: Option<usize>,
@@ -370,15 +453,15 @@ impl<'a> Gpu<'a> {
                                 dst_factor: wgpu::BlendFactor::One,
                                 operation: wgpu::BlendOperation::Add,
                             },
-                            alpha: wgpu::BlendComponent {
-                                src_factor: wgpu::BlendFactor::Zero,
-                                dst_factor: wgpu::BlendFactor::One,
-                                operation: wgpu::BlendOperation::Add,
-                            },
+                            alpha: wgpu::BlendComponent::OVER,
                         }),
                         _ => None,
                     },
-                    write_mask: wgpu::ColorWrites::ALL,
+                    // The alpha tells the car from the rest, and is not for what lies over it
+                    write_mask: match ink {
+                        Some(Ink::Blend | Ink::Glow) => wgpu::ColorWrites::COLOR,
+                        _ => wgpu::ColorWrites::ALL,
+                    },
                 })],
             }),
             primitive: Default::default(),
@@ -442,6 +525,7 @@ impl TitleScene {
             solid: gpu.pipeline(&shader, "solid", Some(Ink::Solid)),
             blend: gpu.pipeline(&shader, "blend", Some(Ink::Blend)),
             glow: gpu.pipeline(&shader, "glow", Some(Ink::Glow)),
+            rush: Rush::new(device),
             target: None,
             flight: Flight::default(),
             struck: None,
@@ -457,8 +541,7 @@ impl TitleScene {
         let [right, _, _] = axes(EYE, LOOK);
         let going = dot(way, mul(from, 1.0 / far)) * self.flight.speed;
         let pace = 1.05 + (self.flight.speed / 34.0).min(1.5) * 0.45;
-        // The laps keep some 12 metres off, where this is next to nothing
-        let rush = 1.0 / (1.0 + (far / 4.5).powi(4));
+        let rush = self.flight.rush();
         let near = 1.0 / (1.0 + (far / 17.0).powf(1.7));
         (near, dot(from, right) / far, pace / (1.0 + going * (2.0 + 8.0 * rush) / 343.0), rush)
     }
@@ -491,13 +574,15 @@ impl TitleScene {
         let size = (size.0.max(1), size.1.max(1));
         let resized = self.target.as_ref().is_none_or(|t| t.size != size);
         if resized {
-            self.target = Some(Target::new(device, size));
+            self.target = Some(Target::new(device, size, &self.rush));
         }
         let Some(target) = &self.target else { return false };
         self.flight.step(dt.clamp(0.0, 0.1));
 
         let aspect = size.0 as f32 / size.1 as f32;
-        let camera = Camera::at(self.flight.time, aspect);
+        let camera = Camera::at(&self.flight, aspect);
+        let told = self.rush.told(&camera, aspect, &self.flight, dt);
+        queue.write_buffer(&self.rush.uniform, 0, bytemuck::bytes_of(&told));
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&camera.globals(aspect, &self.flight)));
         let car = ModelUniform { turn: self.flight.pose(), kind: [1.0, 0.4, 0.0, 0.0] };
         queue.write_buffer(&self.car.model, 0, bytemuck::bytes_of(&car));
@@ -506,7 +591,7 @@ impl TitleScene {
             label: Some("hp2-title"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: &target.msaa,
-                resolve_target: Some(&target.out),
+                resolve_target: Some(&target.drawn),
                 ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Discard },
             })],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
@@ -533,12 +618,26 @@ impl TitleScene {
                 }
             }
         }
+        drop(pass);
+
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("hp2-title-rush"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &target.out,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+            })],
+            ..Default::default()
+        });
+        pass.set_pipeline(&self.rush.pipeline);
+        pass.set_bind_group(0, &target.rush, &[]);
+        pass.draw(0..3, 0..1);
         resized
     }
 }
 
 impl Target {
-    fn new(device: &wgpu::Device, size: (u32, u32)) -> Self {
+    fn new(device: &wgpu::Device, size: (u32, u32), rush: &Rush) -> Self {
         let texture = |format, sample_count, usage| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("hp2-title-target"),
@@ -553,11 +652,22 @@ impl Target {
         };
         let view = |t: &wgpu::Texture| t.create_view(&Default::default());
         let picture = texture(COLOR, 1, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC);
+        let drawn = view(&texture(COLOR, 1, wgpu::TextureUsages::TEXTURE_BINDING));
         Self {
             size,
             msaa: view(&texture(COLOR, SAMPLES, wgpu::TextureUsages::empty())),
             depth: view(&texture(DEPTH, SAMPLES, wgpu::TextureUsages::empty())),
             out: view(&picture),
+            rush: device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("hp2-title-rush"),
+                layout: &rush.pipeline.get_bind_group_layout(0),
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: rush.uniform.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&drawn) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&rush.sampler) },
+                ],
+            }),
+            drawn,
             shown: picture.create_view(&wgpu::TextureViewDescriptor {
                 format: Some(wgpu::TextureFormat::Rgba8UnormSrgb),
                 usage: Some(wgpu::TextureUsages::TEXTURE_BINDING),
@@ -572,7 +682,13 @@ impl Target {
 struct Camera {
     eye: V3,
     look: V3,
+    /// Tilted to the side by this much, and seeing this much more than it does at rest.
+    roll: f32,
+    wider: f32,
 }
+
+/// How long the title's shutter is open, in seconds.
+const SHUTTER: f32 = 1.0 / 60.0;
 
 /// Half the field of view's height, as a slope.
 const VIEW: f32 = 0.42;
@@ -588,7 +704,8 @@ fn axes(eye: V3, look: V3) -> [V3; 3] {
 }
 
 impl Camera {
-    fn at(time: f32, aspect: f32) -> Self {
+    fn at(flight: &Flight, aspect: f32) -> Self {
+        let time = flight.time;
         #[cfg(test)]
         if let Some(c) = tests::camera() {
             return c;
@@ -596,19 +713,38 @@ impl Camera {
         let sway = |rate: f32, by: f32| (time * rate).sin() * by;
         // A narrow window has no room for the hills: turn to the castle.
         let narrow = (16.0 / 9.0 - aspect).clamp(0.0, 0.5) * -46.0;
+        let eye = add(EYE, [0.0, sway(0.23, 0.35), sway(0.11, 1.2)]);
+        let look = add(LOOK, [0.0, sway(0.17, 0.8), narrow + sway(0.07, 3.0)]);
+        // The car going by shakes it, and it is drawn after the car
+        let shake = |a: f32, b: f32| (sway(a, 0.6) + sway(b, 0.4)) * flight.jolt * flight.jolt;
+        let [right, up, forward] = axes(eye, look);
+        let turn = add(mul(right, flight.drawn + 0.016 * shake(61.0, 97.0)), mul(up, 0.022 * shake(73.0, 113.0)));
         Self {
-            eye: add(EYE, [0.0, sway(0.23, 0.35), sway(0.11, 1.2)]),
-            look: add(LOOK, [0.0, sway(0.17, 0.8), narrow + sway(0.07, 3.0)]),
+            eye,
+            look: add(eye, mul(add(forward, turn), 260.0)),
+            roll: 0.02 * shake(47.0, 83.0) - flight.drawn * 0.35,
+            wider: 1.0 + 0.12 * flight.jolt,
         }
+    }
+
+    fn axes(&self) -> [V3; 3] {
+        let [right, up, forward] = axes(self.eye, self.look);
+        let (s, c) = self.roll.sin_cos();
+        [add(mul(right, c), mul(up, s)), sub(mul(up, c), mul(right, s)), forward]
+    }
+
+    /// Half the width and height of what is seen one metre ahead. A wide window sees more to the sides; a narrow one keeps
+    /// the width of 4:3.
+    fn reach(&self, aspect: f32) -> (f32, f32) {
+        let tall = VIEW * self.wider * (4.0 / 3.0 / aspect).max(1.0);
+        (tall * aspect, tall)
     }
 
     fn globals(&self, aspect: f32, flight: &Flight) -> Globals {
         const NEAR: f32 = 0.5;
         const FAR: f32 = 3000.0;
-        let [right, up, forward] = axes(self.eye, self.look);
-        // A wide window sees more to the sides; a narrow one keeps the width of 4:3.
-        let tall = VIEW * (4.0 / 3.0 / aspect).max(1.0);
-        let wide = tall * aspect;
+        let [right, up, forward] = self.axes();
+        let (wide, tall) = self.reach(aspect);
         let depth = FAR / (FAR - NEAR);
         let mut view_proj = [[0.0; 4]; 4];
         for i in 0..3 {
@@ -666,6 +802,9 @@ struct Flight {
     along: f32,
     speed: f32,
     bank: f32,
+    /// What is left of its nearly hitting the camera, 0 to 1, and how far that has drawn the view to the side.
+    jolt: f32,
+    drawn: f32,
 }
 
 const POINTS: usize = 10;
@@ -796,7 +935,7 @@ fn chance(n: usize) -> f32 {
 
 impl Default for Flight {
     fn default() -> Self {
-        Self { time: 0.0, along: 0.0, speed: 9.0, bank: 0.0 }
+        Self { time: 0.0, along: 0.0, speed: 13.0, bank: 0.0, jolt: 0.0, drawn: 0.0 }
     }
 }
 
@@ -833,7 +972,7 @@ impl Flight {
     fn speed(at: V3, along: f32) -> f32 {
         let (ahead, out) = Self::seen(at);
         // It comes in beside the camera at ease, then dives for the castle, and has calmed down by the first lap
-        let entry = (9.0 + 2.0 * along).min(10.0 * (ENTRY.len() as f32 - 4.0 - along));
+        let entry = (13.0 + 2.5 * along).min(10.0 * (ENTRY.len() as f32 - 4.0 - along));
         let out = if along < 4.0 { 0.0 } else { out };
         ((4.0 + ahead * 0.17).min(34.0) + out * 48.0).max(entry)
     }
@@ -873,6 +1012,18 @@ impl Flight {
         let (now, next) = (unit(way), unit(Self::curve(self.along + 14.0 / pace).1));
         let turning = now[2] * next[0] - now[0] * next[2];
         self.bank += ((turning * 1.6).clamp(-0.7, 0.7) - self.bank) * (1.0 - (-dt * 2.0).exp());
+
+        let rush = self.rush();
+        self.jolt = (self.jolt * (-dt * 2.4).exp()).max(rush);
+        let from = sub(self.at(), EYE);
+        let side = dot(from, axes(EYE, LOOK)[0]) / dot(from, from).sqrt().max(1.0);
+        self.drawn += (side * rush * 0.13 - self.drawn) * (1.0 - (-dt * 7.0).exp());
+    }
+
+    /// How nearly it runs the camera over, 0 to 1. The laps keep some 12 metres off, where this is next to nothing.
+    fn rush(&self) -> f32 {
+        let from = sub(self.at(), EYE);
+        1.0 / (1.0 + (dot(from, from) / 4.5f32.powi(2)).powi(2))
     }
 
     fn at(&self) -> V3 {
@@ -973,7 +1124,7 @@ mod tests {
     /// `HP2_TITLE_CAMERA=x,y,z,x,y,z`: another eye and point looked at, to find a view.
     pub fn camera() -> Option<Camera> {
         let n = numbers("HP2_TITLE_CAMERA").filter(|n| n.len() == 6)?;
-        Some(Camera { eye: [n[0], n[1], n[2]], look: [n[3], n[4], n[5]] })
+        Some(Camera { eye: [n[0], n[1], n[2]], look: [n[3], n[4], n[5]], roll: 0.0, wider: 1.0 })
     }
 
     /// Draws the title to `HP2_TITLE_SHOTS`/`HP2_TITLE_NAME`_N.ppm, one for each second in `HP2_TITLE_AT`, at
@@ -991,11 +1142,14 @@ mod tests {
         let mut scene = TitleScene::load(&device, &queue, &game).unwrap();
         let stride = (size.0 * 4).div_ceil(256) * 256;
         for (i, at) in numbers("HP2_TITLE_AT").unwrap_or(vec![0.0]).into_iter().enumerate() {
-            while scene.flight.time + 0.05 < at {
-                scene.flight.step(0.05);
+            while scene.flight.time + 0.03 < at {
+                scene.flight.step(0.01);
             }
             let mut encoder = device.create_command_encoder(&Default::default());
-            scene.render(&device, &queue, &mut encoder, size, 0.02);
+            // Two, for what has moved in between
+            scene.render(&device, &queue, &mut encoder, size, 0.0);
+            queue.submit([std::mem::replace(&mut encoder, device.create_command_encoder(&Default::default())).finish()]);
+            scene.render(&device, &queue, &mut encoder, size, 1.0 / 60.0);
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: None,
                 size: (stride * size.1) as u64,
