@@ -85,6 +85,7 @@ pub struct WgpuRenderer {
     pub device: Arc<wgpu::Device>,
     pub queue: Arc<wgpu::Queue>,
     pub config: wgpu::SurfaceConfiguration,
+    has_mailbox: bool,
     fb_texture: wgpu::Texture,
     fb_width: u32,
     fb_height: u32,
@@ -157,11 +158,8 @@ impl WgpuRenderer {
             .copied()
             .find(|m| *m == wgpu::CompositeAlphaMode::Opaque)
             .unwrap_or(caps.alpha_modes[0]);
-        let present_mode = if settings.vsync {
-            wgpu::PresentMode::AutoVsync
-        } else {
-            wgpu::PresentMode::AutoNoVsync
-        };
+        let has_mailbox = caps.present_modes.contains(&wgpu::PresentMode::Mailbox);
+        let (present_mode, desired_maximum_frame_latency) = present(settings.vsync, has_mailbox);
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
@@ -170,7 +168,7 @@ impl WgpuRenderer {
             present_mode,
             alpha_mode,
             view_formats: vec![],
-            desired_maximum_frame_latency: 2,
+            desired_maximum_frame_latency,
         };
         surface.configure(&device, &config);
 
@@ -298,6 +296,7 @@ impl WgpuRenderer {
         }
 
         Ok(Self {
+            has_mailbox,
             tick: 0,
             instance,
             surface,
@@ -351,14 +350,16 @@ impl WgpuRenderer {
         }));
     }
 
+    /// Whether showing a picture waits for the screen, so that the window loop needs no clock of its own.
+    pub fn waits_for_screen(&self) -> bool {
+        self.config.present_mode == wgpu::PresentMode::AutoVsync
+    }
+
     pub fn set_vsync(&mut self, vsync: bool) {
-        let mode = if vsync {
-            wgpu::PresentMode::AutoVsync
-        } else {
-            wgpu::PresentMode::AutoNoVsync
-        };
+        let (mode, latency) = present(vsync, self.has_mailbox);
         if self.config.present_mode != mode {
             self.config.present_mode = mode;
+            self.config.desired_maximum_frame_latency = latency;
             self.surface.configure(&self.device, &self.config);
         }
     }
@@ -524,6 +525,17 @@ impl WgpuRenderer {
         self.queue.submit(std::iter::once(encoder.finish()));
         output.present();
         Ok(())
+    }
+}
+
+/// How pictures reach the screen, and how many may be on their way. While `get_current_texture` waits for a free one it
+/// holds a lock that every `submit` needs (wgpu 24): the game itself then waited for the screen, once per submission.
+/// Mailbox shows whole pictures like vertical sync, and with images to spare neither it nor no sync has to wait.
+fn present(vsync: bool, has_mailbox: bool) -> (wgpu::PresentMode, u32) {
+    match (vsync, has_mailbox) {
+        (true, true) => (wgpu::PresentMode::Mailbox, 4),
+        (true, false) => (wgpu::PresentMode::AutoVsync, 2),
+        (false, _) => (wgpu::PresentMode::AutoNoVsync, 4),
     }
 }
 

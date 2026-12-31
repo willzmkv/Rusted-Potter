@@ -1372,7 +1372,7 @@ impl ApplicationHandler for App {
                     // Never above 144 pictures a second, nor above what the screen shows. Vertical sync waits by itself up
                     // to there, and a sleep beside it would miss every other turn of the screen
                     let screen = window.current_monitor().and_then(|m| m.refresh_rate_millihertz()).unwrap_or(self.settings.frame_rate * 1000);
-                    if !self.settings.vsync || screen > 145_000 {
+                    if !renderer.waits_for_screen() || screen > 145_000 {
                         let period = Duration::from_secs_f64(1000.0 / screen.clamp(60_000, 144_000) as f64);
                         // From the last turn's time, not from now: a turn that came late is made up for by the next
                         let done = Instant::now();
