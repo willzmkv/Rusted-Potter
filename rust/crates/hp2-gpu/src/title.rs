@@ -657,7 +657,6 @@ fn lightning(time: f32) -> (f32, f32) {
 }
 
 /// The car's way: a curve through points that go on being made, lap after lap, no two laps the same.
-#[derive(Default)]
 struct Flight {
     time: f32,
     /// How far along: the whole part counts points.
@@ -667,6 +666,10 @@ struct Flight {
 }
 
 const POINTS: usize = 10;
+/// How fast the car may turn, in radians a second.
+const SWING: f32 = 0.6;
+/// How far to the side the picture reaches at one metre ahead, on a 21:9 screen.
+const WIDEST: f32 = 1.0;
 
 /// The laps to choose from, in metres from the eye: ahead, to the right, up. Each comes in low past the camera's left
 /// and leaves by the right, as the next one needs.
@@ -763,6 +766,21 @@ const LAPS: [[V3; POINTS]; 7] = [
         [46.0, -8.0, 4.0],
     ],
 ];
+/// The way in, before the first lap, as the laps are given: from behind on the right, close by the camera as if one flew
+/// beside it, down over the lake with the nose to the castle, then round to the left to where a lap begins.
+const ENTRY: [V3; 11] = [
+    [-26.0, 8.5, 1.6],
+    [-14.0, 4.4, 0.8],
+    [-4.0, 1.9, 0.1],
+    [6.0, 1.5, -0.3],
+    [18.0, 4.0, -1.4],
+    [44.0, 9.0, -4.4],
+    [82.0, 14.0, -4.0],
+    [112.0, -6.0, 3.0],
+    [106.0, -44.0, 10.0],
+    [72.0, -58.0, 8.0],
+    [36.0, -44.0, 2.0],
+];
 /// How many of them go far, the first ones.
 const FAR_LAPS: usize = 4;
 
@@ -773,9 +791,21 @@ fn chance(n: usize) -> f32 {
     ((x ^ (x >> 13)) & 0xFFFF) as f32 / 65535.0
 }
 
+impl Default for Flight {
+    fn default() -> Self {
+        Self { time: 0.0, along: 0.0, speed: 9.0, bank: 0.0 }
+    }
+}
+
 impl Flight {
     /// The curve's points, without end: one lap after another, each a little off its plan.
     fn point(n: usize) -> V3 {
+        let [right, _, forward] = axes(EYE, [LOOK[0], EYE[1], LOOK[2]]);
+        let place = |ahead, side, high| add(add(EYE, add(mul(forward, ahead), mul(right, side))), [0.0, high, 0.0]);
+        let Some(n) = n.checked_sub(ENTRY.len()) else {
+            let [ahead, side, high] = ENTRY[n];
+            return place(ahead, side, high);
+        };
         let (lap, i) = (n / POINTS, n % POINTS);
         // One close by, one far off, and none of either twice running
         let pick = |lap: usize| match lap / 2 {
@@ -785,22 +815,28 @@ impl Flight {
         let off = |k: usize| (chance(n * 3 + k) - 0.5) * 2.0;
         let [ahead, side, high] = LAPS[pick(lap)][i];
         let loose = if (3..9).contains(&i) { ahead.abs() * 0.05 } else { 0.4 };
+        place(ahead + off(0) * loose, side + off(1) * loose, high + off(2) * loose * 0.4)
+    }
+
+    /// How far ahead of the eye, and how far out of the picture: 0 in it, 1 well outside.
+    fn seen(at: V3) -> (f32, f32) {
+        let from = sub(at, EYE);
         let [right, _, forward] = axes(EYE, [LOOK[0], EYE[1], LOOK[2]]);
-        let flat = add(mul(forward, ahead + off(0) * loose), mul(right, side + off(1) * loose));
-        add(add(EYE, flat), [0.0, high + off(2) * loose * 0.4, 0.0])
+        let (ahead, side) = (dot(from, forward).max(0.0), dot(from, right).abs());
+        (ahead, ((side - ahead * WIDEST - 2.0) / 10.0).clamp(0.0, 1.0))
     }
 
     /// Slow by the camera, where it is to be seen, and fast where it is small or out of the picture.
-    fn speed(at: V3) -> f32 {
-        let from = sub(at, EYE);
-        let [right, _, forward] = axes(EYE, [LOOK[0], EYE[1], LOOK[2]]);
-        let (ahead, side) = (dot(from, forward), dot(from, right).abs());
-        let seen = (4.0 + ahead.max(0.0) * 0.17).min(34.0);
-        let out = ((side - ahead.max(0.0) * 0.78 - 2.0) / 10.0).clamp(0.0, 1.0);
-        seen + out * 48.0
+    fn speed(at: V3, along: f32) -> f32 {
+        let (ahead, out) = Self::seen(at);
+        // It comes in beside the camera at ease, then dives for the castle, and has calmed down by the first lap
+        let entry = (9.0 + 2.0 * along).min(10.0 * (ENTRY.len() as f32 - 4.0 - along));
+        let out = if along < 4.0 { 0.0 } else { out };
+        ((4.0 + ahead * 0.17).min(34.0) + out * 48.0).max(entry)
     }
 
-    /// Where the curve is at `along`, and which way it goes there.
+    /// Where the curve is at `along`, and which way it goes there. It passes near its points, not through them, and so
+    /// never bends all of a sudden (a uniform cubic B-spline).
     fn curve(along: f32) -> (V3, V3) {
         let n = along as usize;
         let t = along - n as f32;
@@ -808,8 +844,8 @@ impl Flight {
         let (mut at, mut way) = ([0.0; 3], [0.0; 3]);
         for i in 0..3 {
             let [a, b, c, d] = p.map(|v| v[i]);
-            let (k1, k2, k3) = ((c - a) * 0.5, a - 2.5 * b + 2.0 * c - 0.5 * d, 1.5 * (b - c) + 0.5 * (d - a));
-            at[i] = b + t * (k1 + t * (k2 + t * k3));
+            let (k1, k2, k3) = ((c - a) / 2.0, (a + c) / 2.0 - b, (d - a) / 6.0 + (b - c) / 2.0);
+            at[i] = (a + 4.0 * b + c) / 6.0 + t * (k1 + t * (k2 + t * k3));
             way[i] = k1 + t * (2.0 * k2 + t * 3.0 * k3);
         }
         (at, way)
@@ -819,7 +855,16 @@ impl Flight {
         self.time += dt;
         let (at, way) = Self::curve(self.along);
         let pace = dot(way, way).sqrt().max(1.0);
-        self.speed += (Self::speed(at) - self.speed) * (1.0 - (-dt * 2.2).exp());
+        // No faster than the turns within the next second allow, which nobody sees outside the picture
+        let gentle = (0..6).map(|i| {
+            let along = self.along + i as f32 * self.speed * 0.2 / pace;
+            let ((at, a), (_, b)) = (Self::curve(along), Self::curve(along + 0.02));
+            let turned = cross(unit(a), unit(b));
+            let bend = dot(turned, turned).sqrt() / (0.02 * dot(a, a).sqrt().max(1.0));
+            SWING * (1.0 + 2.0 * Self::seen(at).1) / bend.max(1e-3)
+        });
+        let wanted = gentle.fold(Self::speed(at, self.along), f32::min);
+        self.speed += (wanted - self.speed) * (1.0 - (-dt * 2.2).exp());
         self.along += self.speed * dt / pace;
         // Leaning into the turn ahead
         let (now, next) = (unit(way), unit(Self::curve(self.along + 14.0 / pace).1));
@@ -888,8 +933,38 @@ mod tests {
         println!("{gaps:.1?}");
         println!("close {:.0} % of the time", close as f32 / 360.0);
         assert!(close > 60 * 600 / 3, "close by for {close} of 36000 pictures");
-        assert!(longest < 7.0, "out of the picture for {longest} s");
-        assert!(f.along > 40.0 && near > 2.0 && far > 300.0, "{} {near} {far}", f.along);
+        assert!(longest < 9.0, "out of the picture for {longest} s");
+        assert!(f.along > 40.0 && near > 1.4 && far > 300.0, "{} {near} {far}", f.along);
+    }
+
+    /// How fast the nose swings, in radians a second, and how suddenly that changes.
+    #[test]
+    fn the_car_turns_gently() {
+        let mut f = Flight::default();
+        let nose = |f: &Flight| mul(f.pose()[2][..3].try_into().unwrap(), -1.0);
+        let (dt, mut last, mut rate) = (1.0 / 60.0, nose(&f), None::<V3>);
+        let (mut swing, mut jerk) = (Vec::new(), Vec::new());
+        for _ in 0..60 * 600 {
+            f.step(dt);
+            let now = nose(&f);
+            let turn = mul(cross(last, now), 1.0 / dt);
+            let seen = Flight::seen(f.at()).1 == 0.0;
+            if seen {
+                swing.push(dot(turn, turn).sqrt());
+            }
+            if let Some(before) = rate.replace(turn) {
+                let change = mul(sub(turn, before), 1.0 / dt);
+                if seen {
+                    jerk.push(dot(change, change).sqrt());
+                }
+            }
+            last = now;
+        }
+        for v in [&mut swing, &mut jerk] {
+            v.sort_by(f32::total_cmp);
+            println!("half {:.2}, 99 % {:.2}, most {:.2}", v[v.len() / 2], v[v.len() * 99 / 100], v[v.len() - 1]);
+        }
+        assert!(swing[swing.len() - 1] < 1.0 && jerk[jerk.len() - 1] < 2.5);
     }
 
     /// `HP2_TITLE_CAMERA=x,y,z,x,y,z`: another eye and point looked at, to find a view.
