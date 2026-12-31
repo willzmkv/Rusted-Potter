@@ -9,7 +9,7 @@ struct Rush {
 @group(0) @binding(1) var picture: texture_2d<f32>;
 @group(0) @binding(2) var smp: sampler;
 
-const STEPS: i32 = 10;
+const STEPS: i32 = 20;
 
 struct Varying { @builtin(position) clip: vec4<f32>, @location(0) at: vec2<f32> };
 
@@ -65,7 +65,7 @@ fn fs(i: Varying) -> @location(0) vec4<f32> {
 
     // Beside the car its smear reaches here from the nearest part of it on the way
     var nearest = here.a;
-    if (!is_car(nearest) && r.car.w > 0.0) {
+    if (!is_car(nearest)) {
         let guess = way(i.at, r.car.w);
         for (var k = 0; k < STEPS; k++) {
             nearest = min(nearest, seen(i.at + guess * ((f32(k) + 0.5 + jitter) / f32(STEPS) - 0.5)).a);
