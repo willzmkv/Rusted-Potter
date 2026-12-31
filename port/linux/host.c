@@ -102,6 +102,23 @@ void sub_000A98F0(void)
         MEMF(out) = 320.0f + (MEMF(out) + half - 320.0f) * hp2_aspect() * 0.75f - half;
 }
 
+/* a model put on a page of the inventory (out, x, y, z, ...). Spells, things and quests stand in the very plane of the
+ * paper, and the chosen one turns about its middle: half of it went through the page. They stand clear of it now, by
+ * half their width; the shades under them and the star about the chosen one stay on it. */
+extern void sub_000A9630_gen(void);
+void sub_000A9630(void)
+{
+    uint32_t from = MEM32(g_esp);
+    if (from == 0x000A549Fu || from == 0x000A5618u || from == 0x000A6E3Bu) {
+        /* nearer the camera, which looks at (0, 2.65) from 7.7 away, and as much nearer its axis: the same on the screen */
+        const float nearer = 0.45f, k = 1.0f - nearer / 7.7f;
+        MEMF(g_esp + 8) *= k;
+        MEMF(g_esp + 12) = 2.65f + (MEMF(g_esp + 12) - 2.65f) * k;
+        MEMF(g_esp + 16) -= nearer;
+    }
+    sub_000A9630_gen();
+}
+
 /* Harry's update, once a frame while the game itself runs */
 extern void sub_00053710_gen(void);
 void sub_00053710(void)
