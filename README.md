@@ -30,7 +30,7 @@ C and compiled (static recompilation), and a host written in Rust stands in for 
 sound, pads and menus.
 
 It is a fork of [Barthes-Recompiled/HP2-Recompiled](https://github.com/Barthes-Recompiled/HP2-Recompiled), the Windows
-port, which is itself built on [MiddleDucky's port](#thank-you-middleducky). **On Windows, use theirs:** its launcher
+port, which is itself built on [MiddleDucky's port](https://github.com/MiddleDucky/HP-COS-Xbox-Recomp). **On Windows, use theirs:** its launcher
 and releases install that project, not this one.
 
 > [!IMPORTANT]
@@ -238,16 +238,6 @@ This fork is made in free time. If it brought you good memories, you can support
 
 ---
 
-## Thank you, MiddleDucky
-
-The Windows port this fork starts from exists only because of **[MiddleDucky](https://github.com/MiddleDucky)**, who
-made the port itself: the recompilation, the renderer work, the launcher, and every fix and option in
-[HP-COS-Xbox-Recomp](https://github.com/MiddleDucky/HP-COS-Xbox-Recomp). Everything here is built on that work,
-and each upstream release (v0.2.0 most recently, with its open Hogwarts grounds and broom landing) is merged in
-with gratitude. Thank you, MiddleDucky, for bringing this game to the PC and for sharing it so generously. Barthes
-Recompiled's fork adds a few things on top (the PAL disc, settings pages inside the game, cutscene and logo skips, and
-soon Archipelago). If you enjoy this port, go and star MiddleDucky's repositories: it is their work you are playing.
-
 ## 💖 Credits and Licences
 
 The port's own code is MIT licensed, © 2026 MiddleDucky ([LICENSE](LICENSE)). The parts below keep their own
@@ -256,6 +246,8 @@ licences and copyright.
 * **Rusted Potter**, the Linux host in Rust, its menus, HUD and translation page: [willzmkv](https://github.com/willzmkv).
 * **[HP2-Recompiled](https://github.com/Barthes-Recompiled/HP2-Recompiled)** by Barthes Recompiled — the port this is a
   fork of: the PAL disc, the settings pages, and the cutscene and logo skips.
+* **[HP-COS-Xbox-Recomp](https://github.com/MiddleDucky/HP-COS-Xbox-Recomp)** by MiddleDucky — the first port, which both
+  are built on.
 * **xboxrecomp** — the static recompilation toolkit this port is built on (runtime, kernel layer, pipeline),
   MIT, by sp00nz. Its own readme: [README.xboxrecomp.md](README.xboxrecomp.md); licence
   [LICENSES/xboxrecomp-MIT.txt](LICENSES/xboxrecomp-MIT.txt); third-party parts (including LGPL code from xemu) in
