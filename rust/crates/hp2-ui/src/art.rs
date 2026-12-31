@@ -1,5 +1,5 @@
 //! Our own drawings in place of the game's flat pictures (counters, life bars, map marks), made by
-//! tools/icons after photos of the real things. The foes and people stay the game's, only sharper. Known by the hash
+//! tools/icons after photos of the real things, and the foes and people, painted after the game's. Known by the hash
 //! of the picture's bytes on the disc, as the
 //! renderer counts it (`hash_bytes` in hp2-gpu); a picture not listed here stays the game's.
 
@@ -98,23 +98,24 @@ const ART: &[(u64, &[u8])] = art! {
     "snitch" 0x8bbf8f87aafc59bc
     "star" 0x5812748daf082c85
     "tick" 0x5a3b0269f4ae2207
+    // foes and people, painted
+    "dumbledore" 0x1cf31f952250acab
+    "foe-aragog" 0xd74f825b1b9e062b
+    "foe-basilisk" 0x419d91f3cf759b2f
+    "foe-bookcase" 0xa945c412fc52bbae
+    "foe-bowtruckle" 0x2853f307e4090780
+    "foe-gargoyle" 0x26fe5792691e0c00
+    "foe-gnome" 0xf48f86a1ad152097
+    "foe-gytrash" 0x08246433d7b87e20
+    "foe-washer" 0x57ec1ad9c07d3e84
+    "foe-willow" 0xa1ce2c3fed014a8b
+    "hooch" 0xab2a12e3e4c7586a
+    "merlin" 0x473f8e0f7b280785
 };
 
-/// The game's own pictures of foes and people, made larger from the player's copy: hash, file, texture.
+/// The game's own pictures not redrawn yet, made larger from the player's copy: hash, file, texture.
 const RESTORED: &[(u64, &str, &str)] = &[
-    (0x473f8e0f7b280785, "panel.geo", "wizard"),
     (0xad94306c66ee6f1b, "invent.geo", "harry_mapicon_SG"),
-    (0xd74f825b1b9e062b, "AraArena.geo", "BossBar_Icon_Aragog"),
-    (0x26fe5792691e0c00, "Avivors.geo", "BossBar_Icon_Gargoyle"),
-    (0xf48f86a1ad152097, "Burrow.geo", "BossBar_Icon_Gnome"),
-    (0x57ec1ad9c07d3e84, "Burrow.geo", "BossBar_Icon_Washer"),
-    (0x419d91f3cf759b2f, "ChambOfS_Night.geo", "BossBar_Icon_Basilisk"),
-    (0xa945c412fc52bbae, "Library.geo", "BossBar_Icon_Bookcase"),
-    (0x08246433d7b87e20, "WImpArea.geo", "BossBar_Icon_Gytrash"),
-    (0x2853f307e4090780, "WImpArea.geo", "BossBar_Icon_Bowtruckle"),
-    (0xa1ce2c3fed014a8b, "Whomping.geo", "BossBar_Icon_Wwillow"),
-    (0x1cf31f952250acab, "inv_records.geo", "Dumbledore"),
-    (0xab2a12e3e4c7586a, "inv_records.geo", "Hooch"),
 ];
 
 /// Harry as a seeker goes into our medals, drawn from the game's model: the medal, the middle of its field and its
