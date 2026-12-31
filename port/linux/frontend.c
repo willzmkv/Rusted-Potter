@@ -37,6 +37,7 @@ extern void sub_0004EC10_gen(void);
 extern void sub_0004EFA0_gen(void);
 extern void sub_0004B090_gen(void);
 extern void sub_0004B290_gen(void);
+extern void sub_0004DCA0_gen(void);
 uint32_t xbox_HeapAlloc(uint32_t size, uint32_t alignment);
 
 extern volatile int32_t g_nv2a_hide_hud;  /* src/kernel/nv2a_pb_exec.c */
@@ -223,6 +224,20 @@ void sub_0004B090(void)
     MEMF(kLoadBar) += (width - MEMF(kLoadBar)) * MEMF(kLoadEase);
     hp2_loading(MEMF(kLoadBar) / full);
     g_esp += 4;
+}
+
+/* the messages about saving between the levels ("Would you like to save?"), which the game writes on black */
+void sub_0004DCA0(void)
+{
+    if (!hp2_setting(HP2_SET_NATIVE_MENU)) {
+        sub_0004DCA0_gen();
+        return;
+    }
+    hp2_page_begin(HP2_PAGE_NOTICE);
+    g_reading = 1;
+    sub_0004DCA0_gen();
+    g_reading = 0;
+    hp2_page_end(0);
 }
 
 /* One frame of the level's life (this = the level; its step at +0x20): 2 loads, 4 and 5 run the game, and the steps

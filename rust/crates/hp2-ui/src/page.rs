@@ -29,6 +29,8 @@ pub struct GamePage {
     back: String,
     /// The languages to choose from, by the game's numbers: the page is their flags, and `at` one of these.
     languages: Vec<usize>,
+    /// One of the game's messages about saving, between the levels: its answers are part of its text.
+    notice: bool,
 }
 
 /// What the menu sends to the page the game has up.
@@ -55,6 +57,20 @@ const BUTTONS: [char; 8] = ['Ⓐ', ' ', 'Ⓑ', ' ', ' ', ' ', ' ', ' '];
 
 fn tidy(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Text the game has in capitals, as a sentence.
+fn sentence(s: &str) -> String {
+    if s.chars().any(char::is_lowercase) {
+        return s.to_owned();
+    }
+    let mut start = true;
+    let mut out = String::new();
+    for c in s.chars() {
+        if start { out.extend(c.to_uppercase()) } else { out.extend(c.to_lowercase()) }
+        start = if c.is_alphanumeric() { false } else { start || ".?!".contains(c) };
+    }
+    out.replace("xbox", "Xbox").replace("potter", "Potter")
 }
 
 impl GamePage {
@@ -99,6 +115,25 @@ impl GamePage {
         whole.then_some(page)
     }
 
+    /// One of the messages about saving: lines in the middle of the screen, the answers behind their buttons' pictures.
+    pub fn notice(lines: &[PageLine]) -> Option<Self> {
+        let mut page = Self { title: "Save Game".into(), notice: true, ..Default::default() };
+        for line in lines.iter().flat_map(|l| l.text.split('\n')) {
+            let after = |button| line.split_once(button).map(|(_, does)| {
+                let does = tidy(does);
+                let verb = ["TO ", "PARA "].iter().find_map(|to| does.get(..to.len()).filter(|d| d.eq_ignore_ascii_case(to)).map(|_| &does[to.len()..]));
+                sentence(&verb.unwrap_or(&does).to_uppercase())
+            });
+            match (after('Ⓐ'), after('Ⓑ')) {
+                (Some(does), _) => page.accept = does,
+                (_, Some(does)) => page.back = does,
+                _ => page.message = tidy(&format!("{} {line}", page.message)),
+            }
+        }
+        page.message = sentence(&page.message);
+        page.asks().then_some(page)
+    }
+
     /// The page of the languages, which the game draws as a picture.
     pub fn flags(languages: Vec<usize>, at: usize) -> Self {
         Self { title: "Language Selection".into(), at: at.min(languages.len().saturating_sub(1)), languages, ..Default::default() }
@@ -120,6 +155,7 @@ impl GamePage {
 const WORDS: &[(&str, &str, &str)] = &[
     ("New Game", "New Game", "Novo jogo"),
     ("Continue", "Continue", "Continuar"),
+    ("Save Game", "Save game", "Salvar jogo"),
     ("Options", "Game Options", "Opções do jogo"),
     ("Select", "Select", "Selecionar"),
     ("Exit", "Back", "Voltar"),
@@ -263,7 +299,7 @@ impl MenuState {
             _ => false,
         };
         if !same {
-            self.answer_yes = false;
+            self.answer_yes = page.as_ref().is_some_and(|p| p.notice); // nothing is lost by saving
             self.asked_row = None;
             self.focused_at = self.now;
         } else if self.game_page.as_ref().map(|p| p.at) != page.as_ref().map(|p| p.at) {
@@ -319,7 +355,7 @@ impl MenuState {
         let Some(page) = self.game_page.clone() else { return };
         let p = ui.painter().clone();
         // Where the player came from, under the logo
-        let from = self.came_from.map(|c| entry_label(Entry::Game(c), l).to_owned()).unwrap_or_else(|| word(&page.title, l));
+        let from = self.came_from.filter(|_| !page.notice).map(|c| entry_label(Entry::Game(c), l).to_owned()).unwrap_or_else(|| word(&page.title, l));
         let mark = Rect::from_min_size(pos2(column.left() + 22.0, column.top() + 318.0), vec2(column.width() - 44.0, 48.0));
         for y in [mark.top(), mark.bottom() - 4.0] {
             rail(&p, pos2(mark.left(), y), mark.right(), true);
@@ -338,9 +374,20 @@ impl MenuState {
             let about = page.rows.first().map(|(name, value)| format!("{name}: {}\n", details(value, l)));
             p.layout(about.unwrap_or_default() + &word(&page.message, l), egui::FontId::proportional(25.0), PARCHMENT, right - left)
         });
-        let answers = 1 + !page.back.is_empty() as usize;
+        let yes = if page.accept.is_empty() { "Continue" } else { &page.accept };
+        let mut answers = Vec::new();
+        if !page.back.is_empty() {
+            answers.push((false, page.back.as_str()));
+        }
+        // The game says that it is saving, and goes on by itself
+        if !page.notice || !page.accept.is_empty() {
+            answers.push((true, yes));
+        }
+        if page.notice {
+            answers.reverse();
+        }
         let tall = match &galley {
-            Some(g) => 34.0 + g.size().y + 34.0 + 64.0 * answers as f32,
+            Some(g) => 34.0 + g.size().y + 34.0 + 64.0 * answers.len() as f32,
             None => 20.0 + step * page.rows.len() as f32,
         } + 14.0;
         let top = (screen.top() + 318.0 - 34.0).min(screen.bottom() - 120.0 - tall).max(screen.top() + 116.0);
@@ -365,10 +412,8 @@ impl MenuState {
             let size = galley.size();
             p.galley(pos2(left, y), galley, PARCHMENT);
             y += size.y + 34.0;
-            let yes = if page.accept.is_empty() { "Continue" } else { &page.accept };
-            let both = [(false, page.back.as_str()), (true, yes)];
-            for (is_yes, label) in &both[2 - answers..] {
-                let r = Rect::from_min_size(pos2(left, y), vec2(280.0, 52.0));
+            for (is_yes, label) in &answers {
+                let r = Rect::from_min_size(pos2(left, y), vec2(if page.notice { 340.0 } else { 280.0 }, 52.0));
                 let hit = ui.interact(r, ui.id().with(("answer", *is_yes)), Sense::CLICK);
                 if hit.clicked() || (hit.hovered() && moving) {
                     self.focused_at = if self.answer_yes == *is_yes { self.focused_at } else { self.now };
@@ -380,16 +425,17 @@ impl MenuState {
                 if hit.clicked() {
                     self.page_nav(MenuNavAction::Confirm);
                 }
-                let on = answers == 1 || self.answer_yes == *is_yes;
+                let on = answers.len() == 1 || self.answer_yes == *is_yes;
                 if on {
                     gilt_frame(&p, r, strength, spark);
                 }
                 text(&p, r.center(), Align2::CENTER_CENTER, word(label, l), 22.0, display(), if on { GOLD_LIGHT } else { PARCHMENT });
                 y += 64.0;
             }
+            let back = word(&page.back, l);
             self.prompts(&p, pos2(screen.right() - 40.0, foot), &[
-                ("Esc", &[1], (answers == 2).then(|| tr(l, "Back", "Voltar"))),
-                ("Enter", &[0], Some(tr(l, "Select", "Selecionar"))),
+                ("Esc", &[1], (answers.len() == 2).then(|| if page.notice { back.as_str() } else { tr(l, "Back", "Voltar") })),
+                ("Enter", &[0], (!answers.is_empty()).then(|| tr(l, "Select", "Selecionar"))),
             ]);
             return;
         }

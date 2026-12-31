@@ -308,10 +308,12 @@ pub unsafe extern "C" fn hp2_page_flags(languages: *const u32, n: i32) {
 #[no_mangle]
 pub extern "C" fn hp2_page_end(row: i32) {
     let lines = PAGE_LINES.lock().unwrap_or_else(|e| e.into_inner());
-    let over_title = lines.0 == 1;
+    let notice = lines.0 == 3;
+    let over_title = lines.0 == 1 || notice;
     let row = row.max(0) as usize;
     let flags = std::mem::take(&mut *PAGE_FLAGS.lock().unwrap_or_else(|e| e.into_inner()));
     let page = match flags.is_empty() {
+        true if notice => hp2_ui::GamePage::notice(&lines.1),
         true => hp2_ui::GamePage::read(&lines.1, row, !over_title),
         false => Some(hp2_ui::GamePage::flags(flags, row)),
     };

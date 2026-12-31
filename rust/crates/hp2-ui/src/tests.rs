@@ -146,6 +146,18 @@ fn the_games_pages_are_read_from_the_lines_it_draws() {
     nav(&mut m, &mut s, &[Confirm, Down, Confirm]);
     assert_eq!(m.page_input, [Back, Confirm].map(PageInput::Press));
 
+    // The messages between the levels carry their answers in their own text; saving is the answer at hand
+    let ask = [line("QUER SALVAR", 150, "c"), line("ATÉ AQUI?", 170, "c"), line("Ⓐ Sim", 190, "c"), line("Ⓑ Não", 210, "c")];
+    m.page_input.clear();
+    m.set_page(GamePage::notice(&ask));
+    nav(&mut m, &mut s, &[Confirm, Back]);
+    assert_eq!(m.page_input, [Confirm, Back].map(PageInput::Press));
+    let text = format!("{:?}", GamePage::notice(&ask).unwrap());
+    assert!(text.contains("\"Quer salvar até aqui?\"") && text.contains("\"Não\""), "{text}");
+    let full = [line("LIBERE MAIS 1 BLOCO.", 1, "c"), line("APERTE Ⓐ PARA CONTINUAR SEM SALVAR", 2, "c")];
+    assert!(format!("{:?}", GamePage::notice(&full)).contains("\"Continuar sem salvar\""));
+    assert_eq!(GamePage::notice(&[]), None);
+
     // The flags of the languages have no text but the two buttons'
     assert_eq!(GamePage::read(&ask[3..], 0, false), None);
 }
@@ -212,11 +224,11 @@ fn draw_menus() {
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default(), None)).expect("device");
     let format = wgpu::TextureFormat::Rgba8Unorm;
 
-    use GameScreen::{Paused, Playing, Title};
+    use GameScreen::{Loading, Page, Paused, Playing, Title};
     let (en, pt) = (UiLanguage::En, UiLanguage::PtBr);
     // name, size, screen, settings page and row, language, exit question, scene, pad
     type Case = (&'static str, u32, u32, GameScreen, Option<(usize, usize)>, UiLanguage, bool, bool, bool);
-    let cases: [Case; 13] = [
+    let cases: [Case; 16] = [
         ("title", 1920, 1080, Title { has_save: true }, None, en, false, true, false),
         ("title_first_run", 1920, 1080, Title { has_save: false }, None, pt, false, false, false),
         ("title_ultrawide", 2560, 1080, Title { has_save: true }, None, pt, false, true, true),
@@ -230,6 +242,9 @@ fn draw_menus() {
         ("access_4x3", 1280, 960, Paused, Some((4, 1)), pt, false, true, false),
         ("system", 1920, 1080, Paused, Some((5, 2)), en, false, true, false),
         ("playing", 1920, 1080, Playing, None, en, false, true, false),
+        ("loading", 1920, 1080, Loading, None, pt, false, true, false),
+        ("save", 1920, 1080, Page { over_title: true }, None, pt, false, true, false),
+        ("save_4x3", 1280, 960, Page { over_title: true }, None, pt, false, true, true),
     ];
     for (name, w, h, screen, page, lang, asking, with_scene, pad) in cases {
         let mut s = Settings { ui_language: lang, stochastic_tiling: true, fps_counter: true, ..Default::default() };
@@ -247,6 +262,9 @@ fn draw_menus() {
             active_device: if pad { PromptDevice::Gamepad } else { PromptDevice::KeyboardMouse },
             ..Default::default()
         };
+        let ask = ["QUER SALVAR", "ATÉ AQUI?", "Ⓐ Sim", "Ⓑ Não"].map(|s| line(s, 0, "c"));
+        m.set_page(GamePage::notice(&ask));
+        m.loading = 0.4;
         let mut bg = vec![0u8; (w * h * 4) as usize];
         if let Some((sw, sh, rgb)) = scene.as_ref().filter(|_| with_scene) {
             for (i, px) in bg.chunks_exact_mut(4).enumerate() {
