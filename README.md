@@ -271,7 +271,7 @@ licences and copyright.
   of the arms and recoloured, CC BY-SA 4.0 ([licence](LICENSES/CC-BY-SA-4.0.txt)). So are the drawings with them in:
   `lion.svg` and `eagle*.svg` in `tools/icons/mascots`; the Gryffindor and Ravenclaw shields, Ravenclaw's
   medal and coin, `two-houses.svg` and `hogwarts.svg` in `rust/crates/hp2-ui/assets/art`. The school's arms, the badger
-  and the snake are willzmkv's, and so is the model of the Snitch that `racing-snitch.png` and `cup.png` are drawn from.
+  and the snake are willzmkv's, and so is the model of the Snitch that `racing-snitch.png`, `snitch.png` and `cup.png` are drawn from.
 * **Uncial Antiqua** by Astigmatic, the letters on the Sickle (`sickle.png`), SIL Open Font License.
 * **Dear ImGui** (MIT, port/third_party/imgui) and **SMAA** (MIT, Jorge Jimenez et al.).
 

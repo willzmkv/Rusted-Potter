@@ -390,62 +390,10 @@ def blank_card():
     return a
 
 
-def held_card():
-    a = Art(256, 256)
-    outer, inner = '16 1.4, 31.6 12.6, 25.6 31.4, 6.4 31.4, .4 12.6', '16 5.6, 27.4 14, 23 27.6, 9 27.6, 4.6 14'
-    o, i = pts(outer), pts(inner)
-    a.line(straight(outer), 5, '#1a1c50')
-    for k, c in enumerate(('#5a62bc', '#262a78', '#20246a', '#7d88dc', '#d9defa')):
-        a.fill(poly([o[k][:2], o[(k + 1) % 5][:2], i[(k + 1) % 5][:2], i[k][:2]]), c, f'stroke="{c}" stroke-width="1.5"')
-    a.fill(straight(inner), a.lin(60, 40, 190, 220, (0, '#6a76dc'), (.5, '#474fae'), (1, '#333a8c')))
-    a.line(straight(inner), 3, '#e2b84e')
-    # a wizard's hat, as on the lid of a frog's box
-    a.fill(smooth('16 10!, 18.2 14.6, 19.6 19.4!, 23 21.4!, 16 23.4, 9 21.4!, 12.4 19.4!, 13.8 14.6'), '#e9c766', 'opacity=".9"')
-    a.line(smooth('12.4 19.4, 16 20.6, 19.6 19.4', False), 6, '#474fae')
-    return a
-
-
 def card_border():
     a = Art(512, 512)
     d = straight('32 12.6, 52.2 27.4, 44.6 51.4, 19.4 51.4, 11.8 27.4')
     a.line(d, 27); a.line(d, 15, a.lin(90, 90, 430, 420, (0, '#a8782a'), (.3, '#fff0ae'), (.55, '#d6a53a'), (.8, '#8c5c14'), (1, '#f0cf78')))
-    return a
-
-
-def star():
-    a = Art(256, 256)
-    p = [(133 + (66 if j % 2 == 0 else 31) * math.sin(j * math.pi / 5), 126 - (66 if j % 2 == 0 else 31) * math.cos(j * math.pi / 5)) for j in range(10)]
-    a.line(poly(p), 24, '#120400', a.blur(5)); a.line(poly(p), 15, '#7c1f04')
-    for j in range(10):
-        a.fill(poly([(133, 126), p[j], p[(j + 1) % 10]]), ('#ffd21e', '#ff8a12')[j % 2] if j < 5 else ('#ff9a14', '#ffc21a')[j % 2], 'stroke="#ff9a14" stroke-width="1"')
-    a.disc(133, 122, 27, '#fff27a', a.blur(8))
-    return a
-
-
-def snitch(a, ox=0, oy=0, k=1):
-    """Gold ball, engraved; ribbed wings that fold into it."""
-    a.group(f'transform="translate({ox} {oy}) scale({k})"')
-    g = a.lin(0, 50, 0, 150, (0, '#fff2b8'), (.45, '#eeb63c'), (1, '#9a5a10'))
-    for side in (1, -1):
-        a.group(f'transform="translate(240 0) scale({side} 1)"')
-        wing = smooth('5 14.6, 11 14, 17 10.6, 23 7.4, 30.4 5.6!, 30 9.6, 27.4 13, 22.4 16, 15 17.8, 6 18')
-        a.line(wing, 13); a.fill(wing, g)
-        a.line(smooth('5 15.4, 11.4 15, 17.4 11.8, 23.4 8.6, 29.6 6.6', False), 7, '#fff6cf')
-        for j in range(9):
-            x = 11.4 + j * 2; y = 14.2 - max(0, x - 12) * .46
-            a.line(smooth(f'{x} {y+1.2}, {x-.3} {y+2.4}, {x+.2} {min(17.4, y+4.6 - max(0, j-5)*.8)}', False), 3.6, '#7a4408')
-        a.end()
-    a.disc(240, 142, 60, INK); a.disc(240, 142, 53, a.rad(222, 112, 92, (0, '#fffbe0'), (.25, '#ffdf78'), (.6, '#dc9a24'), (1, '#7a4006')))
-    for d in ('M190 138Q240 162 290 138', 'M190 146Q240 170 290 146', 'M240 160V195', 'M206 104Q240 122 274 104'): a.line(d, 4, '#7c4608')
-    for x in (212, 268): a.line(f'M{x} 124q-12 -4 -10 -12q8 -4 12 4q-2 6 -8 4', 3.6, '#7c4608')
-    a.line('M212 176q14 -10 22 2M268 176q-14 -10 -22 2', 3.6, '#7c4608')
-    a.add('<ellipse cx="220" cy="106" rx="15" ry="8" transform="rotate(-30 220 106)" fill="#fff" opacity=".9"/>')
-    a.end()
-
-
-def snitch_mark():
-    a = Art(512, 256)
-    snitch(a, 6, 0, 1.0)
     return a
 
 
@@ -471,34 +419,6 @@ def disc(house, back, edge):
     a = coin_rim(back, edge)
     mascot(a, BEASTS[house][0], *BEASTS[house][2], ink=2.6)
     a.end()
-    return a
-
-
-def broom():
-    """The Nimbus of the film along the boost's bar: mahogany, brass, a full tail. The game shows as much of it as
-    there is boost."""
-    a = Art(2048, 512)
-    # handle
-    path = smooth('86 30.5, 104 30.4, 117 27, 128 20.4, 140 18, 160 17.6, 200 17.6, 226 17.8, 240 17', False)
-    a.line(path, 52); a.line(path, 34, '#5a1c08'); a.line(path, 26, '#a8461a')
-    a.group('transform="translate(0 -6)"'); a.line(path, 8, '#f0a060', 'opacity=".9"'); a.end()
-    tip = smooth('222 14.8!, 236 13.6, 242.6 15.2, 242 21!, 234 24.4, 226 21.4')
-    a.line(tip, 16); a.fill(tip, a.lin(1780, 110, 1900, 190, (0, '#c86a2c'), (1, '#4e1604'))); a.line('M1808 150H1900', 9, '#f2c24e')
-    # the tail, twig by twig
-    tail = smooth('78 24.6, 66 22, 50 21, 34 24, 20 30.4, 15.4 34!, 24 36.4, 36 40.4, 52 41.4, 68 39.4, 78 36.4')
-    a.line(tail, 20); a.fill(tail, a.lin(0, 170, 0, 330, (0, '#d98a34'), (.4, '#a3551c'), (1, '#4c1e08')))
-    a.group(a.clip(tail))
-    for j in range(17):
-        v = j / 16
-        y0, y1, y2 = 25 + v * 11, 21.4 + v * 19.6, 31 + v * 4.4
-        a.line(smooth(f'78 {y0:.1f}, 52 {y1:.1f}, 32 {(y1*.55+y2*.45):.1f}, 15 {y2:.1f}', False), 5 if j % 2 else 7, ('#f0b45e', '#3e1604', '#c87830')[j % 3], 'opacity=".85"')
-    a.end()
-    for j in range(5): a.line(smooth(f'{30-j*2} {25.6+j*3.2:.1f}, {20-j} {27+j*2.6:.1f}', False), 6, '#a3551c')
-    # brass bands and the foot rest
-    for x, h in ((74.5, 7.4), (80.5, 6.6), (86.5, 5.6)):
-        a.add(f'<rect x="{x*K:.0f}" y="{(30.4-h)*K:.0f}" width="42" height="{2*h*K:.0f}" rx="12" fill="{a.lin(0, (30.4-h)*K, 0, (30.4+h)*K, *GOLD)}" stroke="{INK}" stroke-width="9"/>')
-    rest = smooth('90 34, 96 40, 99 46, 98 51', False)
-    a.line(rest, 26); a.line(rest, 13, '#e0ac42'); a.line('M768 408H812', 26); a.line('M768 408H812', 13, '#f4cf72')
     return a
 
 
@@ -602,25 +522,6 @@ def ring_glow():
     a = Art(128 * K, 128 * K)
     for r, w, o, b in ((226, 90, .22, 44), (222, 40, .2, 20)):
         a.add(f'<circle cx="512" cy="512" r="{r}" fill="none" stroke="#d8d8a8" stroke-width="{w}" opacity="{o}" {a.blur(b)}/>')
-    return a
-
-
-def streaks(deep, mid, light, hot):
-    """A ring as a flyer sees it pass: two sweeps of light that thin out at the sides."""
-    a = Art(64 * K, 64 * K)
-    def sweep(up, r0, thick, off, c, b, o=1):
-        q, n = [], 40
-        for side in (1, -1):
-            for i in range(n + 1):
-                i = i if side > 0 else n - i
-                t = math.radians(180 + 176 * i / n + 2) if up else math.radians(176 * i / n + 2)
-                w = thick * math.sin(math.pi * i / n) ** .8 / 2
-                q.append((256 + (r0 + off + side * w) * math.cos(t), 250 + (r0 + 26 + off + side * w) * math.sin(t)))
-        a.fill(poly(q), c, (a.blur(b) if b else '') + f' opacity="{o}"')
-    for up in (True, False):
-        sweep(up, 180, 66, 0, deep, 5, .8); sweep(up, 178, 50, 0, mid, 2)
-        sweep(up, 190, 16, 0, light, 3, .9); sweep(up, 168, 12, 0, light, 3, .7)
-    a.line('M82 200Q92 130 140 84', 20, hot, a.blur(6)); a.line('M392 90Q428 128 436 190', 16, light, a.blur(5)); a.line('M110 380Q150 440 220 462', 10, hot, a.blur(5))
     return a
 
 
@@ -851,10 +752,10 @@ ALL = {
     'tube': lambda: tube('mid'), 'tube-right': lambda: tube('right'), 'tube-left': lambda: tube('left'),
     'life': lambda: juice('', False), 'life-end': lambda: juice('right', False),
     'foe': lambda: juice('', True), 'foe-end': lambda: juice('left', True),
-    'arrows': arrows, 'frame': frame, 'box': box, 'tick': tick, 'blank-card': blank_card, 'held-card': held_card,
-    'card-border': card_border, 'star': star, 'snitch': snitch_mark,
+    'arrows': arrows, 'frame': frame, 'box': box, 'tick': tick, 'blank-card': blank_card, 
+    'card-border': card_border, 
     'disc-gryffindor': disc_gryffindor, 'disc-hufflepuff': lambda: disc('hufflepuff', '#5a1f8a', '#1c0530'),
-    'disc-ravenclaw': lambda: disc('ravenclaw', '#1c2f9c', '#040a38'), 'disc-slytherin': lambda: disc('slytherin', '#147a34', '#022a10'), 'broom': broom, 
+    'disc-ravenclaw': lambda: disc('ravenclaw', '#1c2f9c', '#040a38'), 'disc-slytherin': lambda: disc('slytherin', '#147a34', '#022a10'), 
     **{f'shield-{h}': (lambda h=h: shield(h)) for h in HOUSES},
     'go': lambda: gilded(256, 128, ('G', (48, 19, 140, 107)), ('o', (142, 40, 210, 107)), ink=4.6),
     'start-1': lambda: gilded(128, 128, ('1', (45, 19, 87, 108)), ink=4.6), 'start-2': lambda: gilded(128, 128, ('2', (30, 21, 99, 107)), ink=4.6),
@@ -867,7 +768,6 @@ ALL = {
     'harry': lambda: name_sign('Harry', (26, 4, 43, 22), (44, 8, 98, 22)), 'harry-lit': lambda: name_sign('Harry', (28, 6, 45, 24), (46, 10, 100, 24), True),
     'fred-glow': lambda: name_glow(25, 81), 'harry-glow': lambda: name_glow(25, 97),
     'numbers': lambda: counters(False), 'score': lambda: counters(True), 'ring-glow': ring_glow,
-    'ring-missed': lambda: streaks('#c81400', '#ff4a24', '#ff9a70', '#ffe8d8'), 'ring-next': lambda: streaks('#0c9a10', '#4cf020', '#f4ff3c', '#fffff0'),
     'clock-hand': clock_hand, 'hogwarts': hogwarts, 
     'snitch-trail': lambda: snitch_trail(False), 'snitch-trail-fast': lambda: snitch_trail(True), 'pad-buttons': pad_buttons,
     **{f'league-{h}': (lambda h=h: shield(h, 'translate(24.7 19.6) scale(.913)')) for h in HOUSES},

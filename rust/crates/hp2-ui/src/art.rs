@@ -34,11 +34,7 @@ const ART: &[(u64, &[u8])] = art! {
     "box" 0xd486dbb4ef808df1
     "tick" 0x5a3b0269f4ae2207
     "blank-card" 0x3686679ae7d2f78a
-    "held-card" 0x84c71cc8a489a172
     "card-border" 0x160ad90821f6b95a
-    "star" 0x5812748daf082c85
-    "snitch" 0x8bbf8f87aafc59bc
-    "broom" 0xef672fbc3a6cf870
     "disc-gryffindor" 0xa2c65ba7f3a8ee5f
     "disc-hufflepuff" 0xac68be00805b1c71
     "disc-ravenclaw" 0xf2ac118dcb3ca9e8
@@ -58,8 +54,6 @@ const ART: &[(u64, &[u8])] = art! {
     "hogwarts" 0x9ef42f7382044f4f
     "clock-hand" 0x8395e2cc689456cc
     "ring-glow" 0x81ba1683362efd33
-    "ring-missed" 0xcb43d8c9fd8786df
-    "ring-next" 0x9d33dcff940415ac
     "numbers" 0xfc206e643c55e33b
     "score" 0x5e4fcf6c8fc82c14
     "go" 0xd6394a72d4523545
@@ -91,13 +85,19 @@ const ART: &[(u64, &[u8])] = art! {
     "seeker-slytherin" 0x3966ddc885675ca6
     // solid things, by tools/icons/relief
     in relief:
+    "broom" 0xef672fbc3a6cf870
     "clock" 0x3906836046cf5a39
     "cup" 0x74a482a17639cca3
+    "held-card" 0x84c71cc8a489a172
     "pitch" 0xee6552a0b4f8e803
     "racing-snitch" 0x25cf47ef76825158
     "remembrall" 0xbdecf60e173c8342
     "ring" 0xf3cb48f798e88082
+    "ring-missed" 0xcb43d8c9fd8786df
+    "ring-next" 0x9d33dcff940415ac
     "sickle" 0x539ec5e62279145e
+    "snitch" 0x8bbf8f87aafc59bc
+    "star" 0x5812748daf082c85
 };
 
 /// The game's own pictures of foes and people, made larger from the player's copy: hash, file, texture.
