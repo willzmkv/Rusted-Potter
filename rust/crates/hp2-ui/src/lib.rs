@@ -522,7 +522,9 @@ impl MenuState {
             // The column rises out of the dark; the scene behind it is there from the first frame.
             let shown = (((self.now - self.opened_at) / 0.4) as f32).clamp(0.0, 1.0);
             ui.set_opacity(1.0 - (1.0 - shown).powi(3));
-            let column = self.column(ui.painter(), screen);
+            // A message about saving stands alone in the middle
+            let alone = !self.settings_open && self.game_page.as_ref().is_some_and(|p| p.notice) && matches!(self.screen, GameScreen::Page { .. });
+            let column = if alone { screen } else { self.column(ui.painter(), screen) };
             if self.settings_open {
                 changed = self.settings_view(ui, screen, column, height, s, config, status);
             } else {

@@ -30,7 +30,7 @@ pub struct GamePage {
     /// The languages to choose from, by the game's numbers: the page is their flags, and `at` one of these.
     languages: Vec<usize>,
     /// One of the game's messages about saving, between the levels: its answers are part of its text.
-    notice: bool,
+    pub(super) notice: bool,
 }
 
 /// What the menu sends to the page the game has up.
@@ -355,24 +355,34 @@ impl MenuState {
         let Some(page) = self.game_page.clone() else { return };
         let p = ui.painter().clone();
         // Where the player came from, under the logo
-        let from = self.came_from.filter(|_| !page.notice).map(|c| entry_label(Entry::Game(c), l).to_owned()).unwrap_or_else(|| word(&page.title, l));
-        let mark = Rect::from_min_size(pos2(column.left() + 22.0, column.top() + 318.0), vec2(column.width() - 44.0, 48.0));
-        for y in [mark.top(), mark.bottom() - 4.0] {
-            rail(&p, pos2(mark.left(), y), mark.right(), true);
+        if !page.notice {
+            let from = self.came_from.map(|c| entry_label(Entry::Game(c), l).to_owned()).unwrap_or_else(|| word(&page.title, l));
+            let mark = Rect::from_min_size(pos2(column.left() + 22.0, column.top() + 318.0), vec2(column.width() - 44.0, 48.0));
+            for y in [mark.top(), mark.bottom() - 4.0] {
+                rail(&p, pos2(mark.left(), y), mark.right(), true);
+            }
+            text(&p, mark.center(), Align2::CENTER_CENTER, from, 20.0, display(), GOLD_LIGHT);
         }
-        text(&p, mark.center(), Align2::CENTER_CENTER, from, 20.0, display(), GOLD_LIGHT);
 
         if !page.languages.is_empty() {
             self.flags_view(ui, screen, column, &page, l);
             return;
         }
         let saves = page.has_saves();
-        let (left, right) = (column.right() + 64.0, (screen.right() - 48.0).min(column.right() + 64.0 + 860.0));
+        let middle = screen.center();
+        let (left, right) = if page.notice {
+            (middle.x - 300.0, middle.x + 300.0)
+        } else {
+            (column.right() + 64.0, (screen.right() - 48.0).min(column.right() + 64.0 + 860.0))
+        };
         let step = if saves { 84.0 } else { 52.0 };
         let galley = page.asks().then(|| {
             // The save it is about, when it is about one
             let about = page.rows.first().map(|(name, value)| format!("{name}: {}\n", details(value, l)));
-            p.layout(about.unwrap_or_default() + &word(&page.message, l), egui::FontId::proportional(25.0), PARCHMENT, right - left)
+            let said = about.unwrap_or_default() + &word(&page.message, l);
+            let mut job = egui::text::LayoutJob::simple(said, egui::FontId::proportional(25.0), PARCHMENT, right - left);
+            job.halign = if page.notice { egui::Align::Center } else { egui::Align::LEFT };
+            p.layout_job(job)
         });
         let yes = if page.accept.is_empty() { "Continue" } else { &page.accept };
         let mut answers = Vec::new();
@@ -390,13 +400,14 @@ impl MenuState {
             Some(g) => 34.0 + g.size().y + 34.0 + 64.0 * answers.len() as f32,
             None => 20.0 + step * page.rows.len() as f32,
         } + 14.0;
-        let top = (screen.top() + 318.0 - 34.0).min(screen.bottom() - 120.0 - tall).max(screen.top() + 116.0);
+        let top = if page.notice { middle.y - tall / 2.0 + 38.0 } else { screen.top() + 318.0 - 34.0 }.min(screen.bottom() - 120.0 - tall).max(screen.top() + 116.0);
         let bottom = top + tall;
         let plate = Rect::from_min_max(pos2(left - 22.0, top), pos2(right + 22.0, bottom + 4.0));
         p.rect_filled(plate, 0.0, alpha(INK, 205));
         // The title stands on the scene, whatever its colours
         p.rect_filled(Rect::from_min_max(pos2(plate.left(), top - 76.0), pos2(plate.right(), top)), 0.0, alpha(INK, 165));
-        text(&p, pos2(left, top - 22.0), Align2::LEFT_BOTTOM, word(&page.title, l), 38.0, display(), GOLD);
+        let (x, side) = if page.notice { (middle.x, Align2::CENTER_BOTTOM) } else { (left, Align2::LEFT_BOTTOM) };
+        text(&p, pos2(x, top - 22.0), side, word(&page.title, l), 38.0, display(), GOLD);
         for y in [top, bottom] {
             rail(&p, pos2(plate.left(), y), plate.right(), false);
             for x in [plate.left(), plate.right()] {
@@ -410,10 +421,11 @@ impl MenuState {
         if let Some(galley) = galley {
             let mut y = top + 34.0;
             let size = galley.size();
-            p.galley(pos2(left, y), galley, PARCHMENT);
+            p.galley(pos2(x, y), galley, PARCHMENT);
             y += size.y + 34.0;
             for (is_yes, label) in &answers {
-                let r = Rect::from_min_size(pos2(left, y), vec2(if page.notice { 340.0 } else { 280.0 }, 52.0));
+                let (from, wide) = if page.notice { (middle.x - 170.0, 340.0) } else { (left, 280.0) };
+                let r = Rect::from_min_size(pos2(from, y), vec2(wide, 52.0));
                 let hit = ui.interact(r, ui.id().with(("answer", *is_yes)), Sense::CLICK);
                 if hit.clicked() || (hit.hovered() && moving) {
                     self.focused_at = if self.answer_yes == *is_yes { self.focused_at } else { self.now };
