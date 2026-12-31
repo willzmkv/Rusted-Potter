@@ -110,13 +110,12 @@ const ART: &[(u64, &[u8])] = art! {
     "foe-washer" 0x57ec1ad9c07d3e84
     "foe-willow" 0xa1ce2c3fed014a8b
     "hooch" 0xab2a12e3e4c7586a
+    "map-harry" 0xad94306c66ee6f1b
     "merlin" 0x473f8e0f7b280785
 };
 
-/// The game's own pictures not redrawn yet, made larger from the player's copy: hash, file, texture.
-const RESTORED: &[(u64, &str, &str)] = &[
-    (0xad94306c66ee6f1b, "invent.geo", "harry_mapicon_SG"),
-];
+/// The game's own pictures not redrawn yet (none is left), made larger from the player's copy: hash, file, texture.
+const RESTORED: &[(u64, &str, &str)] = &[];
 
 /// Harry as a seeker goes into our medals, drawn from the game's model: the medal, the middle of its field and its
 /// radius, in parts of its side.

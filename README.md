@@ -110,7 +110,7 @@ repeat steps 2 and 3.
 ### 🪄 Spells at hand
 - The left button casts; **1** to **0** choose a spell, or what to throw.
 - Spell and item signs redrawn as vectors, sharp at any size, in the game's own colours.
-- The other flat pictures too: Remembrall, crests, coins, match and challenge pieces, drawn by us. The foes' and people's pictures are painted anew after the game's own. The one still missing, Harry on the map, is read from your copy and restored to four times its size when the game starts, by a small neural network that comes with the port.
+- The other flat pictures too: Remembrall, crests, coins, match and challenge pieces, drawn by us. The foes' and people's pictures are painted anew after the game's own.
 - Prompts show the key or button of whichever you last used.
 - The HUD, the map and the inventory keep their shape in 16:9 and 21:9.
 
@@ -265,9 +265,9 @@ licences and copyright.
 * **Cinzel** and **Crimson Text**, the menus' fonts, under the SIL Open Font License
   ([OFL.txt](rust/crates/hp2-ui/assets/fonts/OFL.txt)).
 * **[Qwen-Image-Edit](https://huggingface.co/Qwen/Qwen-Image-Edit-2511)** and ChatGPT, which willzmkv used to paint the foes and people
-  (`foe-*.png`, `dumbledore.png`, `hooch.png`, `merlin.png`).
-* **[Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN)**'s `realesr-general-x4v3` weights, which restore the game's small
-  picture of Harry on the map, BSD 3-Clause, by Xintao Wang ([licence](LICENSES/Real-ESRGAN-BSD-3-Clause.txt)).
+  (`foe-*.png`, `dumbledore.png`, `hooch.png`, `merlin.png`, `map-harry.png`).
+* **[Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN)**'s `realesr-general-x4v3` weights, which can enlarge the game's small
+  pictures (every one is redrawn by now), BSD 3-Clause, by Xintao Wang ([licence](LICENSES/Real-ESRGAN-BSD-3-Clause.txt)).
 * **The lion and the eagle** of the crests are from
   [Coat of arms of Hogwarts](https://commons.wikimedia.org/wiki/File:Coat_of_arms_of_Hogwarts.svg) by Peeperman, taken out
   of the arms and recoloured, CC BY-SA 4.0 ([licence](LICENSES/CC-BY-SA-4.0.txt)). So are the drawings with them in:
