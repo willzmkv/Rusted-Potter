@@ -3,6 +3,34 @@
 use std::collections::HashMap;
 use std::hash::Hash;
 
+/// For numbers of the game's own, which nobody picks to collide: the standard hasher took a fifth of a frame.
+#[derive(Default)]
+pub(crate) struct QuickHasher(u64);
+
+impl std::hash::Hasher for QuickHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        let mut words = bytes.chunks_exact(8);
+        words.by_ref().for_each(|w| self.write_u64(u64::from_le_bytes(w.try_into().unwrap())));
+        let rest = words.remainder();
+        if !rest.is_empty() {
+            let mut last = [0; 8];
+            last[..rest.len()].copy_from_slice(rest);
+            self.write_u64(u64::from_le_bytes(last));
+        }
+    }
+    fn write_u32(&mut self, n: u32) {
+        self.write_u64(n as u64);
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0.rotate_left(23) ^ n).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+    fn finish(&self) -> u64 {
+        self.0 ^ self.0 >> 32
+    }
+}
+
+pub(crate) type Quick = std::hash::BuildHasherDefault<QuickHasher>;
+
 /// Duration of one game step: 60000/1001 Hz.
 pub const STEP_PERIOD: f64 = 1001.0 / 60000.0;
 
@@ -49,6 +77,66 @@ pub fn blend(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
         w as f32,
     ];
     if out.iter().all(|x| x.is_finite()) { out } else { b }
+}
+
+/// Hot-loop 2D vertex blend in f32 (caller verified both draws are 2D and lengths match).
+pub fn blend_2d_slice(from: &[[f32; 4]], to: &[[f32; 4]], out: &mut [[f32; 4]], t: f32) {
+    if !t.is_finite() || t == 1.0 {
+        out.copy_from_slice(to);
+        return;
+    }
+    if t == 0.0 {
+        out.copy_from_slice(from);
+        return;
+    }
+    let u = 1.0 - t;
+    for ((&a, &b), d) in from.iter().zip(to).zip(out) {
+        let r = [a[0] * u + b[0] * t, a[1] * u + b[1] * t, a[2] * u + b[2] * t, 1.0];
+        *d = if r[0].is_finite() && r[1].is_finite() && r[2].is_finite() { r } else { b };
+    }
+}
+
+/// Hot-loop 3D homogeneous vertex blend in f32 (caller verified lengths match).
+pub fn blend_3d_slice(from: &[[f32; 4]], to: &[[f32; 4]], out: &mut [[f32; 4]], t: f32) {
+    if !t.is_finite() || t == 1.0 {
+        out.copy_from_slice(to);
+        return;
+    }
+    if t == 0.0 {
+        out.copy_from_slice(from);
+        return;
+    }
+    let u = 1.0 - t;
+    for ((&a, &b), d) in from.iter().zip(to).zip(out) {
+        let wa = if a[3] != 0.0 { a[3] } else { 1.0 };
+        let wb = if b[3] != 0.0 { b[3] } else { 1.0 };
+        let wau = wa * u;
+        let wbt = wb * t;
+        let w = wau + wbt;
+        if w.is_finite() && w.abs() >= 1e-6 {
+            let inv = 1.0 / w;
+            let r = [
+                (a[0] * wau + b[0] * wbt) * inv,
+                (a[1] * wau + b[1] * wbt) * inv,
+                (a[2] * wau + b[2] * wbt) * inv,
+                w,
+            ];
+            *d = if r[0].is_finite() && r[1].is_finite() && r[2].is_finite() { r } else { b };
+        } else {
+            *d = b;
+        }
+    }
+}
+
+/// Hot-loop camera-predicted blend for an unmatched 3D draw. Keeps matrix in f64 to avoid near-1 depth cancellation.
+pub fn blend_camera_slice(m: &[[f64; 4]; 4], cur: &[[f32; 4]], out: &mut [[f32; 4]], t: f32) {
+    if !t.is_finite() || t == 1.0 {
+        out.copy_from_slice(cur);
+        return;
+    }
+    for (&c, d) in cur.iter().zip(out) {
+        *d = blend_camera(m, c, t);
+    }
 }
 
 /// Projects a vertex `p` by camera matrix `M` in homogeneous space `h = (x*w, y*w, z*w, w)`.
@@ -519,7 +607,7 @@ fn match_3d<K: Copy + Eq + Hash>(
 ) {
     let width_f = width as f64;
     for by_mesh in [true, false] {
-        let mut left: HashMap<(MatchKey<K>, u64), Vec<usize>> = HashMap::new();
+        let mut left: HashMap<(MatchKey<K>, u64), Vec<usize>, Quick> = HashMap::default();
         for (pi, d) in prev_info.iter().enumerate() {
             if !d.is_2d && !prev_taken[pi] {
                 left.entry((d.key, if by_mesh { d.mesh } else { 0 })).or_default().push(pi);
@@ -573,11 +661,13 @@ pub fn plan_frame<K: Copy + Eq + Hash>(
         return FramePlan { matches, camera: None, cut: any_vis_3d };
     }
 
-    let mut prev_by_full: HashMap<(MatchKey<K>, u64), Vec<usize>> = HashMap::with_capacity(prev_info.len());
+    let mut prev_by_full: HashMap<(MatchKey<K>, u64), Vec<usize>, Quick> =
+        HashMap::with_capacity_and_hasher(prev_info.len(), Quick::default());
     for (pi, d) in prev_info.iter().enumerate() {
         prev_by_full.entry((d.key, d.mesh)).or_default().push(pi);
     }
-    let mut cur_by_full: HashMap<(MatchKey<K>, u64), Vec<usize>> = HashMap::with_capacity(cur_info.len());
+    let mut cur_by_full: HashMap<(MatchKey<K>, u64), Vec<usize>, Quick> =
+        HashMap::with_capacity_and_hasher(cur_info.len(), Quick::default());
     for (ci, d) in cur_info.iter().enumerate() {
         cur_by_full.entry((d.key, d.mesh)).or_default().push(ci);
     }
@@ -612,7 +702,7 @@ pub fn plan_frame<K: Copy + Eq + Hash>(
 
     // Step 3: 2D draws, the nearest: first of the same mesh, then without it (buffers written anew each frame).
     for by_mesh in [true, false] {
-        let mut left: HashMap<(MatchKey<K>, u64), Vec<usize>> = HashMap::new();
+        let mut left: HashMap<(MatchKey<K>, u64), Vec<usize>, Quick> = HashMap::default();
         for (pi, d) in prev_info.iter().enumerate() {
             if d.is_2d && !prev_taken[pi] {
                 left.entry((d.key, if by_mesh { d.mesh } else { 0 })).or_default().push(pi);
@@ -680,6 +770,48 @@ fn move_within_guard_2d(prev: &[[f32; 4]], cur: &[[f32; 4]], width: f32) -> bool
         }
     }
     count > 0 && sum <= count as f64 * width as f64 * 0.05
+}
+
+/// Pure decision for whether a step received by the tween thread may blend against `prev_id`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepAction {
+    /// Blend `prev` into `cur` unless `plan_frame` flags a cut.
+    Plan,
+    /// Skip blending and publish the real output image instead.
+    OutputCopy,
+    /// Nothing to render or publish for this step.
+    Drop,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn step_action(
+    prev_id: Option<u64>,
+    step_id: u64,
+    torn: bool,
+    has_rt: bool,
+    skipped: bool,
+    has_chunks: bool,
+    has_ticks: bool,
+) -> StepAction {
+    if !has_rt {
+        return StepAction::Drop;
+    }
+    if skipped {
+        return StepAction::OutputCopy;
+    }
+    if !has_ticks {
+        return StepAction::Drop;
+    }
+    let consecutive = prev_id.is_some_and(|p| p.checked_add(1) == Some(step_id));
+    if torn || !consecutive || !has_chunks {
+        return StepAction::OutputCopy;
+    }
+    StepAction::Plan
+}
+
+/// Step id to keep as `prev` after handling a step; `None` prevents blending across it.
+pub fn next_prev_id(step_id: u64, torn: bool, has_rt: bool, has_draws: bool) -> Option<u64> {
+    if torn || !has_rt || !has_draws { None } else { Some(step_id) }
 }
 
 /// Emits fixed-grid tick times inside each smoothed game step `[start, start + STEP_PERIOD)`.
@@ -1057,5 +1189,60 @@ mod tests {
         assert!(!after.is_empty());
         assert!((after[0].0 - 1.0).abs() < 1e-9);
         assert_eq!(after[0].1, 0.0);
+    }
+
+    #[test]
+    fn skipped_step_is_never_blended_across() {
+        // Step 1 arrives with no previous frame -> output copy, becomes prev.
+        assert_eq!(step_action(None, 1, false, true, false, true, true), StepAction::OutputCopy);
+        let prev = next_prev_id(1, false, true, true);
+        assert_eq!(prev, Some(1));
+
+        // Step 2 is dropped (late), so step 3 arrives seeing prev=1 != 2 -> must NOT blend.
+        assert_eq!(step_action(prev, 3, false, true, false, true, true), StepAction::OutputCopy);
+        let prev = next_prev_id(3, false, true, true);
+        assert_eq!(prev, Some(3));
+
+        // Step 4 follows step 3 directly -> allowed to plan.
+        assert_eq!(step_action(prev, 4, false, true, false, true, true), StepAction::Plan);
+
+        // Torn step publishes output copy and clears prev so step 6 cannot blend from step 4.
+        assert_eq!(step_action(prev, 5, true, true, false, true, true), StepAction::OutputCopy);
+        let prev = next_prev_id(5, true, true, true);
+        assert_eq!(prev, None);
+        assert_eq!(step_action(prev, 6, false, true, false, true, true), StepAction::OutputCopy);
+
+        // Missing RT drops and clears prev; wall-clock skip always publishes output copy.
+        assert_eq!(step_action(Some(6), 7, false, false, false, true, true), StepAction::Drop);
+        assert_eq!(next_prev_id(7, false, false, true), None);
+        assert_eq!(step_action(Some(7), 8, false, true, true, true, false), StepAction::OutputCopy);
+        assert_eq!(step_action(Some(8), 9, false, true, false, true, false), StepAction::Drop);
+        assert_eq!(step_action(Some(9), 10, false, true, false, false, true), StepAction::OutputCopy);
+    }
+
+    #[test]
+    fn slice_blenders_match_scalar_helpers() {
+        let a2 = [[10.0, 20.0, 0.1, 1.0], [30.0, 40.0, 0.5, 1.0]];
+        let b2 = [[50.0, 60.0, 0.5, 1.0], [90.0, 80.0, 0.9, 1.0]];
+        let mut out = [[0.0; 4]; 2];
+        blend_2d_slice(&a2, &b2, &mut out, 0.25);
+        for i in 0..2 {
+            assert_eq!(out[i], blend(a2[i], b2[i], 0.25));
+        }
+        blend_2d_slice(&a2, &b2, &mut out, 0.0);
+        assert_eq!(out, a2);
+        blend_2d_slice(&a2, &b2, &mut out, 1.0);
+        assert_eq!(out, b2);
+
+        let a3 = [[100.0, 50.0, 0.2, 2.0], [100.0, 200.0, 0.5, -2.0], [10.0, 20.0, 0.5, -1.0]];
+        let b3 = [[500.0, 50.0, 0.8, 10.0], [300.0, 200.0, 0.5, 4.0], [30.0, 40.0, 0.5, 1.0]];
+        let mut out3 = [[0.0; 4]; 3];
+        blend_3d_slice(&a3, &b3, &mut out3, 0.5);
+        for i in 0..3 {
+            let ref_p = blend(a3[i], b3[i], 0.5);
+            for k in 0..4 {
+                assert!((out3[i][k] - ref_p[k]).abs() < 1e-4, "i={i} k={k} got={:?} ref={ref_p:?}", out3[i]);
+            }
+        }
     }
 }
