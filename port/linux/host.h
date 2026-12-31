@@ -46,6 +46,7 @@ uint32_t hp2_owned_things(void);
 enum { HP2_SPRITE_ANY, HP2_SPRITE_PROMPT_A, HP2_SPRITE_PROMPT_X, HP2_SPRITE_CLUSTER, HP2_SPRITE_CLUSTER_PAGE };
 int hp2_sprite_taken(uint32_t sprite, int what);
 void hp2_text_box(uint32_t sprite);
+extern void hp2_text_box_rect(float x0, float y0, float x1, float y1, uint32_t alpha);
 /* words and buttons in them, where the game puts them on its 640 x 480; colours are ARGB. line: the line of text they
  * are parts of, 0 when they already have the size they are to be shown in */
 extern void hp2_text_run(int line, int style, int prompt, uint32_t colour, uint32_t edge, float x0, float y0, float x1,

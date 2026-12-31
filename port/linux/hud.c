@@ -30,13 +30,14 @@ typedef struct { float x0, y0, x1, y1; } Rect;
 static struct { int on, n, prompt; Rect at[1024]; } g_line;
 
 /* A box of text in the middle of the screen, as drawn on this picture: it covered Harry and half the view. It is drawn
- * smaller and further up, its words with it (a box at the foot of the screen stays there). */
+ * smaller and further up, its words with it (a box at the foot of the screen stays there; over the spell book it keeps
+ * its place so it stays clear of the page's exit prompt). */
 #define BOX_SCALE 0.8f
 #define BOX_TOP 36.0f
-static struct { int on; float from, to; } g_box;
+static struct { int on; float scale, from, to; } g_box;
 
-static float boxed_x(float x) { return 320.0f + (x - 320.0f) * BOX_SCALE; }
-static float boxed_y(float y) { return g_box.to + (y - g_box.from) * BOX_SCALE; }
+static float boxed_x(float x) { return 320.0f + (x - 320.0f) * g_box.scale; }
+static float boxed_y(float y) { return g_box.to + (y - g_box.from) * g_box.scale; }
 
 static Rect rect_of(uint32_t sprite)
 {
@@ -51,17 +52,20 @@ static Rect rect_of(uint32_t sprite)
     return r;
 }
 
-/* the dark ground of such a box (a sprite of sub_000AE760's) */
+/* the dark ground of such a box (a sprite of sub_000AE760's); the Rust host draws it over the page's words */
 void hp2_text_box(uint32_t sprite)
 {
     if (!hp2_setting(HP2_SET_NATIVE_MENU)) return;
     Rect r = rect_of(sprite);
+    int book = MEM32(0x52FF5Cu) == 2;  /* sub_000A1810 sets this while Lumos's spell page shows its notice */
     int foot = r.y1 > 440.0f;
-    g_box.on = 1, g_box.from = foot ? r.y1 : r.y0, g_box.to = foot ? r.y1 : BOX_TOP;
-    for (int v = 0; v < 4; v++) {
-        MEMF(sprite + v * kVertexBytes) = boxed_x(MEMF(sprite + v * kVertexBytes));
-        MEMF(sprite + v * kVertexBytes + 4) = boxed_y(MEMF(sprite + v * kVertexBytes + 4));
-    }
+    g_box.on = 1;
+    g_box.scale = book ? 1.0f : BOX_SCALE;
+    g_box.from = book ? r.y0 : foot ? r.y1 : r.y0;
+    g_box.to = book ? r.y0 : foot ? r.y1 : BOX_TOP;
+    hp2_text_box_rect(boxed_x(r.x0), boxed_y(r.y0), boxed_x(r.x1), boxed_y(r.y1), MEM32(sprite + kVertexColour) >> 24);
+    for (int v = 0; v < 4; v++)
+        MEMF(sprite + v * kVertexBytes) = MEMF(sprite + v * kVertexBytes + 4) = -10000.0f;
 }
 
 /* a 2D sprite was added; whether the Rust host draws it instead. what: HP2_SPRITE_* */

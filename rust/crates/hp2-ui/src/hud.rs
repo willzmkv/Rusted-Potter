@@ -88,16 +88,17 @@ pub struct Hud {
 pub struct Overlay2d {
     pub words: Vec<Words>,
     pub buttons: Vec<ButtonMark>,
-    pub hud: Option<Hud>,
-    /// How much the game's 2D is narrowed to keep its shape on a wide picture.
+    /// The dark ground of a message box (`line == 0` words and buttons sit over it), with its guest alpha.
+    pub text_box: Option<(Rect, u8)>,
     pub squeeze: f32,
     /// The picture's shape; None fills the window.
     pub aspect: Option<f32>,
+    pub hud: Option<Hud>,
 }
 
 impl Overlay2d {
     pub fn is_empty(&self) -> bool {
-        self.words.is_empty() && self.buttons.is_empty() && self.hud.is_none()
+        self.words.is_empty() && self.buttons.is_empty() && self.text_box.is_none() && self.hud.is_none()
     }
 }
 
@@ -438,16 +439,14 @@ pub struct HudView {
 impl HudView {
     pub fn draw(&mut self, p: &Painter, screen: Rect, o: &Overlay2d, s: &Settings, device: PromptDevice, now: f64) {
         let place = Place::new(screen, o);
+        let u = place.unit();
         let (lines, buttons) = smaller(o);
-        for w in lines.iter().filter(|w| w.prompt == 0 || o.hud.is_none()) {
-            words(p, place, w);
-        }
-        for b in &buttons {
+        let draw_button = |b: &ButtonMark| {
             let mut r = place.rect(b.at);
             // Alone, L and R stand on the arrow whose page they turn, the inventory's or a book's; a key goes to its side
             let alone = matches!(b.code, 0x1705 | 0x1706) && !o.words.iter().any(|w| w.line == b.line);
             if alone && device == PromptDevice::KeyboardMouse {
-                r = r.translate(vec2(0.0, if b.at.center().y < 310.0 { 16.0 } else { -14.0 } * place.unit()));
+                r = r.translate(vec2(0.0, if b.at.center().y < 310.0 { 16.0 } else { -14.0 } * u));
             }
             let a = b.alpha as f32 / 255.0;
             match input_of(b.code) {
@@ -459,6 +458,24 @@ impl HudView {
                 }
                 None => {}
             }
+        };
+        for w in lines.iter().filter(|w| w.line != 0 && (w.prompt == 0 || o.hud.is_none())) {
+            words(p, place, w);
+        }
+        for b in buttons.iter().filter(|b| b.line != 0) {
+            draw_button(b);
+        }
+        // The box sits over the page's words and under its own (`line == 0`), matching the game's draw order.
+        if let Some((at, a)) = o.text_box {
+            let k = (a as f32 / 127.0).clamp(0.0, 1.0);
+            let r = place.rect(at).expand2(vec2(4.0 * u, 0.0));
+            p.rect(r, 4.0 * u, fade(INK, 0.90 * k), Stroke::new(1.0 * u, fade(GOLD_DEEP, 0.55 * k)), egui::StrokeKind::Inside);
+        }
+        for w in lines.iter().filter(|w| w.line == 0 && (w.prompt == 0 || o.hud.is_none())) {
+            words(p, place, w);
+        }
+        for b in buttons.iter().filter(|b| b.line == 0) {
+            draw_button(b);
         }
         let Some(h) = o.hud else { return };
         if h.chosen != self.chosen {
@@ -472,7 +489,6 @@ impl HudView {
             by_button(p, place, &h, s, device)
         };
         // What the buttons A and X do just now
-        let u = place.unit();
         let mut at = pos2(place.picture.right() - 20.0 * u, below + 15.0 * u);
         for (prompt, input) in [(1, 0), (2, 2)] {
             let line: Vec<&str> = o.words.iter().filter(|w| w.prompt == prompt).map(|w| w.text.trim()).collect();
@@ -632,5 +648,45 @@ mod tests {
         let x: Vec<[f32; 2]> = w.iter().map(|w| [w.at.left().round(), w.at.right().round()]).collect();
         assert_eq!(x, [[100.0, 260.0], [100.0, 180.0], [420.0, 580.0], [460.0, 540.0], [100.0, 200.0]]);
         assert_eq!(w[0].at.center().y, 114.5);
+    }
+
+    #[test]
+    fn text_box_draws_between_page_and_boxed_words() {
+        let word = |line: u32, text: &str| Words {
+            text: text.into(),
+            at: Rect::from_min_max(pos2(120.0, 150.0), pos2(220.0, 174.0)),
+            line,
+            color: Color32::WHITE,
+            edge: Edge::None,
+            font: Face::Lines,
+            prompt: 0,
+        };
+        let o = Overlay2d {
+            words: vec![word(0, "Inside"), word(1, "Behind")],
+            text_box: Some((Rect::from_min_max(pos2(110.0, 134.0), pos2(530.0, 346.0)), 127)),
+            squeeze: 1.0,
+            ..Default::default()
+        };
+        assert!(!Overlay2d { text_box: o.text_box, ..Default::default() }.is_empty());
+        let ctx = egui::Context::default();
+        configure_theme(&ctx);
+        let mut shapes = vec![];
+        let _ = ctx.run(Default::default(), |ctx| {
+            let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, "test".into()));
+            let mut hud = HudView::default();
+            hud.draw(&p, Rect::from_min_size(pos2(0.0, 0.0), vec2(640.0, 480.0)), &o, &Settings::default(), PromptDevice::KeyboardMouse, 0.0);
+            ctx.graphics(|g| {
+                shapes = g.get(egui::LayerId::new(egui::Order::Foreground, "test".into())).unwrap().all_entries().cloned().collect();
+            });
+        });
+        let kind: Vec<&str> = shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.job.text.as_str()),
+                egui::Shape::Rect(_) => Some("BOX"),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(kind, ["Behind", "BOX", "Inside"]);
     }
 }

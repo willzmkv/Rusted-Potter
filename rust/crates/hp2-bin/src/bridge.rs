@@ -193,6 +193,11 @@ pub unsafe extern "C" fn hp2_text_run(
 }
 
 #[no_mangle]
+pub extern "C" fn hp2_text_box_rect(x0: f32, y0: f32, x1: f32, y1: f32, alpha: u32) {
+    play_next(|o| o.text_box = Some((guest_rect(x0, y0, x1, y1), alpha.min(255) as u8)));
+}
+
+#[no_mangle]
 pub extern "C" fn hp2_text_button(line: i32, code: i32, alpha: u32, x0: f32, y0: f32, x1: f32, y1: f32) {
     let mark = hp2_ui::ButtonMark { code: code as u16, line: line as u32, at: guest_rect(x0, y0, x1, y1), alpha: alpha as u8 };
     log::debug!("[TEXT] {mark:?}");
