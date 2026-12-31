@@ -226,11 +226,18 @@ pub fn build(page: Page, s: &Settings, height: u32, status: &str, config: &str) 
             p.choice(
                 ("Frame rate", "Taxa de quadros"),
                 (
-                    "30 draws every other frame: lighter, and just as fast.",
-                    "30 desenha um quadro sim, outro não: mais leve, na mesma velocidade.",
+                    "30 draws every other frame: lighter, and just as fast. Above 60, the port draws the pictures between two of the game's steps.",
+                    "30 desenha um quadro sim, outro não: mais leve, na mesma velocidade. Acima de 60, o port desenha os quadros entre dois passos do jogo.",
                 ),
                 s.frame_rate,
-                vec![(30, "30".into()), (60, "60".into())],
+                vec![
+                    (30, "30".into()),
+                    (60, "60".into()),
+                    (75, "75".into()),
+                    (100, "100".into()),
+                    (120, "120".into()),
+                    (144, "144".into()),
+                ],
                 |s, v| s.frame_rate = v,
             );
             p.toggle(

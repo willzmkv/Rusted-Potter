@@ -56,6 +56,7 @@ typedef struct {
     int      rc_seen;
     uint32_t clip_plane_mode;
     Texture  tex[4];
+    uint64_t mesh;                      /* attr[0] offset (low) | min vertex index (high) */
 } Nv2aGpuState;
 
 /* One vertex as the GPU takes it: the program's outputs (screen-space

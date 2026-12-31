@@ -83,6 +83,7 @@ pub struct Nv2aGpuState {
     pub rc_seen: i32,
     pub clip_plane_mode: u32,
     pub tex: [Nv2aTexture; 4],
+    pub mesh: u64,
 }
 
 #[repr(C)]
@@ -331,6 +332,17 @@ struct BgKey {
     samps: [SampKey; 4],
 }
 
+#[derive(Clone)]
+pub struct PublishedFrame {
+    pub due: std::time::Instant,
+    pub view: wgpu::TextureView,
+    pub width: u32,
+    pub height: u32,
+}
+
+pub type TweenQueue = Arc<std::sync::Mutex<std::collections::VecDeque<PublishedFrame>>>;
+
+#[derive(Clone, Copy)]
 enum BatchCmd {
     Clear {
         rt_base: u32,
@@ -355,11 +367,97 @@ enum BatchCmd {
         bg: BgKey,
         u_off: u32,
         base_vert: i32,
+        vert_count: u32,
         first_idx: u32,
         idx_count: u32,
+        mesh: u64,
         bcol: [f32; 4],
         stencil_ref: u32,
     },
+}
+
+struct FrameChunk {
+    cmds: Vec<BatchCmd>,
+    ubuf_cpu: Vec<u8>,
+    vb_cpu: Vec<u8>,
+    ib_cpu: Vec<u8>,
+}
+
+struct SavedDraw {
+    info: crate::tween::DrawInfo<u64>,
+    pos: Vec<[f32; 4]>,
+}
+
+const RING_LEN: usize = 8;
+
+/// A draw's pipeline and bindings as one number: they are long, and looked up several times per draw and frame.
+fn state_id(state: &impl std::hash::Hash) -> u64 {
+    use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+    BuildHasherDefault::<DefaultHasher>::default().hash_one(state)
+}
+
+struct TweenState {
+    rate: u32,
+    epoch: std::time::Instant,
+    clock: crate::tween::Clock,
+    last_flip: Option<std::time::Instant>,
+    cur_chunks: Vec<FrameChunk>,
+    /// Some of this frame's draws were forgotten: a picture made of the rest would lack them.
+    torn: bool,
+    prev_frame: Vec<SavedDraw>,
+    priv_color: Option<(u32, u32, CachedRt)>,
+    priv_depth: Option<(u32, u32, wgpu::Texture, wgpu::TextureView)>,
+    ring: Vec<(wgpu::Texture, wgpu::TextureView)>,
+    ring_next: usize,
+}
+
+impl TweenState {
+    fn new(rate: u32) -> Self {
+        Self {
+            rate,
+            epoch: std::time::Instant::now(),
+            clock: crate::tween::Clock::new(rate),
+            last_flip: None,
+            cur_chunks: Vec::new(),
+            torn: false,
+            prev_frame: Vec::new(),
+            priv_color: None,
+            priv_depth: None,
+            ring: Vec::new(),
+            ring_next: 0,
+        }
+    }
+
+    fn forget_frames(&mut self) {
+        self.torn = true;
+        self.cur_chunks.clear();
+        self.prev_frame.clear();
+    }
+
+    fn drop_targets(&mut self) {
+        self.priv_color = None;
+        self.priv_depth = None;
+        self.ring.clear();
+        self.ring_next = 0;
+    }
+}
+
+fn read_pos(vb: &[u8], base_vert: i32, vi: usize) -> [f32; 4] {
+    let off = (base_vert as usize + vi) * std::mem::size_of::<Nv2aGpuVertex>();
+    let b = &vb[off..off + 16];
+    [
+        f32::from_le_bytes(b[0..4].try_into().unwrap()),
+        f32::from_le_bytes(b[4..8].try_into().unwrap()),
+        f32::from_le_bytes(b[8..12].try_into().unwrap()),
+        f32::from_le_bytes(b[12..16].try_into().unwrap()),
+    ]
+}
+
+fn write_pos(vb: &mut [u8], base_vert: i32, vi: usize, p: [f32; 4]) {
+    let off = (base_vert as usize + vi) * std::mem::size_of::<Nv2aGpuVertex>();
+    for (k, v) in p.into_iter().enumerate() {
+        vb[off + k * 4..off + k * 4 + 4].copy_from_slice(&v.to_le_bytes());
+    }
 }
 
 /// What was drawn between two flushes, with all it is drawn with.
@@ -376,6 +474,7 @@ struct Job {
     /// Goes before the draws, and after them.
     enc: Option<wgpu::CommandEncoder>,
     after: Option<wgpu::CommandEncoder>,
+    publish: Option<PublishedFrame>,
     done: Option<std::sync::mpsc::Sender<()>>,
 }
 
@@ -388,6 +487,7 @@ struct Recorder {
     vb: wgpu::Buffer,
     ib: wgpu::Buffer,
     belt: wgpu::util::StagingBelt,
+    tween_queue: TweenQueue,
     /// Microseconds spent on the passes, and on everything.
     took: Arc<[AtomicU64; 2]>,
 }
@@ -482,7 +582,7 @@ impl Recorder {
                         while i < job.cmds.len() {
                             if let BatchCmd::Draw {
                                 rt_base: drt, zbase: dz, tw, th, sx, sy, sw, sh,
-                                pipe, bg, u_off, base_vert, first_idx, idx_count, bcol, stencil_ref,
+                                pipe, bg, u_off, base_vert, first_idx, idx_count, bcol, stencil_ref, ..
                             } = job.cmds[i] {
                                 if drt != rt_base || dz != zbase { break; }
                                 pass.set_viewport(0.0, 0.0, tw as f32, th as f32, 0.0, 1.0);
@@ -533,7 +633,7 @@ impl Recorder {
                         while i < job.cmds.len() {
                             if let BatchCmd::Draw {
                                 rt_base: drt, zbase: dz, tw, th, sx, sy, sw, sh,
-                                pipe, bg, u_off, base_vert, first_idx, idx_count, bcol, stencil_ref,
+                                pipe, bg, u_off, base_vert, first_idx, idx_count, bcol, stencil_ref, ..
                             } = job.cmds[i] {
                                 if drt != rt_base || dz != zbase { break; }
                                 if last_vp != (tw, th) {
@@ -571,6 +671,14 @@ impl Recorder {
         self.took[0].fetch_add(t_pass.elapsed().as_micros() as u64, Relaxed);
         let encs = [Some(up), job.enc.take(), job.after.take()];
         self.queue.submit(encs.into_iter().flatten().map(wgpu::CommandEncoder::finish));
+        if let Some(frame) = job.publish.take() {
+            if let Ok(mut q) = self.tween_queue.lock() {
+                while q.len() >= 16 {
+                    q.pop_front();
+                }
+                q.push_back(frame);
+            }
+        }
         self.belt.recall();
         self.took[1].fetch_add(t_sub.elapsed().as_micros() as u64, Relaxed);
     }
@@ -640,6 +748,10 @@ pub struct Nv2aBackend {
     pub flips: u64,
     pub draws: u64,
     pub clears: u64,
+    pub tweens: u64,
+    pub cuts: u64,
+    tween: Option<TweenState>,
+    tween_queue: TweenQueue,
     rev_z: bool,
     depth_fmt: wgpu::TextureFormat,
     aniso: u16,
@@ -979,6 +1091,7 @@ impl Nv2aBackend {
             mapped_at_creation: false,
         });
 
+        let tween_queue: TweenQueue = Default::default();
         let recorder = Recorder {
             device: Arc::clone(&device),
             queue: Arc::clone(&queue),
@@ -986,6 +1099,7 @@ impl Nv2aBackend {
             vb,
             ib,
             belt: wgpu::util::StagingBelt::new(VB_CAP as u64),
+            tween_queue: Arc::clone(&tween_queue),
             took: Default::default(),
         }
         .start();
@@ -1034,6 +1148,10 @@ impl Nv2aBackend {
             flips: 0,
             draws: 0,
             clears: 0,
+            tweens: 0,
+            cuts: 0,
+            tween: None,
+            tween_queue,
             prof_last_flip: std::time::Instant::now(),
             prof_draws: 0,
             prof_tex_uploads: 0,
@@ -1098,6 +1216,39 @@ impl Nv2aBackend {
         (self.rt_w, self.rt_h)
     }
 
+    pub fn tween_queue(&self) -> TweenQueue {
+        Arc::clone(&self.tween_queue)
+    }
+
+    fn clear_tween_queue(&self) {
+        if let Ok(mut q) = self.tween_queue.lock() {
+            q.clear();
+        }
+    }
+
+    fn forget_tween_frames(&mut self) {
+        if let Some(t) = self.tween.as_mut() {
+            t.forget_frames();
+        }
+    }
+
+    pub fn set_frame_rate(&mut self, rate: u32) {
+        if rate <= 60 {
+            if self.tween.take().is_some() {
+                self.clear_tween_queue();
+            }
+            return;
+        }
+        match self.tween.as_mut() {
+            Some(t) if t.rate != rate => {
+                t.rate = rate;
+                t.clock.set_rate(rate);
+            }
+            Some(_) => {}
+            None => self.tween = Some(TweenState::new(rate)),
+        }
+    }
+
     pub fn set_aniso(&mut self, aniso: u32) {
         let clamp = match aniso {
             0 | 1 => 1,
@@ -1111,6 +1262,7 @@ impl Nv2aBackend {
             self.aniso = clamp;
             self.samplers.clear();
             self.bind_groups.clear();
+            self.forget_tween_frames();
             log::info!("[NV2A-GPU] anisotropic filtering: {}x", self.aniso);
         }
     }
@@ -1132,6 +1284,10 @@ impl Nv2aBackend {
             self.depth_rts.clear();
             self.pipelines.clear();
             self.bind_groups.clear();
+            if let Some(t) = self.tween.as_mut() {
+                t.drop_targets();
+                t.forget_frames();
+            }
             log::info!("[NV2A-GPU] MSAA: {}x", self.msaa);
         }
     }
@@ -1181,6 +1337,11 @@ impl Nv2aBackend {
         self.color_rts.clear();
         self.depth_rts.clear();
         self.bind_groups.clear();
+        if let Some(t) = self.tween.as_mut() {
+            t.drop_targets();
+            t.forget_frames();
+            self.clear_tween_queue();
+        }
         log::info!("[NV2A-GPU] drawing at {}x{}", self.rt_w, self.rt_h);
         true
     }
@@ -1189,10 +1350,26 @@ impl Nv2aBackend {
         self.hand_over(None);
     }
 
+    fn send_job(&mut self, job: Job) {
+        if self.recorder.to.send(job).is_err() && !std::mem::replace(&mut self.recorder.lost, true) {
+            log::error!("[NV2A-GPU] the thread that records the picture is gone: it stands still from here on");
+        }
+    }
+
     /// Gives everything drawn so far to the recorder, and `after` to go behind it.
     fn hand_over(&mut self, after: Option<wgpu::CommandEncoder>) {
         if self.cmds.is_empty() && self.pending_enc.is_none() && after.is_none() {
             return;
+        }
+        if !self.cmds.is_empty() {
+            if let Some(t) = self.tween.as_mut() {
+                t.cur_chunks.push(FrameChunk {
+                    cmds: self.cmds.clone(),
+                    ubuf_cpu: self.ubuf_cpu.clone(),
+                    vb_cpu: self.vb_cpu.clone(),
+                    ib_cpu: self.ib_cpu.clone(),
+                });
+            }
         }
         let mut job = self.recorder.back.try_recv().unwrap_or_default();
         std::mem::swap(&mut job.cmds, &mut self.cmds);
@@ -1201,12 +1378,306 @@ impl Nv2aBackend {
         std::mem::swap(&mut job.ib_cpu, &mut self.ib_cpu);
         job.enc = self.pending_enc.take();
         job.after = after;
+        job.publish = None;
         job.color_rts.clone_from(&self.color_rts);
         job.depth_rts.clone_from(&self.depth_rts);
         job.pipelines.clone_from(&self.pipelines);
         job.bind_groups.clone_from(&self.bind_groups);
-        if self.recorder.to.send(job).is_err() && !std::mem::replace(&mut self.recorder.lost, true) {
-            log::error!("[NV2A-GPU] the thread that records the picture is gone: it stands still from here on");
+        self.send_job(job);
+    }
+
+    fn ensure_tween_targets(&mut self, gw: u32, gh: u32) -> (u32, u32, CachedRt, (u32, u32, wgpu::Texture, wgpu::TextureView)) {
+        let tw = self.px(gw);
+        let th = self.px(gh);
+        let t = self.tween.as_mut().unwrap();
+        let need_color = !matches!(t.priv_color, Some((pw, ph, _)) if pw == gw && ph == gh);
+        if need_color {
+            let tex = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("hp2-nv2a-tween-rt"),
+                size: wgpu::Extent3d { width: tw, height: th, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::COPY_SRC
+                    | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+            let (msaa_tex, msaa_view) = if self.msaa > 1 {
+                let mt = self.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("hp2-nv2a-tween-rt-msaa"),
+                    size: wgpu::Extent3d { width: tw, height: th, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: self.msaa,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    view_formats: &[],
+                });
+                let mv = mt.create_view(&wgpu::TextureViewDescriptor::default());
+                (Some(mt), Some(mv))
+            } else {
+                (None, None)
+            };
+            t.priv_color = Some((gw, gh, CachedRt { view_id: 0, gw, gh, tex, view, _msaa_tex: msaa_tex, msaa_view }));
+        }
+        let need_depth = !matches!(t.priv_depth, Some((dw, dh, _, _)) if dw == tw && dh == th);
+        if need_depth {
+            let tex = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("hp2-nv2a-tween-depth"),
+                size: wgpu::Extent3d { width: tw, height: th, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: self.msaa,
+                dimension: wgpu::TextureDimension::D2,
+                format: self.depth_fmt,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            });
+            let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+            t.priv_depth = Some((tw, th, tex, view));
+        }
+        let color = t.priv_color.as_ref().unwrap().2.clone();
+        let depth = t.priv_depth.as_ref().unwrap().clone();
+        (tw, th, color, depth)
+    }
+
+    fn next_ring_slot(&mut self) -> (wgpu::Texture, wgpu::TextureView) {
+        let t = self.tween.as_mut().unwrap();
+        if t.ring.len() != RING_LEN {
+            t.ring.clear();
+            for _ in 0..RING_LEN {
+                let tex = self.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("hp2-nv2a-tween-out"),
+                    size: wgpu::Extent3d { width: self.rt_w, height: self.rt_h, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING
+                        | wgpu::TextureUsages::COPY_DST
+                        | wgpu::TextureUsages::COPY_SRC
+                        | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    view_formats: &[],
+                });
+                let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+                t.ring.push((tex, view));
+            }
+            t.ring_next = 0;
+        }
+        let slot = t.ring[t.ring_next % RING_LEN].clone();
+        t.ring_next = t.ring_next.wrapping_add(1);
+        slot
+    }
+
+    fn send_output_copy(&mut self, due: std::time::Instant) {
+        let (ring_tex, ring_view) = self.next_ring_slot();
+        let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("hp2-nv2a-tween-copy"),
+        });
+        enc.copy_texture_to_texture(
+            self.output_tex.as_image_copy(),
+            ring_tex.as_image_copy(),
+            wgpu::Extent3d { width: self.rt_w, height: self.rt_h, depth_or_array_layers: 1 },
+        );
+        let mut job = self.recorder.back.try_recv().unwrap_or_default();
+        job.cmds.clear();
+        job.ubuf_cpu.clear();
+        job.vb_cpu.clear();
+        job.ib_cpu.clear();
+        job.color_rts.clear();
+        job.depth_rts.clear();
+        job.pipelines.clear();
+        job.bind_groups.clear();
+        job.enc = None;
+        job.after = Some(enc);
+        job.publish = Some(PublishedFrame { due, view: ring_view, width: self.rt_w, height: self.rt_h });
+        self.send_job(job);
+    }
+
+    fn flip_tween(&mut self, color_base: u32, rt_size: Option<(u32, u32)>) {
+        let Some((cur_chunks, epoch, ticks, skipped, torn)) = self.tween.as_mut().map(|t| {
+            let now = std::time::Instant::now();
+            let skipped = t
+                .last_flip
+                .is_some_and(|last| now.duration_since(last).as_secs_f64() > 1.6 * crate::tween::STEP_PERIOD);
+            t.last_flip = Some(now);
+            let ticks = t.clock.step(now.duration_since(t.epoch).as_secs_f64());
+            (std::mem::take(&mut t.cur_chunks), t.epoch, ticks, skipped, std::mem::take(&mut t.torn))
+        }) else {
+            return;
+        };
+        let Some((rt_gw, rt_gh)) = rt_size else {
+            if let Some(t) = self.tween.as_mut() {
+                t.prev_frame.clear();
+            }
+            return;
+        };
+
+        struct ReplayChunk {
+            chunk_idx: usize,
+            cmds: Vec<BatchCmd>,
+            draw_slots: Vec<(usize, usize)>,
+            z_bases: Vec<u32>,
+        }
+
+        let mut cur_draws: Vec<SavedDraw> = Vec::new();
+        let mut replay_chunks: Vec<ReplayChunk> = Vec::new();
+        for (chunk_idx, chunk) in cur_chunks.iter().enumerate() {
+            let mut cmds = Vec::new();
+            let mut draw_slots = Vec::new();
+            let mut z_bases = Vec::new();
+            for &cmd in &chunk.cmds {
+                match cmd {
+                    BatchCmd::Clear { rt_base, zbase, .. } if rt_base == color_base => {
+                        if !z_bases.contains(&zbase) {
+                            z_bases.push(zbase);
+                        }
+                        cmds.push(cmd);
+                    }
+                    BatchCmd::Draw { rt_base, zbase, pipe, bg, base_vert, vert_count, idx_count, mesh, .. }
+                        if rt_base == color_base
+                            && self.pipelines.contains_key(&pipe)
+                            && self.bind_groups.contains_key(&bg) =>
+                    {
+                        let pos: Vec<[f32; 4]> =
+                            (0..vert_count as usize).map(|vi| read_pos(&chunk.vb_cpu, base_vert, vi)).collect();
+                        let first_pos = pos.first().copied().unwrap_or([0.0; 4]);
+                        let is_2d = crate::tween::draw_is_2d(&pos);
+                        let draw_idx = cur_draws.len();
+                        cur_draws.push(SavedDraw {
+                            info: crate::tween::DrawInfo {
+                                key: crate::tween::MatchKey { idx_count, vert_count, state: state_id(&(pipe, bg)) },
+                                mesh,
+                                first_pos,
+                                is_2d,
+                            },
+                            pos,
+                        });
+                        if !z_bases.contains(&zbase) {
+                            z_bases.push(zbase);
+                        }
+                        draw_slots.push((cmds.len(), draw_idx));
+                        cmds.push(cmd);
+                    }
+                    _ => {}
+                }
+            }
+            if !cmds.is_empty() {
+                replay_chunks.push(ReplayChunk { chunk_idx, cmds, draw_slots, z_bases });
+            }
+        }
+
+        let tick_due = |secs: f64| {
+            epoch + std::time::Duration::from_secs_f64(secs.max(0.0)) + std::time::Duration::from_millis(6)
+        };
+        if skipped {
+            self.send_output_copy(std::time::Instant::now());
+        } else if !ticks.is_empty() {
+            let has_prev = self.tween.as_ref().is_some_and(|t| !t.prev_frame.is_empty());
+            if torn || !has_prev || replay_chunks.is_empty() {
+                self.send_output_copy(tick_due(ticks[0].0));
+            } else {
+                let plan = {
+                    let prev = &self.tween.as_ref().unwrap().prev_frame;
+                    let prev_info: Vec<_> = prev.iter().map(|d| d.info).collect();
+                    let prev_pos: Vec<&[[f32; 4]]> = prev.iter().map(|d| d.pos.as_slice()).collect();
+                    let cur_info: Vec<_> = cur_draws.iter().map(|d| d.info).collect();
+                    let cur_pos: Vec<&[[f32; 4]]> = cur_draws.iter().map(|d| d.pos.as_slice()).collect();
+                    crate::tween::plan_frame(&prev_info, &prev_pos, &cur_info, &cur_pos, rt_gw as f32)
+                };
+                if plan.cut {
+                    self.cuts += 1;
+                    self.send_output_copy(tick_due(ticks[0].0));
+                } else {
+                    let (tw, th, priv_color, priv_depth) = self.ensure_tween_targets(rt_gw, rt_gh);
+                    let cw = tw.min(self.rt_w);
+                    let ch = th.min(self.rt_h);
+                    for (tick_secs, blend_t) in ticks {
+                        let due = tick_due(tick_secs);
+                        let (ring_tex, ring_view) = self.next_ring_slot();
+                        for (ri, rc) in replay_chunks.iter().enumerate() {
+                            let src = &cur_chunks[rc.chunk_idx];
+                            let mut job = self.recorder.back.try_recv().unwrap_or_default();
+                            job.cmds.clear();
+                            job.cmds.extend_from_slice(&rc.cmds);
+                            job.ubuf_cpu.clear();
+                            job.ubuf_cpu.extend_from_slice(&src.ubuf_cpu);
+                            job.ib_cpu.clear();
+                            job.ib_cpu.extend_from_slice(&src.ib_cpu);
+                            job.vb_cpu.clear();
+                            job.vb_cpu.extend_from_slice(&src.vb_cpu);
+                            {
+                                let prev = &self.tween.as_ref().unwrap().prev_frame;
+                                for &(cmd_idx, draw_idx) in &rc.draw_slots {
+                                    let BatchCmd::Draw { base_vert, .. } = job.cmds[cmd_idx] else { continue };
+                                    let cur = &cur_draws[draw_idx];
+                                    match (plan.matches[draw_idx], plan.camera.as_ref()) {
+                                        (Some(pi), _) => {
+                                            let from = &prev[pi].pos;
+                                            for (vi, &to) in cur.pos.iter().enumerate() {
+                                                write_pos(
+                                                    &mut job.vb_cpu,
+                                                    base_vert,
+                                                    vi,
+                                                    crate::tween::blend(from[vi], to, blend_t),
+                                                );
+                                            }
+                                        }
+                                        (None, Some(m)) if !cur.info.is_2d => {
+                                            for (vi, &to) in cur.pos.iter().enumerate() {
+                                                write_pos(
+                                                    &mut job.vb_cpu,
+                                                    base_vert,
+                                                    vi,
+                                                    crate::tween::blend_camera(m, to, blend_t),
+                                                );
+                                            }
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                            job.color_rts.clear();
+                            job.color_rts.insert(color_base, priv_color.clone());
+                            job.depth_rts.clear();
+                            for &zb in &rc.z_bases {
+                                job.depth_rts.insert(zb, priv_depth.clone());
+                            }
+                            job.pipelines.clone_from(&self.pipelines);
+                            job.bind_groups.clone_from(&self.bind_groups);
+                            job.enc = None;
+                            if ri + 1 == replay_chunks.len() {
+                                let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                                    label: Some("hp2-nv2a-tween-blit"),
+                                });
+                                enc.copy_texture_to_texture(
+                                    priv_color.tex.as_image_copy(),
+                                    ring_tex.as_image_copy(),
+                                    wgpu::Extent3d { width: cw, height: ch, depth_or_array_layers: 1 },
+                                );
+                                job.after = Some(enc);
+                                job.publish = Some(PublishedFrame {
+                                    due,
+                                    view: ring_view.clone(),
+                                    width: self.rt_w,
+                                    height: self.rt_h,
+                                });
+                            } else {
+                                job.after = None;
+                                job.publish = None;
+                            }
+                            self.send_job(job);
+                        }
+                        self.tweens += 1;
+                    }
+                }
+            }
+        }
+
+        if let Some(t) = self.tween.as_mut() {
+            t.prev_frame = if torn { Vec::new() } else { cur_draws };
         }
     }
 
@@ -1285,6 +1756,7 @@ impl Nv2aBackend {
                 wgpu::Extent3d { width: cw, height: ch, depth_or_array_layers: 1 },
             );
             self.bind_groups.clear();
+            self.forget_tween_frames();
         } else {
             let _pass = self.encoder().begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("hp2-nv2a-rt-init"),
@@ -1556,7 +2028,7 @@ impl Nv2aBackend {
             self.next_view_id += 1;
             self.textures.insert(key, CachedTex { view_id: vid, hash: h, checked: fid, used: fid, view: view.clone(), look });
             // Flush queued commands before clearing bind_groups so no in-flight Draw references an evicted BgKey.
-            if self.bind_groups.len() > 2048 { self.flush(); self.bind_groups.clear(); }
+            if self.bind_groups.len() > 2048 { self.flush(); self.bind_groups.clear(); self.forget_tween_frames(); }
             return Some((vid, view, coord, look));
         }
 
@@ -1564,7 +2036,7 @@ impl Nv2aBackend {
             if let Some(evict_k) = self.textures.iter().min_by_key(|(_, e)| e.used).map(|(k, _)| *k) {
                 self.textures.remove(&evict_k);
                 self.prof_tex_evicts += 1;
-                if self.bind_groups.len() > 2048 { self.flush(); self.bind_groups.clear(); }
+                if self.bind_groups.len() > 2048 { self.flush(); self.bind_groups.clear(); self.forget_tween_frames(); }
             }
         }
         let t_h = if self.prof_enabled { Some(std::time::Instant::now()) } else { None };
@@ -1931,6 +2403,7 @@ impl Nv2aBackend {
         self.vb_cpu.resize((self.vb_cpu.len() / vertex).next_multiple_of(3) * vertex, 0);
         let base_vert = (self.vb_cpu.len() / std::mem::size_of::<Nv2aGpuVertex>()) as i32;
         self.vb_cpu.extend_from_slice(v_bytes);
+        let vert_count = verts_slice.len() as u32;
         let first_idx = (self.ib_cpu.len() / 4) as u32;
         self.ib_cpu.extend_from_slice(i_bytes);
         let idx_count = indices.len() as u32;
@@ -2007,8 +2480,10 @@ impl Nv2aBackend {
             bg: bg_key,
             u_off,
             base_vert,
+            vert_count,
             first_idx,
             idx_count,
+            mesh: st.mesh,
             bcol,
             stencil_ref: st.stencil_ref & 0xFF,
         });
@@ -2020,6 +2495,7 @@ impl Nv2aBackend {
         self.frame_id = self.frame_id.wrapping_add(1).max(1);
         self.latest_cb = color_base;
         let mut copy = None;
+        let rt_size = self.color_rts.get(&color_base).map(|rt| (rt.gw, rt.gh));
         if let Some(rt) = self.color_rts.get(&color_base) {
             let cw = self.px(rt.gw).min(self.rt_w);
             let ch = self.px(rt.gh).min(self.rt_h);
@@ -2034,6 +2510,9 @@ impl Nv2aBackend {
             copy = Some(enc);
         }
         self.hand_over(copy);
+        if self.tween.is_some() {
+            self.flip_tween(color_base, rt_size);
+        }
         if std::mem::take(&mut self.new_output) {
             self.settle(); // the window goes over to it once it counts this flip: there has to be a picture in it
         }
@@ -2245,6 +2724,7 @@ mod tests {
             rc_seen: 0,
             clip_plane_mode: 0,
             tex: [Nv2aTexture::default(); 4],
+            mesh: 0,
         }
     }
 

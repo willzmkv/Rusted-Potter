@@ -2705,6 +2705,12 @@ static void gpu_batch(void)
     gpu_state(&g);
     if (!g.color_base || surface_write_refused(g.color_base, 1, "draw"))
         return;
+    {
+        uint32_t min_idx = s_gpu.idx[0];
+        for (i = 1; i < n; i++)
+            if (s_gpu.idx[i] < min_idx) min_idx = s_gpu.idx[i];
+        g.mesh = (uint64_t)s_gpu.attr[0].offset | ((uint64_t)min_idx << 32);
+    }
     if (cprof) { double ts = prof_now_us(); s_prof_state_us += (uint64_t)(ts - t2); t2 = ts; }
     nv2a_gpu_draw(&g, s_gv, nv, s_gidx, nidx);
     if (cprof) s_prof_draw_us += (uint64_t)(prof_now_us() - t2);

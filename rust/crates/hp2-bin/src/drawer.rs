@@ -88,7 +88,10 @@ fn flip(base: u32) {
         nv.flip(base);
         NV2A_FLIPS.store(nv.flips, Ordering::Relaxed);
         if nv.flips == 1 || nv.flips % 300 == 0 {
-            log::info!("[NV2A-GPU] flip={} draws={} clears={} last_cb=0x{base:08X}", nv.flips, nv.draws, nv.clears);
+            log::info!(
+                "[NV2A-GPU] flip={} draws={} clears={} last_cb=0x{base:08X} tweens={} cuts={}",
+                nv.flips, nv.draws, nv.clears, nv.tweens, nv.cuts
+            );
         }
     });
 }

@@ -574,6 +574,11 @@ struct App {
     /// The game's picture has a new size since this many pictures.
     #[cfg(feature = "link-xboxrecomp")]
     new_output: Option<u64>,
+    #[cfg(feature = "link-xboxrecomp")]
+    tween_queue: Option<hp2_gpu::nv2a::TweenQueue>,
+    /// When the last in-between picture was shown, and the flip count then.
+    #[cfg(feature = "link-xboxrecomp")]
+    showing_tween: Option<(Instant, u64)>,
 }
 
 /// The pad as the menus' arrows and buttons: a press counts once, and a held direction repeats.
@@ -802,6 +807,10 @@ impl App {
             presses: bridge::Presses::default(),
             #[cfg(feature = "link-xboxrecomp")]
             new_output: None,
+            #[cfg(feature = "link-xboxrecomp")]
+            tween_queue: None,
+            #[cfg(feature = "link-xboxrecomp")]
+            showing_tween: None,
         }
     }
 
@@ -881,6 +890,7 @@ impl ApplicationHandler for App {
             );
             nv.set_lines(self.settings.render_lines(window.inner_size().height));
             nv.set_aniso(self.settings.aniso);
+            nv.set_frame_rate(self.settings.frame_rate);
             nv.set_msaa(self.settings.msaa);
             hp2_ui::redraw_ahead(restore());
             nv.set_redraw(hp2_ui::redraw);
@@ -889,6 +899,7 @@ impl ApplicationHandler for App {
             nv.set_guest_mem_offset(unsafe { hp2_ffi::g_xbox_mem_offset } as usize);
             let (rw, rh) = nv.resolution();
             renderer.set_nv2a_output_sized(&nv.output_view, rw, rh);
+            self.tween_queue = Some(nv.tween_queue());
             log::info!("[NV2A-GPU] active (wgpu/Vulkan) internal={rw}x{rh}");
             drawer::start(nv);
         }
@@ -1154,6 +1165,7 @@ impl ApplicationHandler for App {
                         if let Some(lock) = SHARED_NV2A.get() {
                             if let Ok(mut nv) = lock.lock() {
                                 nv.set_aniso(self.settings.aniso);
+                                nv.set_frame_rate(self.settings.frame_rate);
                                 nv.set_msaa(self.settings.msaa);
                                 nv.set_stochastic(self.settings.stochastic_tiling, self.settings.stochastic_strength);
                             }
@@ -1208,11 +1220,43 @@ impl ApplicationHandler for App {
                             ) != 0
                         };
                         let nv_flips = NV2A_FLIPS.load(std::sync::atomic::Ordering::Relaxed);
-                        if self.new_output.is_some_and(|at| nv_flips > at) {
-                            if let Some(Ok(nv)) = SHARED_NV2A.get().map(|n| n.lock()) {
-                                let (rw, rh) = nv.resolution();
-                                renderer.set_nv2a_output_sized(&nv.output_view, rw, rh);
+                        if self.settings.frame_rate > 60 {
+                            let mut picked = None;
+                            if let Some(q) = self.tween_queue.as_ref() {
+                                if let Ok(mut q) = q.lock() {
+                                    while q.front().is_some_and(|f| f.due <= now) {
+                                        picked = q.pop_front();
+                                    }
+                                }
+                            }
+                            if let Some(frame) = picked {
+                                renderer.set_nv2a_output_sized(&frame.view, frame.width, frame.height);
+                                self.showing_tween = Some((now, nv_flips));
                                 self.new_output = None;
+                            } else if self
+                                .showing_tween
+                                .is_some_and(|(at, flips)| now.duration_since(at).as_secs_f32() > 0.25 && nv_flips > flips)
+                                || self.new_output.is_some_and(|at| nv_flips > at)
+                            {
+                                if let Some(Ok(nv)) = SHARED_NV2A.get().map(|n| n.lock()) {
+                                    let (rw, rh) = nv.resolution();
+                                    renderer.set_nv2a_output_sized(&nv.output_view, rw, rh);
+                                    self.showing_tween = None;
+                                    self.new_output = None;
+                                }
+                            }
+                        } else {
+                            if let Some(q) = self.tween_queue.as_ref() {
+                                if let Ok(mut q) = q.lock() {
+                                    q.clear();
+                                }
+                            }
+                            if self.showing_tween.take().is_some() || self.new_output.is_some_and(|at| nv_flips > at) {
+                                if let Some(Ok(nv)) = SHARED_NV2A.get().map(|n| n.lock()) {
+                                    let (rw, rh) = nv.resolution();
+                                    renderer.set_nv2a_output_sized(&nv.output_view, rw, rh);
+                                    self.new_output = None;
+                                }
                             }
                         }
                         if ov_active {
@@ -1307,13 +1351,13 @@ impl ApplicationHandler for App {
                             log::warn!("[GPU] surface error (other); skipping frame");
                         }
                     }
-                    // Never run above 144 Hz, and with vsync off no faster than the screen (at least 60 Hz).
-                    let rate = if self.settings.vsync {
-                        144_000
-                    } else {
-                        window.current_monitor().and_then(|m| m.refresh_rate_millihertz()).unwrap_or(60_000).clamp(60_000, 144_000)
-                    };
-                    std::thread::sleep(Duration::from_secs_f64(1000.0 / rate as f64).saturating_sub(now.elapsed()));
+                    // Never above 144 pictures a second, nor above what the screen shows. Vertical sync waits by itself up
+                    // to there, and a sleep beside it would miss every other turn of the screen
+                    let screen = window.current_monitor().and_then(|m| m.refresh_rate_millihertz()).unwrap_or(60_000);
+                    if !self.settings.vsync || screen > 145_000 {
+                        let rate = screen.clamp(60_000, 144_000);
+                        std::thread::sleep(Duration::from_secs_f64(1000.0 / rate as f64).saturating_sub(now.elapsed()));
+                    }
                     window.request_redraw();
                 }
             }
@@ -1351,6 +1395,7 @@ fn main() {
                     Ok(mut nv) => {
                         nv.set_lines(settings.render_lines(settings.height));
                         nv.set_aniso(settings.aniso);
+                        nv.set_frame_rate(settings.frame_rate);
                         nv.set_msaa(settings.msaa);
                         hp2_ui::redraw_ahead(restore());
                         nv.set_redraw(hp2_ui::redraw);

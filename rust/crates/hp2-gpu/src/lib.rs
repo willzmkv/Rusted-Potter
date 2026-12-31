@@ -4,6 +4,7 @@ pub mod nv2a;
 pub mod portrait;
 pub mod restore;
 pub mod title;
+pub mod tween;
 
 use bytemuck::{Pod, Zeroable};
 use hp2_config::{AaMode, AspectMode, ColorBlindMode, Settings, UpscalerMode};
