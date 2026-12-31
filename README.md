@@ -158,6 +158,7 @@ repeat steps 2 and 3.
 | **W A S D** | Walk |
 | **Mouse** | Camera |
 | **Left button** | Cast the chosen spell |
+| **Right button**, held | Lock the aim on a target |
 | **1** to **0** | Choose a spell, Stink Pellets or Balloons |
 | **Space** | Talk, use, confirm |
 | **Tab** | Remembrall: map, tasks and inventory |
