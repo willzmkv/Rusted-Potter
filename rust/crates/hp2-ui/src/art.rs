@@ -111,14 +111,18 @@ const RESTORED: &[(u64, &str, &str)] = &[
     (0xab2a12e3e4c7586a, "inv_records.geo", "Hooch"),
 ];
 
-/// Harry as a seeker, who goes into our medals: the medal, the middle of its field and its radius, in parts of its side.
-const MEDALS: &[(u64, f32, f32, f32)] = &[(0xa2c65ba7f3a8ee5f, 0.5, 0.492, 0.236), (0x651b751dc0104c58, 0.5, 0.5, 0.364)];
-const SEEKER: (&str, &str) = ("Quiddtch.geo", "QD_HUD_indharry");
-/// His own medal's field in the game's picture.
-const FIELD: (f32, f32, f32) = (0.495, 0.495, 0.235);
+/// Harry as a seeker goes into our medals, drawn from the game's model: the medal, the middle of its field and its
+/// radius, in parts of its side.
+const MEDALS: &[(u64, f32, f32, f32)] = &[(0xa2c65ba7f3a8ee5f, 0.5, 0.492, 0.2565), (0x651b751dc0104c58, 0.5, 0.5, 0.289)];
 
-/// Gets one of the game's textures larger, by file and name: width, height, premultiplied RGBA.
-pub type Restore = Box<dyn Fn(&str, &str) -> Option<(usize, usize, Vec<u8>)> + Send + Sync>;
+/// What is made from the player's copy.
+pub struct Restore {
+    /// One of the game's textures larger, by file and name: width, height, premultiplied RGBA.
+    #[allow(clippy::type_complexity)]
+    pub picture: Box<dyn Fn(&str, &str) -> Option<(usize, usize, Vec<u8>)> + Send + Sync>,
+    /// Harry's likeness, the whole square field of a medal, so many pixels wide: opaque RGBA.
+    pub harry: Box<dyn Fn(usize) -> Option<Vec<u8>> + Send + Sync>,
+}
 
 static RESTORE: OnceLock<Restore> = OnceLock::new();
 
@@ -131,9 +135,8 @@ static DRAWN: [OnceLock<Option<Drawing>>; ART.len() + RESTORED.len()] =
 fn drawn(i: usize) -> Option<&'static Drawing> {
     DRAWN[i]
         .get_or_init(|| {
-            let restore = |file, texture| RESTORE.get()?(file, texture);
             if let Some((_, file, texture)) = i.checked_sub(ART.len()).map(|i| RESTORED[i]) {
-                let (w, h, picture) = restore(file, texture)?;
+                let (w, h, picture) = (RESTORE.get()?.picture)(file, texture)?;
                 return Some((w as u32, h as u32, levels(picture, w, h)));
             }
             let (hash, svg) = ART[i];
@@ -142,7 +145,8 @@ fn drawn(i: usize) -> Option<&'static Drawing> {
             let (w, h) = (size.width() / 2, size.height() / 2);
             let mut picture = crate::hud::rasterize(svg, w, h)?;
             if let Some((_, x, y, r)) = MEDALS.iter().find(|m| m.0 == hash) {
-                inlay(&mut picture, w as usize, (*x, *y, *r), &restore(SEEKER.0, SEEKER.1)?);
+                let side = (2.0 * r * w as f32).ceil() as usize;
+                inlay(&mut picture, w as usize, (*x, *y, *r), &(RESTORE.get()?.harry)(side)?, side);
             }
             Some((w, h, levels(picture, w as usize, h as usize)))
         })
@@ -160,15 +164,15 @@ pub fn redraw_ahead(restore: Restore) {
     std::thread::spawn(|| (0..DRAWN.len()).rev().for_each(|i| _ = drawn(i)));
 }
 
-/// Puts the round field of the seeker's picture into a medal's.
-fn inlay(medal: &mut [u8], side: usize, (cx, cy, r): (f32, f32, f32), (w, h, from): &(usize, usize, Vec<u8>)) {
+/// Puts the round middle of a square picture, `w` pixels wide, into a medal.
+fn inlay(medal: &mut [u8], side: usize, (cx, cy, r): (f32, f32, f32), from: &[u8], w: usize) {
     for (i, to) in medal.chunks_exact_mut(4).enumerate() {
         let (x, y) = (((i % side) as f32 + 0.5) / side as f32 - cx, ((i / side) as f32 + 0.5) / side as f32 - cy);
         let much = ((r - x.hypot(y)) * side as f32 + 0.5).clamp(0.0, 1.0);
-        let (u, v) = ((FIELD.0 + x / r * FIELD.2) * *w as f32 - 0.5, (FIELD.1 + y / r * FIELD.2) * *h as f32 - 0.5);
-        if much == 0.0 || u < 0.0 || v < 0.0 || u as usize + 1 >= *w || v as usize + 1 >= *h {
+        if much == 0.0 {
             continue;
         }
+        let [u, v] = [x, y].map(|d| ((0.5 + d / r / 2.0) * w as f32 - 0.5).clamp(0.0, w as f32 - 1.001));
         let at = (v as usize * w + u as usize) * 4;
         let (fu, fv) = (u.fract(), v.fract());
         for (c, to) in to.iter_mut().enumerate() {
@@ -227,7 +231,7 @@ mod tests {
     #[test]
     fn every_drawing_draws_and_stands_for_one_picture() {
         // A grey square for each of the game's
-        _ = RESTORE.set(Box::new(|_, _| Some((8, 8, vec![128; 8 * 8 * 4]))));
+        _ = RESTORE.set(Restore { picture: Box::new(|_, _| Some((8, 8, vec![128; 8 * 8 * 4]))), harry: Box::new(|n| Some(vec![128; n * n * 4])) });
         let mut seen = std::collections::HashSet::new();
         for hash in ART.iter().map(|a| a.0).chain(RESTORED.iter().map(|r| r.0)) {
             assert!(seen.insert(hash), "{hash:#x} twice");
@@ -250,15 +254,19 @@ mod tests {
         assert_eq!(l[1][3], 32);
     }
 
-    /// Writes to `HP2_RESTORED` the foes, the people and the medals, `hash.rgba`.
+    /// Writes every picture to `HP2_RESTORED`, `hash.rgba`.
     #[test]
     #[ignore = "needs the game's files"]
     fn restore_all() {
         let Ok(dir) = std::env::var("HP2_RESTORED") else { return };
         let game = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../game");
-        _ = RESTORE.set(Box::new(move |file, texture| hp2_gpu::restore::picture(&game, file, texture)));
+        let from = game.clone();
+        _ = RESTORE.set(Restore {
+            picture: Box::new(move |file, texture| hp2_gpu::restore::picture(&from, file, texture)),
+            harry: Box::new(move |side| hp2_gpu::portrait::draw(&game, side)),
+        });
         let start = std::time::Instant::now();
-        for hash in RESTORED.iter().map(|r| r.0).chain(MEDALS.iter().map(|m| m.0)) {
+        for hash in ART.iter().map(|a| a.0).chain(RESTORED.iter().map(|r| r.0)) {
             let (_, _, levels) = redraw(hash).unwrap_or_else(|| panic!("no {hash:#x}"));
             std::fs::write(format!("{dir}/{hash:016x}.rgba"), &levels[0]).unwrap();
         }

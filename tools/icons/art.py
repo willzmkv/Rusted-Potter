@@ -2,7 +2,7 @@
 
 Each file is as large as the picture it stands for, times eight (four for the large ones), and what is in it has the
 same place and outline, for the game lays them out. Shapes and materials are from photos of the film props."""
-import math, pathlib, sys
+import math, pathlib, re, sys
 
 INK = '#0a0705'
 
@@ -257,8 +257,27 @@ HOUSES = {'gryffindor': (lion, '#a50a10', '#5c0002', '#f0a5a0'), 'hufflepuff': (
           'ravenclaw': (raven, '#10207c', '#040a3c', '#a8b4ea'), 'slytherin': (snake, '#0c6428', '#02280e', '#a4d8b0')}
 
 
+MASCOTS = pathlib.Path(__file__).parent / 'mascots'
+
+
+def mascot(a, name, x, y, w, h, ink=3.2, flip=False):
+    """One of the houses' beasts (mascots/), whole, in the middle of a box, with the dark line round it that all the icons have."""
+    svg = (MASCOTS / f'{name}.svg').read_text()
+    bx, by, bw, bh = map(float, re.search(r'viewBox="([^"]+)"', svg)[1].split())
+    k = min(w / bw, h / bh); i = a._id()
+    a.defs.append(f'<filter id="{i}" x="-20%" y="-20%" width="140%" height="140%"><feMorphology in="SourceAlpha" operator="dilate" radius="{ink/k:.3f}"/>'
+                  '<feColorMatrix values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0"/><feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter>')
+    a.add(f'<g filter="url(#{i})" transform="translate({x+w/2:.2f} {y+h/2:.2f}) scale({-k if flip else k:.4f} {k:.4f}) translate({-bx-bw/2:.2f} {-by-bh/2:.2f})">'
+          + re.search(r'<svg[^>]*>(.*)</svg>', re.sub(r'<!--.*?-->', '', svg, flags=re.S), re.S)[1].strip() + '</g>')
+
+
+# Each house's beast and where it stands: on the shield, on the medal, on the seeker's coin
+BEASTS = {'gryffindor': ('lion', (134, 96, 232, 272), None, None), 'hufflepuff': ('badger', (140, 110, 226, 240), (30, 170, 450, 463), (150, 150, 208, 214)),
+          'ravenclaw': ('eagle', (134, 110, 232, 250), (103, 164, 312, 268), (146, 162, 220, 190)), 'slytherin': ('snake', (140, 92, 224, 300), (167, 150, 178, 206), (134, 130, 236, 346))}
+
+
 def shield(house, move='', shadow=False):
-    animal, mid, deep, light = HOUSES[house]
+    _, mid, deep, light = HOUSES[house]
     a = Art(512, 512)
     outer = smooth('15 3.2, 31 2.8, 47 3.2, 49.8 6!, 50.4 20, 51 36, 48 46.4, 41 54.6, 31 62!, 21 54.6, 14 46.4, 11 36, 11.8 20, 12.2 6!')
     inner = smooth('17.4 9!, 31 8.6, 44.8 9!, 45.2 22, 45.4 36, 42.8 44.4, 37.6 51, 31 56.6!, 24.4 51, 19.2 44.4, 16.8 36, 17.2 22')
@@ -275,7 +294,7 @@ def shield(house, move='', shadow=False):
     a.end(); a.end()
     a.fill(inner, a.rad(230, 190, 300, (0, mid), (1, deep))); a.line(inner, 3, '#000', 'opacity=".5"')
     a.line('M142 74H358', 3, '#fff', 'opacity=".35"')
-    animal(a)
+    mascot(a, *BEASTS[house][:1], *BEASTS[house][1], flip=house == 'gryffindor')
     a.end()
     return a
 
@@ -625,45 +644,19 @@ def coin_rim(back, edge):
 
 
 def disc_gryffindor():
-    """Harry himself comes into it from the game's own picture, by art.rs."""
-    a = coin_rim('#ffd9a0', '#c97a34'); a.end()
+    """Harry himself comes into it from the game's own model, by art.rs. The ring is thinner than the others', as in the game."""
+    a = Art(512, 512)
+    a.disc(256, 252, 150, INK)
+    a.disc(256, 252, 144, a.lin(150, 130, 360, 380, (0, '#fffbe0'), (.35, '#e8bd62'), (.6, '#a06a1c'), (1, '#4a2a06')))
+    a.disc(256, 252, 134, INK)
     return a
 
 
-def disc_hufflepuff():
-    a = coin_rim('#5a1f8a', '#1c0530')
-    d = smooth('20 52!, 18.6 42, 19.4 34, 23 28, 26 25!, 28.4 25.6, 33 25.4, 38 27, 43 28.8, 45.6 30.4, 44.6 32.8, 40 34, 36 36.4!, 42 37.4!, 40.6 40, 36 41.4, 33.6 46, 34 52!')
-    a.line(d, 11); a.fill(d, a.lin(150, 200, 330, 380, (0, '#ffe45c'), (.5, '#f8bc10'), (1, '#c87c04')))
-    a.fill(smooth('43.6 29.8, 38.4 28.2, 32 27.6, 26.6 30.4, 23 37, 22.4 46!, 26.6 46!, 27 38, 30 33.4, 35 31.6, 40 31.4'), '#421a02')
-    a.disc(35 * K, 29.8 * K, 9, '#fff6c8'); a.disc(35.4 * K, 29.8 * K, 4.6, '#000'); a.disc(44.6 * K, 30.8 * K, 9, '#160700')
-    a.line(smooth('36 36.4, 31.6 36, 29.6 37.6', False), 6, '#7a4604'); a.fill(straight('38 35.4, 40 34.6, 39.4 37.4'), '#fff')
-    a.fill(smooth('24.6 27.6, 23.6 24!, 27.4 24.4, 28.4 27'), '#f8bc10', f'stroke="{INK}" stroke-width="6"')
-    a.end(); return a
-
-
-def disc_ravenclaw():
-    a = coin_rim('#1c2f9c', '#040a38')
-    d = smooth('46 52!, 47 42, 44 33, 39.6 26.6, 34 22.6, 29 21.8, 22.6 21.6, 17.6 24!, 22 25, 25.6 26.2!, 19.6 28.4!, 25 30, 28.4 31, 30 35.6, 28.6 42, 27.6 52!')
-    a.line(d, 11); a.fill(d, a.lin(170, 180, 370, 390, (0, '#f0f4ff'), (.45, '#a3afd2'), (1, '#e9edf8')))
-    a.fill(smooth('28.6 21.8, 34 22.6, 39.6 26.8, 43.6 33, 40 36.6!, 38.4 33.6!, 36.4 37.6!, 34.6 33.8!, 32.4 36.8!, 31 32, 27.6 28.6, 26.4 24.6'), a.lin(220, 180, 330, 290, (0, '#8c9ac8'), (1, '#46548c')))
-    for t in ('33 39, 34 43', '37 40, 38.6 45', '41.4 38, 42.6 42', '30.8 41, 31 46'): a.line(smooth(t, False), 5, '#7c88ae')
-    a.disc(30.2 * K, 25.6 * K, 9, '#ffe8a0'); a.disc(30 * K, 25.6 * K, 5, '#000')
-    a.line(smooth('19.4 24, 23.4 23.6, 26.4 24.4', False), 4, '#5a668e')
-    a.end(); return a
-
-
-def disc_slytherin():
-    a = coin_rim('#147a34', '#022a10')
-    silver = a.lin(170, 170, 360, 400, (0, '#fff'), (.5, '#c4bccb'), (1, '#8e8698'))
-    body = taper('27 27, 30.6 22.8, 36 22.4, 40.6 25.6, 41 31, 36 35, 29 38, 25.4 42.6, 27 50', [4, 5.6, 6, 6.2, 6.4, 6.6, 7, 7.4, 8])
-    head = smooth('32 23, 28 22, 23.6 24, 19.4 28.4, 18.6 31.4!, 22 32, 26 30.6!, 24 33.4!, 27.4 34, 31 30.6, 33 27')
-    a.line(body, 13, '#04180a'); a.fill(body, silver)
-    for x, y, u, v in ((36.4, 19.6, 36, 25), (43, 23.6, 38.4, 27), (44, 32, 38.4, 30), (38, 38, 34.6, 33), (31, 41, 27.4, 35.6), (28.6, 43.6, 22, 41.4)): a.line(smooth(f'{x} {y}, {u} {v}', False), 5, '#5f5868')
-    a.line(smooth('21 31.6, 18.4 35, 16.4 35.6', False), 6, '#e0283c'); a.line(smooth('18.4 35, 18.6 37.6', False), 5, '#e0283c')
-    a.line(head, 13, '#04180a'); a.fill(head, silver)
-    a.fill(smooth('23.6 27.6!, 26 25.6, 28.4 27!, 26 28.2'), '#f2cf3a'); a.line('M208 212V224', 4, '#000'); a.line(smooth('22.6 26.4, 26 24.2, 29.4 26', False), 5, '#4a4454')
-    a.line(smooth('20 30.6, 23.6 30, 26 28.8', False), 4, '#4a4454')
-    a.end(); return a
+def disc(house, back, edge):
+    a = coin_rim(back, edge)
+    mascot(a, BEASTS[house][0], *BEASTS[house][2], ink=2.6)
+    a.end()
+    return a
 
 
 def broom():
@@ -968,12 +961,21 @@ def track(house):
 
 
 def seeker(house):
-    """The same seekers' medals as in the duel, small."""
-    a = ALL[f'disc-{house}']()
-    b = Art(32 * K, 32 * K)
-    b.defs, b.n = a.defs, a.n
-    b.body = ['<g transform="translate(128 128) scale(.77) translate(-256 -252)">', *a.body, '</g>']
-    return b
+    """The seekers' own coins: a pale ring, a dark one and a thin pale one. Harry comes into his by art.rs."""
+    a = Art(512, 512)
+    pale = (0, '#ffffff'), (.4, '#efe6cc'), (.7, '#b9ad8e'), (1, '#f2ead4')
+    a.disc(256, 256, 214, INK); a.disc(256, 256, 202, a.lin(90, 70, 420, 440, *pale)); a.disc(256, 256, 178, INK)
+    a.disc(256, 256, 160, a.lin(130, 120, 390, 400, *pale)); a.disc(256, 256, 150, INK)
+    if house == 'gryffindor': return a
+    a.group(a.clip(circle(256, 256, 147)))
+    if house == 'ravenclaw': a.disc(256, 256, 150, a.rad(230, 220, 190, (0, '#4cc4ff'), (.6, '#1a7fe0'), (1, '#0a3a9a')))
+    elif house == 'slytherin': a.disc(256, 256, 150, a.rad(230, 210, 190, (0, '#1f8a2c'), (.6, '#0c4f16'), (1, '#021f08')))
+    else:
+        a.disc(256, 256, 150, a.rad(230, 220, 200, (0, '#f0cdbb'), (1, '#b98a78')))
+        a.fill('M256 100H410V256H256ZM100 256H256V410H100Z', '#140c08')
+    mascot(a, 'eagle-dark' if house == 'ravenclaw' else BEASTS[house][0], *BEASTS[house][3], ink=2)
+    a.end()
+    return a
 
 
 def racing_snitch():
@@ -1166,8 +1168,8 @@ ALL = {
     'foe': lambda: juice('', True), 'foe-end': lambda: juice('left', True),
     'arrows': arrows, 'frame': frame, 'box': box, 'tick': tick, 'blank-card': blank_card, 'held-card': held_card,
     'card-border': card_border, 'star': star, 'snitch': snitch_mark,
-    'disc-gryffindor': disc_gryffindor, 'disc-hufflepuff': disc_hufflepuff, 'disc-ravenclaw': disc_ravenclaw,
-    'disc-slytherin': disc_slytherin, 'broom': broom, 'pitch': pitch,
+    'disc-gryffindor': disc_gryffindor, 'disc-hufflepuff': lambda: disc('hufflepuff', '#5a1f8a', '#1c0530'),
+    'disc-ravenclaw': lambda: disc('ravenclaw', '#1c2f9c', '#040a38'), 'disc-slytherin': lambda: disc('slytherin', '#147a34', '#022a10'), 'broom': broom, 'pitch': pitch,
     **{f'shield-{h}': (lambda h=h: shield(h)) for h in HOUSES},
     'go': lambda: gilded(256, 128, ('G', (48, 19, 140, 107)), ('o', (142, 40, 210, 107)), ink=4.6),
     'start-1': lambda: gilded(128, 128, ('1', (45, 19, 87, 108)), ink=4.6), 'start-2': lambda: gilded(128, 128, ('2', (30, 21, 99, 107)), ink=4.6),

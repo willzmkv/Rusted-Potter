@@ -266,6 +266,11 @@ licences and copyright.
   ([OFL.txt](rust/crates/hp2-ui/assets/fonts/OFL.txt)).
 * **[Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN)**'s `realesr-general-x4v3` weights, which restore the game's small
   pictures, BSD 3-Clause, by Xintao Wang ([licence](LICENSES/Real-ESRGAN-BSD-3-Clause.txt)).
+* **The lion and the eagle** of the house crests are from
+  [Coat of arms of Hogwarts](https://commons.wikimedia.org/wiki/File:Coat_of_arms_of_Hogwarts.svg) by Peeperman, taken out
+  of the arms and recoloured, CC BY-SA 4.0 ([licence](LICENSES/CC-BY-SA-4.0.txt)). So are the drawings with them in
+  (`lion.svg`, `eagle*.svg` in `tools/icons/mascots`; the Gryffindor and Ravenclaw shields, medals and coins in
+  `rust/crates/hp2-ui/assets/art`). The badger and the snake are willzmkv's.
 * **Dear ImGui** (MIT, port/third_party/imgui) and **SMAA** (MIT, Jorge Jimenez et al.).
 
 ### Thanks

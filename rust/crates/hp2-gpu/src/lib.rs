@@ -1,6 +1,7 @@
 pub mod geo;
 pub mod jumper;
 pub mod nv2a;
+pub mod portrait;
 pub mod restore;
 pub mod title;
 

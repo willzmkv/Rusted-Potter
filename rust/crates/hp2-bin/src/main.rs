@@ -331,10 +331,14 @@ fn keycode_to_vk(code: KeyCode) -> Option<u32> {
     })
 }
 
-/// The game's own pictures of foes and people, larger, for the HUD.
+/// The game's own pictures of foes and people, larger, and Harry's likeness, for the HUD.
 fn restore() -> hp2_ui::Restore {
     let game = find_game_dir();
-    Box::new(move |file, texture| hp2_gpu::restore::picture(&game, file, texture))
+    let from = game.clone();
+    hp2_ui::Restore {
+        picture: Box::new(move |file, texture| hp2_gpu::restore::picture(&from, file, texture)),
+        harry: Box::new(move |side| hp2_gpu::portrait::draw(&game, side)),
+    }
 }
 
 fn find_game_dir() -> PathBuf {

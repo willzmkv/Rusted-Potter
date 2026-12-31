@@ -10,3 +10,11 @@ and remaining the copyright of espes, Jannik Vogel and Matt Borgerson.
 
 Shipping the verbatim text alongside those files is an LGPL requirement, not
 a courtesy.
+
+`CC-BY-SA-4.0.txt` is the Creative Commons Attribution-ShareAlike 4.0
+International licence, from
+
+    https://creativecommons.org/licenses/by-sa/4.0/legalcode.txt
+
+It applies to the lion and the eagle of the house crests, by Peeperman, and to
+the drawings made with them; the top-level README lists the files.
