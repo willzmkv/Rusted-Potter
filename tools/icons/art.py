@@ -140,23 +140,6 @@ def shield(house, move='', shadow=False):
     return a
 
 
-def bean():
-    a = Art(512, 512)
-    d = smooth('40 8, 47 11, 51.6 18, 52 27, 48.4 37, 42 46.6, 34 53, 25 55.6, 16.4 53.4, 11.4 47, 11 41, 14.4 35.4, 21 31, 25.6 26, 28.6 18.6, 33 11')
-    a.line(d, 18)
-    a.fill(d, a.rad(300, 250, 270, (0, '#ff5a62'), (.45, '#ec1f33'), (.8, '#b30c20'), (1, '#6d0312'), move='rotate(-52 300 250) scale(1 .8) translate(0 60)'))
-    a.group(a.clip(d))
-    a.line(smooth('53 16, 53 30, 47 42, 38 52, 26 57, 14 54', False), 50, '#52000c', a.blur(16) + ' opacity=".75"')
-    a.line(smooth('47.4 20, 47 29, 42.6 38.6, 35 46', False), 17, '#ff9aa0', a.blur(8) + ' opacity=".6"')
-    a.line(smooth('30.4 20, 27.6 27.4, 22.4 32.4, 16 36.6', False), 9, '#ffb9b4', a.blur(5) + ' opacity=".55"')
-    a.end()
-    # the sugar shell, as a jelly bean's under a lamp
-    a.fill(smooth('39.6 13.4, 43.2 14.6, 43.6 20, 41 26.6, 38 29.4, 36.8 25, 37.4 18'), a.lin(320, 110, 320, 240, (0, '#fff'), (1, '#ffd9d2', .25)))
-    a.fill(smooth('19.4 39.6, 23 37, 28.4 37.2, 30 39.4, 26.4 42, 21.4 42.6'), a.lin(150, 0, 250, 0, (0, '#fff'), (1, '#ffd9d2', .2)))
-    a.disc(43.6 * K, 32 * K, 7, '#fff', 'opacity=".55"')
-    return a
-
-
 def relief(a,blur,high,sharp=70,gloss=.8,shadow=None,az=300,el=52,dark=.3):
     """Makes what is drawn stand out: its own outline as a height, lit from the upper left, with a gleam and a shadow."""
     i = a._id(); light=f'<feDistantLight azimuth="{az}" elevation="{el}"/>'
@@ -242,21 +225,6 @@ def two_houses():
     a.group(a.clip(inner)); a.group(relief(a,5,9,50,.8,(-4,9,8,.75))); a.line('M235 706L870 196',26,'#efb93c'); a.end(); a.end(); return a
 
 
-def pentagon_box():
-    """The tray of the wizard cards, its ten places shown."""
-    a = Art(512, 512)
-    d = straight('32 3.2, 61 26, 50.6 59.4, 13 59.4, 2.8 26')
-    a.line(d, 18); a.fill(d, a.lin(60, 60, 440, 470, (0, '#8d857a'), (.5, '#5d574f'), (1, '#3c3732')))
-    a.group(a.clip(d))
-    for t in ('32 34.6, 32 3', '32 34.6, 60 26.4', '32 34.6, 50 59', '32 34.6, 13.6 59', '32 34.6, 3.6 26.4', '32 34.6, 46.4 14.6', '32 34.6, 55.6 43', '32 34.6, 32 60', '32 34.6, 8.4 43', '32 34.6, 17.6 14.6'):
-        p = pts(t); s = f'M{p[0][0]} {p[0][1]}L{p[1][0]} {p[1][1]}'
-        a.line(s, 13, '#2a2622'); a.line(s, 6, '#cfc6b6')
-    a.line(d, 14, '#d8cfbd', 'opacity=".35"')
-    a.end()
-    a.disc(256, 277, 15, '#2a2622'); a.disc(256, 277, 10, '#e4dccb')
-    return a
-
-
 def pentagon_pieces():
     """One tenth of the card each, enamelled blue: outline, then which of its sides is the card's outer one."""
     a = Art(1024, 1024)
@@ -338,28 +306,6 @@ def juice(end, red):
 PURPLE = ('#f3b4f6', '#c266cc', '#7c1f86', '#4e0f5a')
 
 
-def facets(a, corners, tones, w=13):
-    """A cut stone: one tone for every side, from the middle."""
-    p = [(x * K, y * K) for x, y in corners[1:]]
-    c = (corners[0][0] * K, corners[0][1] * K)
-    a.line(poly(p), 2 * w)
-    for i, tone in enumerate(tones):
-        b, d = p[i], p[(i + 1) % len(p)]
-        a.fill(poly([c, b, d]), tone, f'stroke="{tone}" stroke-width="1.5"')
-    for i in range(len(p)):
-        a.line(f'M{f(c[0])} {f(c[1])}L{f(p[i][0])} {f(p[i][1])}', 3, '#ffd9ff', 'opacity=".45"')
-
-
-def arrows():
-    a = Art(512, 512)
-    l, m, d, e = PURPLE
-    facets(a, [(8.6, 16), (2.2, 1.8), (30, 16), (2.2, 29.8), (6.4, 16)], [l, d, m, e])
-    facets(a, [(55.4, 16), (61.8, 1.8), (57.6, 16), (61.8, 29.8), (34, 16)], [e, m, d, l])
-    facets(a, [(48.6, 37), (36, 34), (48.6, 35.4), (61.4, 34), (48.6, 47)], [m, m, e, l])
-    facets(a, [(15.6, 59.6), (3.2, 62), (15.6, 49), (28.4, 62), (15.6, 60.6)], [l, e, d, d])
-    return a
-
-
 def frame():
     a = Art(512, 512)
     a.add(f'<rect x="20" y="20" width="472" height="464" rx="56" fill="none" stroke="{INK}" stroke-width="40"/>')
@@ -371,29 +317,6 @@ def box():
     a = Art(256, 256)
     a.add(f'<rect x="42" y="50" width="172" height="164" rx="16" fill="none" stroke="{INK}" stroke-width="32"/>')
     a.add('<rect x="42" y="50" width="172" height="164" rx="16" fill="none" stroke="#4a3a28" stroke-width="7"/>')
-    return a
-
-
-def tick():
-    a = Art(256, 256)
-    d = smooth('4 16!, 7.6 13.6, 11.6 12.6, 14.2 16.4!, 18.4 11.6, 23 7.2, 28.6 4!, 28.4 12.4!, 22 16.4, 15.4 23!, 10 19.4')
-    a.line(d, 9, '#5c0004'); a.fill(d, a.lin(60, 40, 170, 190, (0, '#ff6a5c'), (.4, '#ee1418'), (1, '#a80008')))
-    a.line(smooth('6.4 15.6, 11 14, 14.2 18.4!, 20 11.8, 26.6 6.6', False), 5, '#ffb3a6', 'opacity=".85"')
-    return a
-
-
-def blank_card():
-    a = Art(256, 256)
-    d = straight('16 1.4, 31.4 12.6, 25.6 30.8, 6.4 30.8, .6 12.6')
-    a.fill(d, a.lin(40, 30, 220, 240, (0, '#fff'), (1, '#d3d3d3')), 'stroke="#f4f4f4" stroke-width="7" stroke-linejoin="round"')
-    a.fill(straight('16 5, 28 13.8, 23.4 27.8, 8.6 27.8, 4 13.8'), '#e6e6e6')
-    return a
-
-
-def card_border():
-    a = Art(512, 512)
-    d = straight('32 12.6, 52.2 27.4, 44.6 51.4, 19.4 51.4, 11.8 27.4')
-    a.line(d, 27); a.line(d, 15, a.lin(90, 90, 430, 420, (0, '#a8782a'), (.3, '#fff0ae'), (.55, '#d6a53a'), (.8, '#8c5c14'), (1, '#f0cf78')))
     return a
 
 
@@ -515,21 +438,6 @@ def ring():
     hoop(246, 244, 134, 34, INK); hoop(242, 238, 134, 27, a.lin(120, 110, 360, 370, *GOLD))
     hoop(242, 238, 141, 4, '#ffefb0', 'opacity=".55"'); hoop(242, 238, 126, 5, '#5a3006', 'opacity=".7"')
     a.line('M118 206A130 130 0 0 1 206 113', 9, '#fffbe0'); a.line('M330 336A130 130 0 0 1 270 366', 7, '#ffe9a0')
-    return a
-
-
-def ring_glow():
-    a = Art(128 * K, 128 * K)
-    for r, w, o, b in ((226, 90, .22, 44), (222, 40, .2, 20)):
-        a.add(f'<circle cx="512" cy="512" r="{r}" fill="none" stroke="#d8d8a8" stroke-width="{w}" opacity="{o}" {a.blur(b)}/>')
-    return a
-
-
-def clock_hand():
-    a = Art(32 * K, 64 * K)
-    d = smooth('16.4 9.6!, 17.6 17, 18.8 22, 21 29.4!, 19 28.4, 16.4 30.6!, 13.8 28.4, 11.8 29.4!, 14 22, 15.2 17')
-    a.fill(d, '#000', a.blur(16) + ' opacity=".7"'); a.fill(d, '#0c0a08'); a.line(d, 7, '#0c0a08')
-    a.line('M131 100L131 226', 5, '#8a7a50', 'opacity=".7"')
     return a
 
 
@@ -747,13 +655,12 @@ SIGNS = {**{f'pad-{c.lower()}': (lambda c=c: one_button(c)) for c in 'ABXY'}, 'p
 
 
 ALL = {
-    'bean': bean, 'house-points': house_points, 'two-houses': two_houses,
-    'card-tray': pentagon_box, 'card-pieces': pentagon_pieces, 'card-glow': pentagon_glow, 'scar': scar,
+    'house-points': house_points, 'two-houses': two_houses,
+    'card-pieces': pentagon_pieces, 'card-glow': pentagon_glow, 'scar': scar,
     'tube': lambda: tube('mid'), 'tube-right': lambda: tube('right'), 'tube-left': lambda: tube('left'),
     'life': lambda: juice('', False), 'life-end': lambda: juice('right', False),
     'foe': lambda: juice('', True), 'foe-end': lambda: juice('left', True),
-    'arrows': arrows, 'frame': frame, 'box': box, 'tick': tick, 'blank-card': blank_card, 
-    'card-border': card_border, 
+    'frame': frame, 'box': box, 
     'disc-gryffindor': disc_gryffindor, 'disc-hufflepuff': lambda: disc('hufflepuff', '#5a1f8a', '#1c0530'),
     'disc-ravenclaw': lambda: disc('ravenclaw', '#1c2f9c', '#040a38'), 'disc-slytherin': lambda: disc('slytherin', '#147a34', '#022a10'), 
     **{f'shield-{h}': (lambda h=h: shield(h)) for h in HOUSES},
@@ -767,8 +674,8 @@ ALL = {
     'fred': lambda: name_sign('Fred', (26, 4, 39, 22), (40, 8, 80, 22)), 'fred-lit': lambda: name_sign('Fred', (28, 6, 41, 24), (42, 10, 82, 24), True),
     'harry': lambda: name_sign('Harry', (26, 4, 43, 22), (44, 8, 98, 22)), 'harry-lit': lambda: name_sign('Harry', (28, 6, 45, 24), (46, 10, 100, 24), True),
     'fred-glow': lambda: name_glow(25, 81), 'harry-glow': lambda: name_glow(25, 97),
-    'numbers': lambda: counters(False), 'score': lambda: counters(True), 'ring-glow': ring_glow,
-    'clock-hand': clock_hand, 'hogwarts': hogwarts, 
+    'numbers': lambda: counters(False), 'score': lambda: counters(True), 
+    'hogwarts': hogwarts, 
     'snitch-trail': lambda: snitch_trail(False), 'snitch-trail-fast': lambda: snitch_trail(True), 'pad-buttons': pad_buttons,
     **{f'league-{h}': (lambda h=h: shield(h, 'translate(24.7 19.6) scale(.913)')) for h in HOUSES},
     **{f'record-{h}': (lambda h=h: shield(h, 'translate(30 16) scale(.9)', True)) for h in HOUSES},
