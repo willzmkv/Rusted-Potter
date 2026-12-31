@@ -1271,6 +1271,9 @@ impl ApplicationHandler for App {
                                 }
                             }
                         }
+                        // SAFETY: reads a flag.
+                        let bars = ov_active && unsafe { hp2_ffi::hp2_film_has_bars() != 0 };
+                        renderer.set_film(bars);
                         if ov_active {
                             renderer.upload_framebuffer(&self.fb_rgba, 640, 480);
                             if fc == 1 || fc % 60 == 0 {

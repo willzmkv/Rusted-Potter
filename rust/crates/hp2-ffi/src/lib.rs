@@ -144,6 +144,7 @@ extern "C" {
     pub fn hp2_init_guest_stack();
     pub fn hp2_get_framebuffer(out_va: *mut u32, out_pitch: *mut u32, out_flips: *mut u32) -> c_int;
     pub fn hp2_copy_overlay_rgba(dst_rgba: *mut u8, dst_w: u32, dst_h: u32, out_non_black: *mut u32) -> c_int;
+    pub fn hp2_film_has_bars() -> c_int;
     pub fn nv2a_tex_texel(t: *const c_void, face_offset: u32, u: u32, v: u32, out_argb: *mut u32) -> c_int;
     pub fn nv2a_set_aspect(aspect: f32);
     pub static mut g_xbox_mem_offset: isize;

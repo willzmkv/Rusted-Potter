@@ -15,6 +15,8 @@ struct PresentUniforms {
     vibrance: f32,
     grain: f32,
     tick: f32,
+    part: vec2<f32>, // how much of the picture is shown, about its middle
+    pad: vec2<f32>,
 }
 
 @group(0) @binding(0) var fb_tex: texture_2d<f32>;
@@ -40,7 +42,7 @@ fn vs_fullscreen(@builtin(vertex_index) idx: u32) -> VsOut {
     );
     var out: VsOut;
     out.pos = vec4<f32>(positions[idx], 0.0, 1.0);
-    out.uv = uvs[idx];
+    out.uv = 0.5 + (uvs[idx] - 0.5) * params.part;
     return out;
 }
 
@@ -298,7 +300,7 @@ fn fs_present(in: VsOut) -> @location(0) vec4<f32> {
 
     // Vignette
     if (params.vignette > 0.0) {
-        let d = distance(in.uv, vec2<f32>(0.5, 0.5));
+        let d = length((in.uv - 0.5) / params.part);
         let vig = 1.0 - smoothstep(0.35, 0.85, d) * params.vignette;
         col = col * vig;
     }

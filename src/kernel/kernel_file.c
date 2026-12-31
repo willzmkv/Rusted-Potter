@@ -807,6 +807,15 @@ static NTSTATUS errno_to_status(int e)
     }
 }
 
+/* Whether the movie opened last is the opening film (hpengx.xmv and its other languages), whose wide picture has black
+ * bars above and below within the 4:3 frame. The logos fill theirs. */
+static int s_film_opened;
+
+int hp2_film_has_bars(void)
+{
+    return __atomic_load_n(&s_film_opened, __ATOMIC_RELAXED);
+}
+
 NTSTATUS __stdcall xbox_NtCreateFile(
     PHANDLE FileHandle, ACCESS_MASK DesiredAccess,
     PXBOX_OBJECT_ATTRIBUTES ObjectAttributes, PXBOX_IO_STATUS_BLOCK IoStatusBlock,
@@ -843,6 +852,10 @@ NTSTATUS __stdcall xbox_NtCreateFile(
         }
         return errno_to_status(e);
     }
+
+    const char *ext = strrchr(host_path, '.'), *name = strrchr(host_path, '/');
+    if (ext && !strcasecmp(ext, ".xmv"))
+        __atomic_store_n(&s_film_opened, !strncasecmp(name ? name + 1 : host_path, "hp", 2), __ATOMIC_RELAXED);
 
     *FileHandle = w32_open_handle(fd, host_path);
     if (IoStatusBlock) {

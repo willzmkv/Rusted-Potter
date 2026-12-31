@@ -33,6 +33,9 @@ struct PresentUniforms {
     grain: f32,
     /// Changes with every picture, for the grain.
     tick: f32,
+    /// How much of the picture is shown, across and down, about its middle.
+    part: [f32; 2],
+    _pad: [f32; 2],
 }
 
 impl PresentUniforms {
@@ -73,6 +76,8 @@ impl PresentUniforms {
             vibrance: s.vibrance as f32 / 100.0,
             grain: s.grain as f32 / 100.0,
             tick: 0.0,
+            part: [1.0; 2],
+            _pad: [0.0; 2],
         }
     }
 }
@@ -86,6 +91,8 @@ pub struct WgpuRenderer {
     pub queue: Arc<wgpu::Queue>,
     pub config: wgpu::SurfaceConfiguration,
     has_mailbox: bool,
+    /// The picture is the opening film, whose own black bars are to stay out of sight.
+    film: bool,
     fb_texture: wgpu::Texture,
     fb_width: u32,
     fb_height: u32,
@@ -224,7 +231,7 @@ impl WgpuRenderer {
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
@@ -297,6 +304,7 @@ impl WgpuRenderer {
 
         Ok(Self {
             has_mailbox,
+            film: false,
             tick: 0,
             instance,
             surface,
@@ -420,6 +428,10 @@ impl WgpuRenderer {
         self.gamma_lut.copy_from_slice(lut);
     }
 
+    pub fn set_film(&mut self, film: bool) {
+        self.film = film;
+    }
+
     /// Upload an RGBA8 guest framebuffer snapshot (640x480 by default).
     pub fn upload_framebuffer(&self, rgba: &[u8], width: u32, height: u32) {
         if width != self.fb_width || height != self.fb_height {
@@ -470,6 +482,11 @@ impl WgpuRenderer {
         self.tick = (self.tick + 1) % 1024;
         let mut uniforms = PresentUniforms::from_settings_sized(settings, src_w, src_h);
         uniforms.tick = self.tick as f32;
+        let film = self.film && !use_nv2a && settings.aspect != AspectMode::Standard;
+        if film {
+            let (_, _, w, h) = present_viewport(self.config.width, self.config.height, settings.aspect, true);
+            uniforms.part = film_part(w as f32 / h.max(1) as f32);
+        }
         self.queue
             .write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&uniforms));
 
@@ -498,7 +515,7 @@ impl WgpuRenderer {
                 occlusion_query_set: None,
                 timestamp_writes: None,
             });
-            let (vx, vy, vw, vh) = present_viewport(self.config.width, self.config.height, settings.aspect, use_nv2a);
+            let (vx, vy, vw, vh) = present_viewport(self.config.width, self.config.height, settings.aspect, use_nv2a || film);
             if vw > 0 && vh > 0 {
                 pass.set_viewport(vx as f32, vy as f32, vw as f32, vh as f32, 0.0, 1.0);
             }
@@ -590,6 +607,14 @@ pub fn present_viewport(win_w: u32, win_h: u32, aspect: AspectMode, use_nv2a: bo
     }
 }
 
+/// The part of the opening film's 640x480 that fills a view of the shape `aspect`: its picture is the 332 lines in the
+/// middle, less what the view cannot hold at the sides or above and below.
+fn film_part(aspect: f32) -> [f32; 2] {
+    const LINES: f32 = 332.0;
+    let film = 640.0 / LINES;
+    [(aspect / film).min(1.0), LINES / 480.0 * (film / aspect).min(1.0)]
+}
+
 /// Compute aspect-preserving viewport `(x, y, w, h)` for a target ratio inside a window.
 pub fn compute_viewport(win_w: u32, win_h: u32, target_aspect: f32) -> (u32, u32, u32, u32) {
     if win_w == 0 || win_h == 0 || target_aspect <= 0.0 {
@@ -619,6 +644,12 @@ mod tests {
         // Opening XMV movies (!use_nv2a) pillarbox to 4:3 even in Ultrawide mode.
         assert_eq!(present_viewport(2560, 1080, AspectMode::Ultrawide, false), (560, 0, 1440, 1080));
         assert_eq!(present_viewport(2560, 1080, AspectMode::Ultrawide, true), (0, 0, 2560, 1080));
+        // The film fills the view, without its bars and without being stretched
+        for aspect in [16.0 / 9.0, 64.0 / 27.0, 32.0 / 9.0] {
+            let [across, down] = film_part(aspect);
+            assert!(across <= 1.0 && down <= 332.0 / 480.0 && (across == 1.0 || down == 332.0 / 480.0));
+            assert!((across * 640.0 / (down * 480.0) - aspect).abs() < 1e-3);
+        }
     }
 
     #[test]
@@ -703,7 +734,7 @@ mod tests {
             entries: &[
                 wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None },
                 wgpu::BindGroupLayoutEntry { binding: 1, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
-                wgpu::BindGroupLayoutEntry { binding: 2, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }, count: None },
+                wgpu::BindGroupLayoutEntry { binding: 2, visibility: wgpu::ShaderStages::VERTEX_FRAGMENT, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }, count: None },
             ],
         });
         let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
