@@ -1334,8 +1334,8 @@ impl ApplicationHandler for App {
                                 if scene.render(dev, q, enc, (w, h), dt) {
                                     overlay.set_title_view(dev, scene.view().unwrap());
                                 }
-                                let (near, side, pitch) = scene.engine();
-                                let engine = hp2_audio::scene::Heard { near, side, pitch };
+                                let (near, side, pitch, rush) = scene.engine();
+                                let engine = hp2_audio::scene::Heard { near, side, pitch, rush };
                                 heard = (engine, bridge::effects_volume(), scene.take_stroke());
                             }
                         }

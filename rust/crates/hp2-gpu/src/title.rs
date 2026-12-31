@@ -448,16 +448,19 @@ impl TitleScene {
         })
     }
 
-    /// The car as heard from the camera: how near (0 to 1), on which side (-1 to 1), and its engine's pace, which
-    /// follows its speed and rises as it comes and falls as it goes.
-    pub fn engine(&self) -> (f32, f32, f32) {
+    /// The car as heard from the camera: how near (0 to 1), on which side (-1 to 1), its engine's pace, which follows its
+    /// speed and rises as it comes and falls as it goes, and how nearly it runs the camera over (0 to 1).
+    pub fn engine(&self) -> (f32, f32, f32, f32) {
         let (at, way) = (self.flight.at(), unit(Flight::curve(self.flight.along).1));
         let from = sub(at, EYE);
         let far = dot(from, from).sqrt().max(1.0);
         let [right, _, _] = axes(EYE, LOOK);
         let going = dot(way, mul(from, 1.0 / far)) * self.flight.speed;
         let pace = 1.05 + (self.flight.speed / 34.0).min(1.5) * 0.45;
-        (1.0 / (1.0 + (far / 17.0).powf(1.7)), dot(from, right) / far, pace / (1.0 + going * 2.0 / 343.0))
+        // The laps keep some 12 metres off, where this is next to nothing
+        let rush = 1.0 / (1.0 + (far / 4.5).powi(4));
+        let near = 1.0 / (1.0 + (far / 17.0).powf(1.7));
+        (near, dot(from, right) / far, pace / (1.0 + going * (2.0 + 8.0 * rush) / 343.0), rush)
     }
 
     /// The lightning that has struck since the last call.

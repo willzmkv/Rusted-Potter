@@ -44,12 +44,14 @@ fn level(s: &[f32], span: usize) -> Vec<f32> {
     s.iter().enumerate().map(|(i, v)| (v * 0.1 / loud(i)).clamp(-1.0, 1.0)).collect()
 }
 
-/// How the engine is heard: how loud (0 to 1), from which side (-1 to 1), and how fast it runs (1 as recorded).
+/// How the engine is heard: how loud (0 to 1), from which side (-1 to 1), how fast it runs (1 as recorded),
+/// and how nearly it runs the listener over (0 to 1).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Heard {
     pub near: f32,
     pub side: f32,
     pub pitch: f32,
+    pub rush: f32,
 }
 
 /// The engine without end: pieces of the recording from chance places, each joined to the last where their beats meet,
@@ -111,6 +113,48 @@ fn between(s: &[f32], at: f32) -> f32 {
     a + (b - a) * at.fract()
 }
 
+/// The car going by within a metre: the air it pushes, and a blow when it is nearest.
+#[derive(Default)]
+struct Rush {
+    chance: u32,
+    /// The air's low part, and the lower part of that, which is taken away again.
+    air: f32,
+    deep: f32,
+    most: f32,
+    /// Seconds since the blow.
+    blow: Option<f32>,
+    turn: f32,
+}
+
+impl Rush {
+    /// `near`: how nearly it runs one over, 0 to 1.
+    fn next(&mut self, near: f32, tick: f32) -> f32 {
+        const TAU: f32 = std::f32::consts::TAU;
+        self.chance = self.chance.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let noise = (self.chance >> 16) as f32 / 32768.0 - 1.0;
+        let through = |hertz: f32| 1.0 - (-TAU * hertz * tick).exp();
+        self.air += (noise - self.air) * through(200.0 + 1800.0 * near * near);
+        self.deep += (self.air - self.deep) * through(90.0);
+        let mut v = (self.air - self.deep) * near * 0.9;
+
+        self.most = self.most.max(near);
+        if self.most > 0.5 && near < self.most - 0.01 {
+            (self.most, self.blow, self.turn) = (f32::MIN, Some(0.0), 0.0);
+        } else if near < 0.1 {
+            self.most = 0.0;
+        }
+        if let Some(t) = &mut self.blow {
+            self.turn += TAU * (38.0 + 50.0 * (-*t / 0.06).exp()) * tick;
+            v += self.turn.sin() * (*t / 0.004).min(1.0) * (-*t / 0.28).exp() * 0.9;
+            *t += tick;
+            if *t > 2.0 {
+                self.blow = None;
+            }
+        }
+        v
+    }
+}
+
 struct Clap {
     which: usize,
     /// Below nothing while the sound is still on its way.
@@ -131,6 +175,7 @@ pub struct Player {
     level: f32,
     volume: f32,
     engine: Engine,
+    rush: Rush,
     claps: Vec<Clap>,
     /// The menu's sound going out: which, how far, how loud.
     cue: Option<(usize, f32, f32)>,
@@ -191,7 +236,9 @@ impl Player {
         ease(&mut self.level, self.volume, 0.35);
         ease(&mut self.now.near, self.aim.near, 0.08);
         ease(&mut self.now.side, self.aim.side, 0.08);
-        ease(&mut self.now.pitch, self.aim.pitch, 0.15);
+        // Its tone falls just as it goes by
+        ease(&mut self.now.pitch, self.aim.pitch, 0.15 - 0.1 * self.now.rush);
+        ease(&mut self.now.rush, self.aim.rush, 0.03);
 
         let mut out = [0.0; 2];
         let mut add = |v: f32, side: f32| {
@@ -200,7 +247,13 @@ impl Player {
             out[1] += v * turn.sin();
         };
         let step = self.now.pitch.max(0.0) * sounds.rate / rate;
-        add(self.engine.next(&sounds.engine, step, sounds.rate, 1.0 / rate) * self.now.near, self.now.side);
+        let rush = self.now.rush;
+        let engine = self.engine.next(&sounds.engine, step, sounds.rate, 1.0 / rate) * self.now.near * (1.0 + 4.0 * rush);
+        let by = engine + self.rush.next(rush, 1.0 / rate);
+        // As it is, but for the loudest moment, which is rounded off
+        let by = if rush > 0.01 { by + (by.tanh() - by) * (rush * 4.0).min(1.0) } else { by };
+        // So near it is not on one side alone
+        add(by, self.now.side * (1.0 - 0.5 * rush));
         self.claps.retain_mut(|c| {
             let s = &sounds.thunder[c.which];
             if c.at >= 0.0 {
@@ -226,7 +279,7 @@ mod tests {
     #[test]
     fn it_is_heard_from_its_side_only_while_the_picture_is_shown() {
         let mut p = player();
-        p.hear(Heard { near: 1.0, side: -1.0, pitch: 1.0 }, 1.0);
+        p.hear(Heard { near: 1.0, side: -1.0, pitch: 1.0, rush: 0.0 }, 1.0);
         let heard = (0..3000).map(|_| p.next(1000.0)).last().unwrap();
         assert!(heard[0] > 0.38 && heard[1].abs() < 0.01, "{heard:?}");
         p.hear(Heard::default(), 0.0);
@@ -251,6 +304,45 @@ mod tests {
         p.cue(1, 0.5);
         let heard: Vec<f32> = (0..200).map(|_| p.next(1000.0)[0]).collect();
         assert!((heard[0] - 0.2).abs() < 1e-6 && (heard[90] - 0.2).abs() < 1e-6 && heard[110] == 0.0);
+    }
+
+    #[test]
+    fn a_car_that_nearly_hits_is_loud_and_strikes_once() {
+        let mut p = player();
+        let mut loud = |rush: f32, p: &mut Player| {
+            p.hear(Heard { near: 1.0, side: 0.0, pitch: 1.0, rush }, 1.0);
+            let heard: Vec<f32> = (0..1000).map(|_| p.next(1000.0)[0]).collect();
+            assert!(heard.iter().all(|v| v.abs() <= 1.0));
+            (heard.iter().map(|v| v * v).sum::<f32>() / 1000.0).sqrt()
+        };
+        let far = loud(0.0, &mut p);
+        assert!(p.rush.blow.is_none());
+        assert!(loud(0.9, &mut p) > far * 1.5 && p.rush.blow.is_none());
+        loud(0.6, &mut p);
+        assert!(p.rush.blow.is_some());
+        loud(0.0, &mut p);
+        loud(0.0, &mut p);
+        loud(0.0, &mut p);
+        assert!(p.rush.blow.is_none());
+    }
+
+    /// `HP2_PASS_WAV=<file>`: the way in to the title as heard, as 48000 pairs of f32 a second.
+    #[test]
+    #[ignore = "needs the game; HP2_GAME_DIR=<dir>"]
+    fn write_the_pass() {
+        let Ok(to) = std::env::var("HP2_PASS_WAV") else { return };
+        let sounds = Sounds::load(Path::new(&std::env::var("HP2_GAME_DIR").unwrap())).unwrap();
+        let mut p = Player { sounds: Some(Arc::new(sounds)), ..Default::default() };
+        let mut out = Vec::new();
+        for i in 0..48_000 * 5 {
+            let (ahead, side) = (-14.0 + 10.5 * i as f32 / 48_000.0, 1.9f32);
+            let far = ahead.hypot(side);
+            let rush = 1.0 / (1.0 + (far / 4.5).powi(4));
+            let pitch = 1.2 / (1.0 + ahead / far * 10.5 * (2.0 + 8.0 * rush) / 343.0);
+            p.hear(Heard { near: 1.0 / (1.0 + (far / 17.0).powf(1.7)), side: side / far, pitch, rush }, 1.0);
+            out.extend(p.next(48_000.0).iter().flat_map(|v| v.to_le_bytes()));
+        }
+        std::fs::write(to, out).unwrap();
     }
 
     #[test]
