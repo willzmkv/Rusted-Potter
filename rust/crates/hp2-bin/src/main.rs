@@ -401,6 +401,15 @@ fn apply_guest_aspect(aspect: hp2_config::AspectMode) {
 }
 
 #[cfg(feature = "link-xboxrecomp")]
+fn apply_frame_rate(frame_rate: u32) {
+    extern "C" {
+        static mut g_xbox_frame_rate: i32;
+    }
+    // SAFETY: `g_xbox_frame_rate` is a `volatile LONG` read by the guest pacing loop.
+    unsafe { std::ptr::write_volatile(std::ptr::addr_of_mut!(g_xbox_frame_rate), frame_rate as i32) };
+}
+
+#[cfg(feature = "link-xboxrecomp")]
 fn init_guest_memory_early(game_dir: &PathBuf, settings: &Settings) -> Result<(Vec<u8>, AudioOutput), String> {
     use std::ffi::CString;
     set_default_recomp_env();
@@ -433,6 +442,7 @@ fn init_guest_memory_early(game_dir: &PathBuf, settings: &Settings) -> Result<(V
         hp2_ffi::recomp_dispatch_init();
     }
     apply_guest_aspect(settings.aspect);
+    apply_frame_rate(settings.frame_rate);
     Ok((xbe_data, audio))
 }
 
@@ -1139,6 +1149,8 @@ impl ApplicationHandler for App {
                         #[cfg(feature = "link-xboxrecomp")]
                         apply_guest_aspect(self.settings.aspect);
                         #[cfg(feature = "link-xboxrecomp")]
+                        apply_frame_rate(self.settings.frame_rate);
+                        #[cfg(feature = "link-xboxrecomp")]
                         if let Some(lock) = SHARED_NV2A.get() {
                             if let Ok(mut nv) = lock.lock() {
                                 nv.set_aniso(self.settings.aniso);
@@ -1295,11 +1307,13 @@ impl ApplicationHandler for App {
                             log::warn!("[GPU] surface error (other); skipping frame");
                         }
                     }
-                    // More pictures than the screen can show only take the machine's time from the game
-                    if !self.settings.vsync {
-                        let rate = window.current_monitor().and_then(|m| m.refresh_rate_millihertz()).unwrap_or(60_000).max(60_000);
-                        std::thread::sleep(Duration::from_secs_f64(1000.0 / rate as f64).saturating_sub(now.elapsed()));
-                    }
+                    // Never run above 144 Hz, and with vsync off no faster than the screen (at least 60 Hz).
+                    let rate = if self.settings.vsync {
+                        144_000
+                    } else {
+                        window.current_monitor().and_then(|m| m.refresh_rate_millihertz()).unwrap_or(60_000).clamp(60_000, 144_000)
+                    };
+                    std::thread::sleep(Duration::from_secs_f64(1000.0 / rate as f64).saturating_sub(now.elapsed()));
                     window.request_redraw();
                 }
             }

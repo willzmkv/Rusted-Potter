@@ -681,6 +681,30 @@ static int edge_top_left(float dx, float dy)
 
 static int s_use_gpu;
 
+/* Pictures a second. The title takes one fixed step a frame, so a machine that cannot draw them all would run it slow:
+ * the steps go on and every other picture is left out. Never two in a row: below 30 a second it does run slow. */
+volatile LONG g_xbox_frame_rate = 60;
+static int s_frame_late;
+static uint32_t s_flip_targets[4];
+static unsigned s_flip_target_next;
+
+static int is_flip_target(uint32_t offset)
+{
+    int i;
+    for (i = 0; i < 4; i++)
+        if (s_flip_targets[i] && s_flip_targets[i] == offset)
+            return 1;
+    return 0;
+}
+
+static void note_flip_target(uint32_t offset)
+{
+    if (offset && !is_flip_target(offset)) {
+        s_flip_targets[s_flip_target_next & 3] = offset;
+        s_flip_target_next++;
+    }
+}
+
 /* A host that draws on a thread of its own (rust/crates/hp2-bin/src/drawer.rs) calls f(arg) when it gets this far. */
 #ifndef _WIN32
 __attribute__((weak)) void hp2_nv2a_gpu_then(void (*f)(uint32_t), uint32_t arg);
@@ -713,6 +737,8 @@ static void clear_surface(uint32_t param)
     if (s_use_gpu) {
         Nv2aGpuState g;
         if (!s_gpu.color_offset || !s_gpu.clip_w || !s_gpu.clip_h)
+            return;
+        if (s_frame_late && is_flip_target(s_gpu.color_offset))
             return;
         gpu_state(&g);
         if (surface_write_refused(g.color_base, 1, "clear"))
@@ -2706,6 +2732,8 @@ static void raster_batch(void)
         return;
 
     if (s_use_gpu) {
+        if (s_frame_late && is_flip_target(s_gpu.color_offset))
+            return;
         if (s_gpu.idx_count >= 3)
             gpu_batch();
         return;
@@ -3579,6 +3607,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         if (s_use_gpu) {
             uint32_t done = s_gpu.drawn_offset ? s_gpu.drawn_offset
                                                : s_gpu.color_offset;
+            static int late;
             /* The stall waits for the display to take the new buffer, at
              * the next vertical blank. The software rasteriser was slow
              * enough to hide that; on the GPU the title ran at 600 fps. */
@@ -3590,8 +3619,11 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
                     QueryPerformanceFrequency(&freq);
                 period = freq.QuadPart * 1001 / 60000 / g_xbox_host_speed;
                 QueryPerformanceCounter(&now);
+                /* From a whole period behind until the clock is caught up again */
+                late = next.QuadPart && now.QuadPart - next.QuadPart > (late ? 0 : period);
                 if (!next.QuadPart || now.QuadPart - next.QuadPart > 4 * period)
-                    next.QuadPart = now.QuadPart;
+                    /* A machine too slow stays behind, or it would draw two in a row; after a long wait it starts afresh */
+                    next.QuadPart = now.QuadPart - (now.QuadPart - next.QuadPart > 8 * period ? 0 : 2 * period);
                 while (now.QuadPart < next.QuadPart) {
                     LONGLONG left = (next.QuadPart - now.QuadPart) * 1000 / freq.QuadPart;
                     Sleep(left > 1 ? (DWORD)(left - 1) : 0);
@@ -3599,10 +3631,17 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
                 }
                 next.QuadPart += period;
             }
-            /* 0: a flip whose picture is not to be shown; the host still counts it */
-            nv2a_gpu_flip(done && !s_frame_skipped ? dma_resolve(done) : 0);
+            if (done && !s_frame_skipped && !s_frame_late) {
+                note_flip_target(done);
+                nv2a_gpu_flip(dma_resolve(done));
+            } else {
+                /* 0: a flip whose picture is not to be shown; the host still counts it */
+                nv2a_gpu_flip(0);
+            }
             if (g_nv2a_hide_hud > 0) g_nv2a_hide_hud--;
             frame_skip_next();
+            s_frame_late = g_xbox_host_speed == 1 && !s_frame_late
+                           && (g_xbox_frame_rate == 30 || late);
             if (s_prof_batches >= 100 && s_gpu.flips % 15 == 0) {
                 fprintf(stderr, "[CPROF] f=%u m=%u pb=%.1fms batches=%u verts=%u vsh=%.1fms fetch=%.1fms state=%.1fms gpu_draw=%.1fms\n",
                         s_gpu.flips, s_prof_methods, g_prof_pb_us * 1e-3,

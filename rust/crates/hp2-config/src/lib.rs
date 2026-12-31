@@ -198,6 +198,7 @@ pub struct Settings {
     pub grain: u32,
     pub fov: u32,
     pub vsync: bool,
+    pub frame_rate: u32,
     pub aniso: u32,
     pub msaa: u32,
     pub smaa: bool,
@@ -262,6 +263,7 @@ impl Default for Settings {
             grain: 0,
             fov: 100,
             vsync: true,
+            frame_rate: 60,
             aniso: 0,
             msaa: 0,
             smaa: false,
@@ -442,6 +444,11 @@ impl Settings {
         if let Some(v) = get("RECOMP_VSYNC") {
             self.vsync = v != "0" && !v.eq_ignore_ascii_case("false");
         }
+        if let Some(v) = get("RECOMP_FRAME_RATE") {
+            if let Ok(fps) = v.parse::<u32>() {
+                self.frame_rate = fps;
+            }
+        }
         if let Some(v) = get("RECOMP_SPEAKERS") {
             if let Ok(ch) = v.parse::<u32>() {
                 self.speakers = if ch >= 6 { 6 } else { 2 };
@@ -483,6 +490,10 @@ impl Settings {
             self.internal_height = self.internal_height.clamp(240, 2880);
         }
         self.render_percent = self.render_percent.clamp(25, 200);
+        self.frame_rate = [30, 60, 75, 100, 120, 144]
+            .into_iter()
+            .min_by_key(|&r| self.frame_rate.abs_diff(r))
+            .unwrap();
         self.aniso = match self.aniso {
             0 | 1 => 0,
             2 => 2,
@@ -603,6 +614,7 @@ mod tests {
         assert_eq!(s.speakers, 2);
         s.apply_env_overrides(|k| match k {
             "RECOMP_ASPECT" => Some("21:9".into()),
+            "RECOMP_FRAME_RATE" => Some("120".into()),
             "RECOMP_ANISO" => Some("16".into()),
             "RECOMP_MSAA" => Some("4".into()),
             "RECOMP_AA" => Some("fxaa".into()),
@@ -613,10 +625,16 @@ mod tests {
         });
         s.clamp();
         assert_eq!(s.aspect, AspectMode::Ultrawide);
+        assert_eq!(s.frame_rate, 120);
         assert_eq!((s.aniso, s.msaa, s.internal_scale), (16, 4, 3));
         assert_eq!(s.aa_mode, AaMode::Fxaa);
         assert_eq!(s.upscaler, UpscalerMode::Fsr1);
         assert!(s.stochastic_tiling);
+        for (raw, want) in [(0, 30), (30, 30), (44, 30), (46, 60), (67, 60), (70, 75), (90, 100), (115, 120), (133, 144), (240, 144)] {
+            s.frame_rate = raw;
+            s.clamp();
+            assert_eq!(s.frame_rate, want, "raw={raw}");
+        }
     }
 
     #[test]
@@ -625,6 +643,7 @@ mod tests {
         let decoded: Settings = toml::from_str(legacy).unwrap();
         assert_eq!(decoded.ui_scale, UiScale::Standard);
         assert_eq!(decoded.ui_language, UiLanguage::En);
+        assert_eq!(decoded.frame_rate, 60);
         assert_eq!(UiScale::Smaller.factor(720), 1.0);
         assert!(!UiScale::smaller_available(720));
         assert!(UiScale::smaller_available(1080));

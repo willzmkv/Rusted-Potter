@@ -223,6 +223,16 @@ pub fn build(page: Page, s: &Settings, height: u32, status: &str, config: &str) 
                 sizes,
                 |s, v| s.ui_scale = v,
             );
+            p.choice(
+                ("Frame rate", "Taxa de quadros"),
+                (
+                    "30 draws every other frame: lighter, and just as fast.",
+                    "30 desenha um quadro sim, outro não: mais leve, na mesma velocidade.",
+                ),
+                s.frame_rate,
+                vec![(30, "30".into()), (60, "60".into())],
+                |s, v| s.frame_rate = v,
+            );
             p.toggle(
                 ("Vertical sync", "Sincronização vertical"),
                 ("Waits for the screen, so the picture never tears.", "Espera pela tela, para a imagem não rasgar."),
@@ -478,6 +488,7 @@ pub fn reset_video(s: &mut Settings) {
         fov: d.fov,
         ui_scale: d.ui_scale,
         vsync: d.vsync,
+        frame_rate: d.frame_rate,
         fps_counter: d.fps_counter,
         aniso: d.aniso,
         msaa: d.msaa,
