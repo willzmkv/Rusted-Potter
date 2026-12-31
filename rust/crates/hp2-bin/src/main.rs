@@ -210,7 +210,7 @@ pub unsafe extern "C" fn hp2_audio_submit_samples(samples: *const i16, num_frame
 }
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
-use winit::dpi::PhysicalSize;
+use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
@@ -232,24 +232,31 @@ fn on_wayland(window: &Window) -> bool {
     window.window_handle().is_ok_and(|h| matches!(h.as_raw(), RawWindowHandle::Wayland(_)))
 }
 
+fn primary_monitor(window: &Window) -> Option<winit::monitor::MonitorHandle> {
+    window
+        .primary_monitor()
+        .or_else(|| window.available_monitors().find(|m| m.position() == PhysicalPosition::new(0, 0)))
+}
+
 /// `size`: the monitor's own mode to ask for when the whole screen is wanted.
 fn apply_display_mode(window: &Window, mode: hp2_config::DisplayMode, size: PhysicalSize<u32>) {
+    let target = primary_monitor(window);
     match mode {
         hp2_config::DisplayMode::Windowed => {
             window.set_fullscreen(None);
             window.set_maximized(false);
             window.set_decorations(true);
         }
-        hp2_config::DisplayMode::Borderless => window.set_fullscreen(Some(Fullscreen::Borderless(None))),
+        hp2_config::DisplayMode::Borderless => window.set_fullscreen(Some(Fullscreen::Borderless(target))),
         hp2_config::DisplayMode::Fullscreen => {
             // The monitor to itself, in the window's size where it has such a mode
-            let monitor = window.current_monitor().filter(|_| !on_wayland(window));
+            let monitor = target.clone().or_else(|| window.current_monitor()).filter(|_| !on_wayland(window));
             let mode = monitor.and_then(|m| {
                 m.video_modes()
                     .filter(|v| v.size() == size)
                     .max_by_key(|v| (v.bit_depth(), v.refresh_rate_millihertz()))
             });
-            window.set_fullscreen(Some(mode.map_or(Fullscreen::Borderless(None), Fullscreen::Exclusive)));
+            window.set_fullscreen(Some(mode.map_or(Fullscreen::Borderless(target), Fullscreen::Exclusive)));
         }
     }
 }
