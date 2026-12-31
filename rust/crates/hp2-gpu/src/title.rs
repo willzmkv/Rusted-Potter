@@ -809,7 +809,7 @@ struct Flight {
 
 const POINTS: usize = 10;
 /// How fast the car may turn, in radians a second.
-const SWING: f32 = 0.6;
+const SWING: f32 = 1.0;
 /// How far to the side the picture reaches at one metre ahead, on a 21:9 screen.
 const WIDEST: f32 = 1.0;
 
@@ -818,94 +818,94 @@ const WIDEST: f32 = 1.0;
 const LAPS: [[V3; POINTS]; 7] = [
     // Out over the lake, back along the castle's wall, off to the hills
     [
-        [14.0, -20.0, -3.6],
-        [12.0, -5.0, -2.7],
-        [13.0, 8.0, -2.0],
-        [24.0, 24.0, 0.0],
-        [60.0, 48.0, 6.0],
-        [105.0, 50.0, 14.0],
-        [130.0, 5.0, 18.0],
-        [125.0, -50.0, 24.0],
-        [90.0, -75.0, 16.0],
-        [36.0, -42.0, 2.0],
+        [21.0, -24.0, -3.4],
+        [11.5, -12.0, -2.8],
+        [9.0, 2.0, -2.4],
+        [14.5, 16.0, -1.7999999999999998],
+        [36.0, 36.0, 2.0],
+        [82.0, 52.0, 10.0],
+        [125.0, 28.0, 17.0],
+        [130.0, -28.0, 22.0],
+        [98.0, -62.0, 16.0],
+        [46.0, -44.0, 3.0],
     ],
     // Round behind the towers
     [
-        [14.0, -19.0, -3.2],
-        [11.5, -5.0, -2.2],
-        [14.0, 8.0, -0.6],
-        [24.0, 24.0, 4.0],
-        [80.0, 60.0, 26.0],
-        [190.0, 118.0, 62.0],
-        [330.0, 100.0, 95.0],
-        [330.0, 0.0, 92.0],
-        [210.0, -95.0, 56.0],
-        [60.0, -60.0, 8.0],
+        [21.0, -24.0, -3.0],
+        [11.5, -12.0, -2.4],
+        [9.0, 2.0, -2.0],
+        [14.5, 16.0, -1.4],
+        [40.0, 42.0, 8.0],
+        [110.0, 86.0, 40.0],
+        [300.0, 130.0, 95.0],
+        [345.0, -10.0, 96.0],
+        [200.0, -110.0, 56.0],
+        [62.0, -54.0, 7.0],
     ],
-    // From the hills straight at the camera and past it
+    // From the hills straight at the camera, past it and round behind
     [
-        [16.0, -24.0, -3.4],
-        [15.0, -6.0, -3.6],
-        [17.0, 10.0, -3.0],
-        [28.0, 28.0, 1.0],
-        [70.0, 52.0, 10.0],
-        [128.0, 42.0, 28.0],
-        [135.0, -30.0, 30.0],
-        [90.0, -22.0, 13.0],
-        [38.0, -5.0, 3.4],
-        [-16.0, -13.0, 3.0],
+        [21.0, -24.0, -4.2],
+        [11.5, -12.0, -3.6],
+        [9.0, 2.0, -3.2],
+        [14.5, 16.0, -2.6],
+        [40.0, 38.0, 3.0],
+        [96.0, 56.0, 18.0],
+        [138.0, 14.0, 30.0],
+        [104.0, -14.0, 17.0],
+        [48.0, -2.0, 5.0],
+        [-12.0, 4.2, 1.2],
     ],
     // Down to the water, then up over the pines
     [
-        [14.0, -21.0, -2.6],
-        [12.5, -6.0, -3.0],
-        [14.0, 9.0, -3.6],
-        [24.0, 24.0, -6.0],
-        [55.0, 40.0, -14.0],
-        [95.0, 40.0, -17.0],
-        [120.0, 0.0, -13.0],
-        [130.0, -52.0, 10.0],
-        [118.0, -84.0, 34.0],
-        [40.0, -46.0, 5.0],
+        [21.0, -24.0, -3.4],
+        [11.5, -12.0, -2.8],
+        [9.0, 2.0, -2.4],
+        [14.5, 16.0, -1.7999999999999998],
+        [34.0, 32.0, -6.0],
+        [70.0, 46.0, -14.0],
+        [112.0, 28.0, -16.0],
+        [134.0, -30.0, 4.0],
+        [110.0, -72.0, 28.0],
+        [50.0, -50.0, 6.0],
     ],
-    // From here on the laps close by. Two circles before the camera
+    // From here on the laps close by. One wide round before the camera
     [
-        [14.0, -20.0, -3.0],
-        [12.0, -5.0, -2.5],
-        [14.0, 8.0, -1.0],
-        [25.0, 17.0, 2.0],
-        [38.0, 7.0, 5.0],
-        [34.0, -11.0, 5.0],
-        [21.0, -15.0, 2.0],
-        [14.0, -3.0, -1.5],
-        [19.0, 12.0, -2.5],
-        [40.0, -8.0, 3.0],
+        [21.0, -24.0, -3.0],
+        [11.5, -12.0, -2.4],
+        [9.0, 2.0, -2.0],
+        [14.5, 16.0, -1.4],
+        [28.0, 30.0, 2.0],
+        [50.0, 37.0, 5.0],
+        [74.0, 27.0, 6.0],
+        [84.0, 0.0, 5.0],
+        [72.0, -28.0, 4.0],
+        [46.0, -37.0, 1.0],
     ],
-    // Out a little way, and back at the camera
+    // Out a little way, back at the camera, close by it and round behind
     [
-        [14.0, -20.0, -3.4],
-        [12.0, -6.0, -3.0],
-        [16.0, 9.0, -2.0],
-        [32.0, 21.0, 2.0],
-        [58.0, 13.0, 9.0],
-        [60.0, -12.0, 11.0],
-        [40.0, -14.0, 7.0],
-        [19.0, -3.0, 1.8],
-        [18.0, 11.0, 0.0],
-        [40.0, -7.0, 3.0],
+        [21.0, -24.0, -3.4],
+        [11.5, -12.0, -2.8],
+        [9.0, 2.0, -2.4],
+        [14.5, 16.0, -1.7999999999999998],
+        [34.0, 32.0, 1.0],
+        [66.0, 36.0, 4.0],
+        [88.0, 14.0, 6.0],
+        [72.0, -8.0, 5.0],
+        [34.0, 0.0, 2.0],
+        [-14.0, 3.8, 1.0],
     ],
     // Weaving low over the mist
     [
-        [14.0, -19.0, -3.5],
-        [13.0, -4.0, -3.5],
-        [19.0, 11.0, -4.0],
-        [33.0, 10.0, -6.0],
-        [36.0, -9.0, -6.0],
-        [26.0, -19.0, -3.0],
-        [15.0, -7.0, 0.0],
-        [15.0, 8.0, 1.5],
-        [30.0, 19.0, 4.0],
-        [46.0, -8.0, 4.0],
+        [21.0, -24.0, -3.8000000000000003],
+        [11.5, -12.0, -3.2],
+        [9.0, 2.0, -2.8000000000000003],
+        [14.5, 16.0, -2.2],
+        [36.0, 28.0, -5.0],
+        [64.0, 18.0, -6.0],
+        [92.0, 4.0, -5.0],
+        [108.0, -26.0, -1.0],
+        [86.0, -52.0, 3.0],
+        [46.0, -42.0, 1.0],
     ],
 ];
 /// The way in, before the first lap, as the laps are given: from behind on the right, close by the camera as if one flew
@@ -923,6 +923,8 @@ const ENTRY: [V3; 11] = [
     [72.0, -58.0, 8.0],
     [36.0, -44.0, 2.0],
 ];
+/// How a lap begins after one that ended behind the camera.
+const BEHIND: [V3; 2] = [[-34.0, -14.0, 0.0], [-10.0, -29.0, -2.0]];
 /// How many of them go far, the first ones.
 const FAR_LAPS: usize = 4;
 
@@ -935,7 +937,7 @@ fn chance(n: usize) -> f32 {
 
 impl Default for Flight {
     fn default() -> Self {
-        Self { time: 0.0, along: 0.0, speed: 13.0, bank: 0.0, jolt: 0.0, drawn: 0.0 }
+        Self { time: 0.0, along: 0.0, speed: 15.0, bank: 0.0, jolt: 0.0, drawn: 0.0 }
     }
 }
 
@@ -955,8 +957,10 @@ impl Flight {
             turn => (turn + (chance(turn / 2) * 2.0) as usize * 2) % FAR_LAPS,
         };
         let off = |k: usize| (chance(n * 3 + k) - 0.5) * 2.0;
-        let [ahead, side, high] = LAPS[pick(lap)][i];
-        let loose = if (3..9).contains(&i) { ahead.abs() * 0.05 } else { 0.4 };
+        // After a lap that went by the camera, the next comes up from behind it
+        let from_behind = lap > 0 && LAPS[pick(lap - 1)][POINTS - 1][0] < 0.0;
+        let [ahead, side, high] = if from_behind && i < 2 { BEHIND[i] } else { LAPS[pick(lap)][i] };
+        let loose = if (4..9).contains(&i) { ahead.abs() * 0.05 } else { 0.4 };
         place(ahead + off(0) * loose, side + off(1) * loose, high + off(2) * loose * 0.4)
     }
 
@@ -968,13 +972,15 @@ impl Flight {
         (ahead, ((side - ahead * WIDEST - 2.0) / 10.0).clamp(0.0, 1.0))
     }
 
-    /// Slow by the camera, where it is to be seen, and fast where it is small or out of the picture.
+    /// The nearer the camera the faster it goes, and it hurries where it is small or out of the picture.
     fn speed(at: V3, along: f32) -> f32 {
+        // It comes in beside the camera, then dives for the castle
+        if along < 4.0 {
+            return 15.0 + 2.5 * along;
+        }
         let (ahead, out) = Self::seen(at);
-        // It comes in beside the camera at ease, then dives for the castle, and has calmed down by the first lap
-        let entry = (13.0 + 2.5 * along).min(10.0 * (ENTRY.len() as f32 - 4.0 - along));
-        let out = if along < 4.0 { 0.0 } else { out };
-        ((4.0 + ahead * 0.17).min(34.0) + out * 48.0).max(entry)
+        let from = sub(at, EYE);
+        15.0 + 16.0 / (1.0 + dot(from, from) / 18.0f32.powi(2)) + (ahead * 0.08).min(15.0) + out * 25.0
     }
 
     /// Where the curve is at `along`, and which way it goes there. It passes near its points, not through them, and so
@@ -1020,10 +1026,10 @@ impl Flight {
         self.drawn += (side * rush * 0.13 - self.drawn) * (1.0 - (-dt * 7.0).exp());
     }
 
-    /// How nearly it runs the camera over, 0 to 1. The laps keep some 12 metres off, where this is next to nothing.
+    /// How nearly it runs the camera over: 1 within a metre or two, a quarter at 12 metres, next to nothing beyond 30.
     fn rush(&self) -> f32 {
         let from = sub(self.at(), EYE);
-        1.0 / (1.0 + (dot(from, from) / 4.5f32.powi(2)).powi(2))
+        1.0 / (1.0 + (dot(from, from).sqrt() / 8.0).powf(2.6))
     }
 
     fn at(&self) -> V3 {
@@ -1065,6 +1071,7 @@ mod tests {
         let mut f = Flight::default();
         let (mut near, mut far) = (f32::MAX, 0.0f32);
         let mut close = 0;
+        let mut slowest = f32::MAX;
         let (mut gone, mut longest, mut gaps) = (0.0f32, 0.0f32, Vec::new());
         let [right, _, forward] = axes(EYE, LOOK);
         for _ in 0..60 * 600 {
@@ -1075,6 +1082,9 @@ mod tests {
             near = near.min(dot(from, from).sqrt());
             far = far.max(dot(from, from).sqrt());
             let seen = dot(from, forward) > 1.0 && dot(from, right).abs() < dot(from, forward) * VIEW * 16.0 / 9.0;
+            if seen && dot(from, from) < 30.0 * 30.0 {
+                slowest = slowest.min(f.speed);
+            }
             close += usize::from(seen && dot(from, from) < 45.0 * 45.0);
             if seen && gone > 0.0 {
                 gaps.push((f.time - gone, gone, f.along));
@@ -1085,8 +1095,10 @@ mod tests {
             assert!(!((-100.0..110.0).contains(&at[0]) && (-110.0..70.0).contains(&at[2]) && at[1] < 100.0), "{at:?}");
         }
         println!("{gaps:.1?}");
+        println!("slowest close by: {slowest:.1}, nearest {near:.1}");
+        assert!(slowest > 14.0, "{slowest} m/s close by");
         println!("close {:.0} % of the time", close as f32 / 360.0);
-        assert!(close > 60 * 600 / 3, "close by for {close} of 36000 pictures");
+        assert!(close > 60 * 600 / 15, "close by for {close} of 36000 pictures");
         assert!(longest < 9.0, "out of the picture for {longest} s");
         assert!(f.along > 40.0 && near > 1.4 && far > 300.0, "{} {near} {far}", f.along);
     }
@@ -1118,7 +1130,7 @@ mod tests {
             v.sort_by(f32::total_cmp);
             println!("half {:.2}, 99 % {:.2}, most {:.2}", v[v.len() / 2], v[v.len() * 99 / 100], v[v.len() - 1]);
         }
-        assert!(swing[swing.len() - 1] < 1.0 && jerk[jerk.len() - 1] < 2.5);
+        assert!(swing[swing.len() - 1] < 1.2 && jerk[jerk.len() - 1] < 4.0);
     }
 
     /// `HP2_TITLE_CAMERA=x,y,z,x,y,z`: another eye and point looked at, to find a view.

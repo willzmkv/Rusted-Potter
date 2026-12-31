@@ -120,9 +120,11 @@ struct Rush {
     /// The air's low part, and the lower part of that, which is taken away again.
     air: f32,
     deep: f32,
+    /// The nearest it has been this time, and whether the blow for that has fallen.
     most: f32,
-    /// Seconds since the blow.
-    blow: Option<f32>,
+    struck: bool,
+    /// Seconds since the blow, and how hard it was.
+    blow: Option<(f32, f32)>,
     turn: f32,
 }
 
@@ -138,14 +140,14 @@ impl Rush {
         let mut v = (self.air - self.deep) * near * 0.9;
 
         self.most = self.most.max(near);
-        if self.most > 0.5 && near < self.most - 0.01 {
-            (self.most, self.blow, self.turn) = (f32::MIN, Some(0.0), 0.0);
-        } else if near < 0.1 {
-            self.most = 0.0;
+        if near < 0.1 {
+            (self.most, self.struck) = (0.0, false);
+        } else if !self.struck && self.most > 0.15 && near < self.most * 0.98 {
+            (self.struck, self.blow, self.turn) = (true, Some((0.0, self.most.powf(1.3))), 0.0);
         }
-        if let Some(t) = &mut self.blow {
+        if let Some((t, hard)) = &mut self.blow {
             self.turn += TAU * (38.0 + 50.0 * (-*t / 0.06).exp()) * tick;
-            v += self.turn.sin() * (*t / 0.004).min(1.0) * (-*t / 0.28).exp() * 0.9;
+            v += self.turn.sin() * (*t / 0.004).min(1.0) * (-*t / 0.4).exp() * 0.9 * *hard;
             *t += tick;
             if *t > 2.0 {
                 self.blow = None;
@@ -319,7 +321,7 @@ mod tests {
         assert!(p.rush.blow.is_none());
         assert!(loud(0.9, &mut p) > far * 1.5 && p.rush.blow.is_none());
         loud(0.6, &mut p);
-        assert!(p.rush.blow.is_some());
+        assert!(p.rush.blow.is_some_and(|b| b.0 > 0.9), "struck again on the way out");
         loud(0.0, &mut p);
         loud(0.0, &mut p);
         loud(0.0, &mut p);

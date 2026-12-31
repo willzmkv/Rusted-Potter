@@ -67,8 +67,8 @@ fn fs(i: Varying) -> @location(0) vec4<f32> {
     var nearest = here.a;
     if (!is_car(nearest)) {
         let guess = way(i.at, r.car.w);
-        for (var k = 0; k < 8; k++) {
-            nearest = min(nearest, seen(i.at + guess * ((f32(k) + 0.5) / 8.0 - 0.5)).a);
+        for (var k = 0; k < STEPS; k++) {
+            nearest = min(nearest, seen(i.at + guess * ((f32(k) + 0.5 + jitter) / f32(STEPS) - 0.5)).a);
         }
     }
 
