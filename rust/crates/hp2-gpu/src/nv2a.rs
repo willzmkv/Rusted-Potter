@@ -2379,7 +2379,7 @@ mod tests {
         let mut nv = Nv2aBackend::new_headless(1).expect("headless nv2a");
         assert!(nv.set_lines(1920));
         let mut st = base_state();
-        let mut quad = |st: &Nv2aGpuState, nv: &mut Nv2aBackend, [x0, x1]: [f32; 2], z: f32, w: f32, d0: [f32; 4]| {
+        let quad = |st: &Nv2aGpuState, nv: &mut Nv2aBackend, [x0, x1]: [f32; 2], z: f32, w: f32, d0: [f32; 4]| {
             let v = |x, y| Nv2aGpuVertex { pos: [x, y, z * 16_777_215.0, w], d0, d1: [0.0; 4], tex: [[0.0; 4]; 4], fog: 1.0 };
             nv.draw(st, &[v(x0, 0.0), v(x1, 0.0), v(x1, 480.0), v(x0, 480.0)], &[0, 1, 2, 0, 2, 3], dummy_decode);
         };
