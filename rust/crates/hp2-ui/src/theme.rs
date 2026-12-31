@@ -204,23 +204,6 @@ pub fn gilt_frame(p: &Painter, r: Rect, strength: f32, spark: f32) {
     }
 }
 
-/// A corner flourish: a rail end curling into a star. `sx`, `sy` turn it into each corner.
-pub fn flourish(p: &Painter, at: Pos2, size: f32, sx: f32, sy: f32, c: Color32) {
-    let s = |x: f32, y: f32| at + vec2(x * sx, y * sy) * size;
-    let curve = |a: Pos2, b: Pos2, d: Pos2, e: Pos2, w: f32| {
-        p.add(egui::epaint::CubicBezierShape::from_points_stroke(
-            [a, b, d, e],
-            false,
-            Color32::TRANSPARENT,
-            Stroke::new(w, c),
-        ));
-    };
-    curve(s(0.0, 1.0), s(0.0, 0.35), s(0.35, 0.0), s(1.0, 0.0), 1.6);
-    curve(s(0.12, 0.78), s(0.62, 0.86), s(0.66, 0.34), s(0.36, 0.36), 1.1);
-    curve(s(0.78, 0.12), s(0.86, 0.62), s(0.34, 0.66), s(0.36, 0.36), 1.1);
-    star(p, s(0.36, 0.36), size * 0.16, c);
-}
-
 /// A cheap repeatable number in 0..1 for the `i`th mote's `k`th trait.
 fn noise(i: u32, k: u32) -> f32 {
     let mut h = i.wrapping_mul(0x9E37_79B1) ^ k.wrapping_mul(0x85EB_CA77);
@@ -262,13 +245,4 @@ pub fn prompt(p: &Painter, right: Pos2, key: &str, pad: Option<&[usize]>, label:
     p.rect(cap, 5.0, alpha(INK, 220), Stroke::new(1.0_f32, GOLD_DEEP), egui::StrokeKind::Inside);
     p.galley(cap.center() - g.size() * 0.5, g, PARCHMENT);
     right.x - cap.left()
-}
-
-/// The foot of the dark column: two scrolls meeting at a star.
-pub fn tailpiece(p: &Painter, at: Pos2, size: f32, c: Color32) {
-    for side in [-1.0, 1.0] {
-        flourish(p, at + vec2(side * size * 1.15, 0.0), size, -side, -1.0, c);
-        rail(p, at + vec2(if side < 0.0 { -size * 2.6 } else { size * 1.15 }, -1.0), at.x + if side < 0.0 { -size * 1.15 } else { size * 2.6 }, true);
-    }
-    star(p, at - vec2(0.0, size * 0.2), size * 0.3, GOLD);
 }

@@ -7,6 +7,7 @@ mod flags;
 mod hud;
 mod page;
 mod rows;
+mod snitch;
 mod theme;
 
 use egui::{
@@ -235,6 +236,7 @@ struct MenuState {
     /// The row the mouse asked the game for, until the game moves.
     asked_row: Option<usize>,
     flags: flags::Flags,
+    snitch: snitch::Snitch,
     /// The flag in front on the page of the languages.
     language: Option<usize>,
     cue: Option<Cue>,
@@ -533,7 +535,7 @@ impl MenuState {
         changed
     }
 
-    /// The night over Hogwarts again, and the game's own progress as a gilt line with a star at its tip.
+    /// The night over Hogwarts again, and the game's own progress as a gilt line with the Snitch flying over its end.
     fn loading_view(&mut self, ctx: &Context, l: UiLanguage) {
         let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, "hp2-loading".into()));
         let r = ctx.screen_rect();
@@ -543,14 +545,12 @@ impl MenuState {
         let (left, right, y) = (r.left() + 96.0, r.right() - 96.0, r.bottom() - 92.0);
         let shown = (((self.now - self.loading_since) / 0.35) as f32).clamp(0.0, 1.0);
         let word = tr(l, "Loading", "Carregando");
-        text(&p, pos2(left, y - 22.0), Align2::LEFT_BOTTOM, word, 34.0, display(), fade(GOLD, shown));
+        text(&p, pos2(left, y + 16.0), Align2::LEFT_TOP, word, 34.0, display(), fade(GOLD, shown));
         let track = Rect::from_min_max(pos2(left, y - 1.5), pos2(right, y + 1.5));
         p.rect_filled(track, 1.5, fade(GOLD_DEEP, 0.55 * shown));
         let tip = left + (right - left) * self.loading_shown;
         shade_across(&p, track.with_max_x(tip), fade(GOLD, shown), fade(GOLD_LIGHT, shown));
-        let beat = 0.85 + 0.15 * (self.now as f32 * 3.0).sin();
-        glow(&p, pos2(tip, y), vec2(70.0, 34.0), fade(GOLD, 0.35 * beat * shown));
-        star(&p, pos2(tip, y), 17.0 * beat, fade(GOLD_LIGHT, shown));
+        self.snitch.fly(&p, pos2(tip, y), self.now, shown);
         // A cover of the night, lifting
         p.rect_filled(r, 0.0, fade(INK, 1.0 - shown));
     }
@@ -600,7 +600,7 @@ impl MenuState {
     }
 
     /// The dark column with the logo at its head; returns its rect.
-    fn column(&self, p: &Painter, screen: Rect) -> Rect {
+    fn column(&mut self, p: &Painter, screen: Rect) -> Rect {
         let x = screen.left() + (screen.width() * 0.075).clamp(48.0, 150.0);
         let c = Rect::from_min_max(pos2(x, screen.top()), pos2(x + 320.0, screen.bottom()));
         p.rect_filled(c, 0.0, alpha(INK, 225));
@@ -625,7 +625,7 @@ impl MenuState {
             }
             p.image(logo.id(), r, whole, fade(Color32::WHITE, shown));
         }
-        tailpiece(p, pos2(c.center().x, c.bottom() - 40.0), 34.0, GOLD_DEEP);
+        self.snitch.hover(p, pos2(c.center().x, c.bottom() - 58.0), self.now);
         c
     }
 
