@@ -264,10 +264,6 @@ licences and copyright.
   are based on, MIT ([port/src/renderer/LICENSE](port/src/renderer/LICENSE), [port/NOTICE](port/NOTICE)).
 * **Cinzel** and **Crimson Text**, the menus' fonts, under the SIL Open Font License
   ([OFL.txt](rust/crates/hp2-ui/assets/fonts/OFL.txt)).
-* **[Qwen-Image-Edit](https://huggingface.co/Qwen/Qwen-Image-Edit-2511)** and ChatGPT, which willzmkv used to paint the foes and people
-  (`foe-*.png`, `dumbledore.png`, `hooch.png`, `merlin.png`, `map-harry.png`).
-* **[Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN)**'s `realesr-general-x4v3` weights, which can enlarge the game's small
-  pictures (every one is redrawn by now), BSD 3-Clause, by Xintao Wang ([licence](LICENSES/Real-ESRGAN-BSD-3-Clause.txt)).
 * **The lion and the eagle** of the crests are from
   [Coat of arms of Hogwarts](https://commons.wikimedia.org/wiki/File:Coat_of_arms_of_Hogwarts.svg) by Peeperman, taken out
   of the arms and recoloured, CC BY-SA 4.0 ([licence](LICENSES/CC-BY-SA-4.0.txt)). So are the drawings with them in:
