@@ -15,7 +15,6 @@
 
 [Build and Play](#-build-and-play) ·
 [What This Fork Adds](#-what-this-fork-adds) ·
-[Translate the Game](#-translate-the-game) ·
 [Core Features](#-core-features) ·
 [Keys](#%EF%B8%8F-keys) ·
 [Troubleshooting](#%EF%B8%8F-troubleshooting) ·
@@ -131,7 +130,7 @@ repeat steps 2 and 3.
 
 ### 📜 Words
 - Subtitles and game texts in **Brazilian Portuguese**, when your disc's files have the `_BRA` folder: choose
-  Brazil's flag on the game's page of languages. Or in [your own words](#-translate-the-game).
+  Brazil's flag on the game's page of languages. Or in your own words.
 - Accents that the disc's font lacks are drawn all the same.
 - The menus speak English and Portuguese.
 - At the Burrow, Harry wears a jumper of his own.
@@ -139,25 +138,6 @@ repeat steps 2 and 3.
 </td>
 </tr>
 </table>
-
----
-
-## 📖 Translate the Game
-
-```bash
-python3 tools/texts/edit.py
-```
-
-opens the game's 3,827 texts in your browser: **who speaks on the left, the line on the right**, with the English and
-Portuguese of your own files above the box for yours. Search them, pick one speaker, or show only what is still
-missing.
-
-What you type is saved to `textos.toml`, beside the settings. Set **Settings → System → Game texts** to **Yours**,
-and the game follows the file while it runs. A text left blank stays in Portuguese, or in English where
-your files have none. The voices do not change.
-
-Most speakers come from the names of the game's voice files. Some are guesses, marked as such, and can be corrected in
-the page.
 
 ---
 
