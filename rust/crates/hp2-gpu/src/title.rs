@@ -807,126 +807,125 @@ struct Flight {
     drawn: f32,
 }
 
-const POINTS: usize = 10;
 /// How fast the car may turn, in radians a second.
 const SWING: f32 = 1.0;
 /// How far to the side the picture reaches at one metre ahead, on a 21:9 screen.
 const WIDEST: f32 = 1.0;
 
-/// The laps to choose from, in metres from the eye: ahead, to the right, up. Each comes in low past the camera's left
-/// and leaves by the right, as the next one needs.
-const LAPS: [[V3; POINTS]; 7] = [
-    // Out over the lake, back along the castle's wall, off to the hills
-    [
-        [21.0, -24.0, -3.4],
-        [11.5, -12.0, -2.8],
-        [9.0, 2.0, -2.4],
-        [14.5, 16.0, -1.7999999999999998],
-        [36.0, 36.0, 2.0],
-        [82.0, 52.0, 10.0],
-        [125.0, 28.0, 17.0],
-        [130.0, -28.0, 22.0],
-        [98.0, -62.0, 16.0],
-        [46.0, -44.0, 3.0],
+/// The laps, by turns: metres ahead of the eye, to its right and above it. Two about the castle, then one by the camera.
+const LAPS: [&[V3]; 6] = [
+    // Behind the great tower, and back between it and the others
+    &[
+        [172.0, -50.0, 18.0],
+        [202.0, -22.0, 30.0],
+        [206.0, 30.0, 42.0],
+        [208.0, 82.0, 54.0],
+        [226.0, 140.0, 64.0],
+        [258.0, 200.0, 72.0],
+        [310.0, 226.0, 78.0],
+        [362.0, 208.0, 80.0],
+        [380.0, 165.0, 78.0],
+        [358.0, 126.0, 70.0],
+        [305.0, 122.0, 66.0],
+        [255.0, 117.0, 60.0],
+        [212.0, 100.0, 38.0],
+        [176.0, 64.0, 20.0],
+        [150.0, -10.0, 12.0],
     ],
-    // Round behind the towers
-    [
-        [21.0, -24.0, -3.0],
-        [11.5, -12.0, -2.4],
-        [9.0, 2.0, -2.0],
-        [14.5, 16.0, -1.4],
-        [40.0, 42.0, 8.0],
-        [110.0, 86.0, 40.0],
-        [300.0, 130.0, 95.0],
-        [345.0, -10.0, 96.0],
-        [200.0, -110.0, 56.0],
-        [62.0, -54.0, 7.0],
+    // Round behind the whole castle
+    &[
+        [165.0, -62.0, 17.0],
+        [202.0, -70.0, 24.0],
+        [250.0, -66.0, 36.0],
+        [305.0, -56.0, 44.0],
+        [355.0, -26.0, 52.0],
+        [388.0, 20.0, 58.0],
+        [402.0, 75.0, 62.0],
+        [398.0, 130.0, 62.0],
+        [378.0, 185.0, 62.0],
+        [345.0, 226.0, 56.0],
+        [295.0, 236.0, 46.0],
+        [245.0, 216.0, 32.0],
+        [205.0, 165.0, 20.0],
+        [172.0, 105.0, 10.0],
+        [156.0, 48.0, 9.0],
+        [150.0, -10.0, 12.0],
     ],
-    // From the hills straight at the camera, past it and round behind
-    [
-        [21.0, -24.0, -4.2],
-        [11.5, -12.0, -3.6],
-        [9.0, 2.0, -3.2],
-        [14.5, 16.0, -2.6],
-        [40.0, 38.0, 3.0],
-        [96.0, 56.0, 18.0],
-        [138.0, 14.0, 30.0],
-        [104.0, -14.0, 17.0],
-        [48.0, -2.0, 5.0],
-        [-12.0, 4.2, 1.2],
+    // Back at the camera, close by it, and round behind it
+    &[
+        [125.0, -48.0, 9.0],
+        [88.0, -40.0, 6.0],
+        [50.0, -14.0, 3.0],
+        [16.0, 3.4, 0.9],
+        [-14.0, 4.0, 1.2],
+        [-36.0, -10.0, 1.0],
+        [-34.0, -34.0, 0.0],
+        [-6.0, -46.0, -1.0],
+        [32.0, -42.0, 0.0],
+        [72.0, -30.0, 4.0],
+        [112.0, -32.0, 10.0],
     ],
-    // Down to the water, then up over the pines
-    [
-        [21.0, -24.0, -3.4],
-        [11.5, -12.0, -2.8],
-        [9.0, 2.0, -2.4],
-        [14.5, 16.0, -1.7999999999999998],
-        [34.0, 32.0, -6.0],
-        [70.0, 46.0, -14.0],
-        [112.0, 28.0, -16.0],
-        [134.0, -30.0, 4.0],
-        [110.0, -72.0, 28.0],
-        [50.0, -50.0, 6.0],
+    // Through the court between the towers and out before the great one
+    &[
+        [165.0, -62.0, 17.0],
+        [202.0, -70.0, 24.0],
+        [245.0, -64.0, 36.0],
+        [288.0, -46.0, 42.0],
+        [313.0, -8.0, 44.0],
+        [318.0, 38.0, 44.0],
+        [318.0, 82.0, 48.0],
+        [306.0, 114.0, 60.0],
+        [270.0, 122.0, 62.0],
+        [230.0, 118.0, 50.0],
+        [196.0, 92.0, 30.0],
+        [168.0, 50.0, 17.0],
+        [150.0, -10.0, 12.0],
     ],
-    // From here on the laps close by. One wide round before the camera
-    [
-        [21.0, -24.0, -3.0],
-        [11.5, -12.0, -2.4],
-        [9.0, 2.0, -2.0],
-        [14.5, 16.0, -1.4],
-        [28.0, 30.0, 2.0],
-        [50.0, 37.0, 5.0],
-        [74.0, 27.0, 6.0],
-        [84.0, 0.0, 5.0],
-        [72.0, -28.0, 4.0],
-        [46.0, -37.0, 1.0],
+    // Up round the great tower and down over the roofs
+    &[
+        [172.0, -50.0, 18.0],
+        [204.0, -20.0, 30.0],
+        [208.0, 32.0, 44.0],
+        [218.0, 84.0, 56.0],
+        [255.0, 118.0, 66.0],
+        [305.0, 120.0, 76.0],
+        [352.0, 126.0, 88.0],
+        [382.0, 168.0, 98.0],
+        [362.0, 216.0, 104.0],
+        [312.0, 232.0, 108.0],
+        [264.0, 206.0, 106.0],
+        [238.0, 158.0, 94.0],
+        [214.0, 108.0, 70.0],
+        [188.0, 62.0, 42.0],
+        [160.0, 18.0, 20.0],
+        [146.0, -24.0, 12.0],
     ],
-    // Out a little way, back at the camera, close by it and round behind
-    [
-        [21.0, -24.0, -3.4],
-        [11.5, -12.0, -2.8],
-        [9.0, 2.0, -2.4],
-        [14.5, 16.0, -1.7999999999999998],
-        [34.0, 32.0, 1.0],
-        [66.0, 36.0, 4.0],
-        [88.0, 14.0, 6.0],
-        [72.0, -8.0, 5.0],
-        [34.0, 0.0, 2.0],
-        [-14.0, 3.8, 1.0],
-    ],
-    // Weaving low over the mist
-    [
-        [21.0, -24.0, -3.8000000000000003],
-        [11.5, -12.0, -3.2],
-        [9.0, 2.0, -2.8000000000000003],
-        [14.5, 16.0, -2.2],
-        [36.0, 28.0, -5.0],
-        [64.0, 18.0, -6.0],
-        [92.0, 4.0, -5.0],
-        [108.0, -26.0, -1.0],
-        [86.0, -52.0, 3.0],
-        [46.0, -42.0, 1.0],
+    // Across before the camera
+    &[
+        [122.0, -54.0, 8.0],
+        [84.0, -64.0, 8.0],
+        [48.0, -54.0, 9.0],
+        [20.0, -28.0, 6.5],
+        [11.0, 4.0, -2.5],
+        [24.0, 29.0, 0.0],
+        [58.0, 36.0, 4.0],
+        [94.0, 14.0, 8.0],
+        [130.0, -26.0, 13.0],
     ],
 ];
 /// The way in, before the first lap, as the laps are given: from behind on the right, close by the camera as if one flew
 /// beside it, down over the lake with the nose to the castle, then round to the left to where a lap begins.
-const ENTRY: [V3; 11] = [
+const ENTRY: [V3; 9] = [
     [-26.0, 8.5, 1.6],
     [-14.0, 4.4, 0.8],
     [-4.0, 1.9, 0.1],
     [6.0, 1.5, -0.3],
     [18.0, 4.0, -1.4],
     [44.0, 9.0, -4.4],
-    [82.0, 14.0, -4.0],
-    [112.0, -6.0, 3.0],
-    [106.0, -44.0, 10.0],
-    [72.0, -58.0, 8.0],
-    [36.0, -44.0, 2.0],
+    [82.0, 8.0, -2.0],
+    [116.0, -14.0, 5.0],
+    [145.0, -40.0, 12.0],
 ];
-/// How a lap begins after one that ended behind the camera.
-const BEHIND: [V3; 2] = [[-34.0, -14.0, 0.0], [-10.0, -29.0, -2.0]];
-/// How many of them go far, the first ones.
-const FAR_LAPS: usize = 4;
 
 /// The same number for the same `n`, 0 to 1.
 fn chance(n: usize) -> f32 {
@@ -950,17 +949,11 @@ impl Flight {
             let [ahead, side, high] = ENTRY[n];
             return place(ahead, side, high);
         };
-        let (lap, i) = (n / POINTS, n % POINTS);
-        // One close by, one far off, and none of either twice running
-        let pick = |lap: usize| match lap / 2 {
-            turn if lap % 2 == 0 => FAR_LAPS + turn % (LAPS.len() - FAR_LAPS),
-            turn => (turn + (chance(turn / 2) * 2.0) as usize * 2) % FAR_LAPS,
-        };
+        let round = LAPS.iter().map(|l| l.len()).sum::<usize>();
+        let [ahead, side, high] = *LAPS.iter().copied().flatten().nth(n % round).unwrap();
         let off = |k: usize| (chance(n * 3 + k) - 0.5) * 2.0;
-        // After a lap that went by the camera, the next comes up from behind it
-        let from_behind = lap > 0 && LAPS[pick(lap - 1)][POINTS - 1][0] < 0.0;
-        let [ahead, side, high] = if from_behind && i < 2 { BEHIND[i] } else { LAPS[pick(lap)][i] };
-        let loose = if (4..9).contains(&i) { ahead.abs() * 0.05 } else { 0.4 };
+        // There is no room for more between the towers
+        let loose = if ahead.abs() < 40.0 { 0.4 } else { 3.0 };
         place(ahead + off(0) * loose, side + off(1) * loose, high + off(2) * loose * 0.4)
     }
 
@@ -1019,10 +1012,12 @@ impl Flight {
         let turning = now[2] * next[0] - now[0] * next[2];
         self.bank += ((turning * 1.6).clamp(-0.7, 0.7) - self.bank) * (1.0 - (-dt * 2.0).exp());
 
-        let rush = self.rush();
+        // The camera feels it once it is in the picture, not while it is still behind
+        let (from, [right, _, forward]) = (sub(self.at(), EYE), axes(EYE, LOOK));
+        let inside = (dot(from, forward) - dot(from, right).abs() * WIDEST + 2.0) / 3.0;
+        let rush = self.rush() * inside.clamp(0.0, 1.0);
         self.jolt = (self.jolt * (-dt * 2.4).exp()).max(rush);
-        let from = sub(self.at(), EYE);
-        let side = dot(from, axes(EYE, LOOK)[0]) / dot(from, from).sqrt().max(1.0);
+        let side = dot(from, right) / dot(from, from).sqrt().max(1.0);
         self.drawn += (side * rush * 0.13 - self.drawn) * (1.0 - (-dt * 7.0).exp());
     }
 
@@ -1045,7 +1040,11 @@ impl Flight {
         let up = cross(back, level);
         let (s, c) = self.bank.sin_cos();
         let right = add(mul(level, c), mul(up, s));
-        frame(right, cross(back, right), back, self.at())
+        // Larger than life far away, or it would be lost among the towers
+        let from = sub(self.at(), EYE);
+        let far = ((dot(from, from).sqrt() - 50.0) / 210.0).clamp(0.0, 1.0);
+        let size = 1.0 + 2.4 * far * far * (3.0 - 2.0 * far);
+        frame(mul(right, size), mul(cross(back, right), size), mul(back, size), self.at())
     }
 }
 
@@ -1065,6 +1064,16 @@ mod tests {
         // Two flickers to a stroke
         assert!(bright.iter().filter(|b| **b).count() < 600);
     }
+
+    /// The castle's towers and roofs, roughly: metres ahead of the eye, to its right, and the height of their tops.
+    const TOWERS: [(std::ops::Range<f32>, std::ops::Range<f32>, f32); 6] = [
+        (236.0..288.0, 0.0..52.0, 52.0),
+        (264.0..301.0, 58.0..95.0, 52.0),
+        (334.0..374.0, 46.0..84.0, 54.0),
+        (324.0..374.0, -14.0..12.0, 26.0),
+        (240.0..325.0, 108.0..190.0, 46.0),
+        (300.0..346.0, 154.0..192.0, 125.0),
+    ];
 
     #[test]
     fn the_flight_goes_on_and_stays_clear_of_the_castle() {
@@ -1091,14 +1100,17 @@ mod tests {
             }
             gone = if seen { 0.0 } else { gone + 1.0 / 60.0 };
             longest = longest.max(gone);
-            // The walls and towers, as a box and a taller one round the great tower
-            assert!(!((-100.0..110.0).contains(&at[0]) && (-110.0..70.0).contains(&at[2]) && at[1] < 100.0), "{at:?}");
+            let [right, _, forward] = axes(EYE, [LOOK[0], EYE[1], LOOK[2]]);
+            let (ahead, side, high) = (dot(from, forward), dot(from, right), from[1]);
+            for (a, s, top) in TOWERS {
+                assert!(!(a.contains(&ahead) && s.contains(&side) && high < top + 2.0), "{ahead} {side} {high}");
+            }
         }
         println!("{gaps:.1?}");
         println!("slowest close by: {slowest:.1}, nearest {near:.1}");
         assert!(slowest > 14.0, "{slowest} m/s close by");
         println!("close {:.0} % of the time", close as f32 / 360.0);
-        assert!(close > 60 * 600 / 15, "close by for {close} of 36000 pictures");
+        assert!(close > 60 * 600 / 60, "close by for {close} of 36000 pictures");
         assert!(longest < 9.0, "out of the picture for {longest} s");
         assert!(f.along > 40.0 && near > 1.4 && far > 300.0, "{} {near} {far}", f.along);
     }
@@ -1107,7 +1119,7 @@ mod tests {
     #[test]
     fn the_car_turns_gently() {
         let mut f = Flight::default();
-        let nose = |f: &Flight| mul(f.pose()[2][..3].try_into().unwrap(), -1.0);
+        let nose = |f: &Flight| mul(unit(f.pose()[2][..3].try_into().unwrap()), -1.0);
         let (dt, mut last, mut rate) = (1.0 / 60.0, nose(&f), None::<V3>);
         let (mut swing, mut jerk) = (Vec::new(), Vec::new());
         for _ in 0..60 * 600 {
