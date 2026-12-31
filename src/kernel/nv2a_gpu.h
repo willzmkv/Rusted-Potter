@@ -31,6 +31,7 @@ typedef struct {
     uint32_t filter;                    /* SET_TEXTURE_FILTER            */
     int      cube;                      /* FORMAT: six faces, not one    */
     int      valid;
+    float    bump[4];                   /* SET_BUMP_ENV_MAT: 00 01 11 10 */
 } Texture;
 
 /* Everything one draw depends on, snapshotted from the executor's state. */

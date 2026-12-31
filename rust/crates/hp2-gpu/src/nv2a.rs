@@ -22,6 +22,8 @@ pub struct Nv2aTexture {
     pub filter: u32,
     pub cube: i32,
     pub valid: i32,
+    /// How far a stage that bends its texture by the one before does: 00, 01, 11, 10, as the registers go
+    pub bump: [f32; 4],
 }
 
 #[repr(C)]
@@ -108,6 +110,7 @@ struct DrawCB {
     tsz: [[f32; 4]; 4],
     opts: [f32; 4],
     look: [[f32; 4]; 4],
+    bump: [[f32; 4]; 4],
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -1510,9 +1513,9 @@ impl Nv2aBackend {
             if t.offset == bound_rt_base {
                 return None;
             }
-            if !is_normalised(t.color) {
-                coord = [1.0 / rt.gw.max(1) as f32, 1.0 / rt.gh.max(1) as f32];
-            }
+            // Ours may be larger than the title's: 0 to 1 is the part of it the title's covers
+            let (w, h) = if is_normalised(t.color) { (t.width, t.height) } else { (1, 1) };
+            coord = [w as f32 / rt.gw.max(1) as f32, h as f32 / rt.gh.max(1) as f32];
             return Some((rt.view_id, rt.view.clone(), coord, [0.0; 4]));
         }
 
@@ -1815,6 +1818,7 @@ impl Nv2aBackend {
             tsz: [[1.0, 1.0, 0.0, 0.0]; 4],
             opts: [-0.5, if self.rev_z { 1.0 } else { 0.0 }, self.stochastic_strength, 0.0],
             look: [[0.0; 4]; 4],
+            bump: st.tex.map(|t| t.bump),
         };
         for s in 0..8 {
             cb.cw[s] = [
@@ -1836,7 +1840,7 @@ impl Nv2aBackend {
         let mut view_ids = [0u64; 4];
         for i in 0..4 {
             let mode = (st.rc.stage_program >> (i * 5)) & 31;
-            let want = mode != 0 && mode < 4;
+            let want = matches!(mode, 1..=3 | 6);
             let fallback = st.rc_seen == 0 && i == 0 && st.tex[0].valid != 0;
             if !want && !fallback {
                 continue;
@@ -2250,6 +2254,47 @@ mod tests {
         assert!(is_normalised(0x0C)); // DXT1
         assert!(!is_normalised(0x12)); // LIN_A8R8G8B8
         assert!(!is_normalised(0x1E)); // LIN_X8R8G8B8
+    }
+
+    #[test]
+    #[ignore = "requires live Vulkan GPU adapter"]
+    fn a_stage_bends_its_picture_by_the_one_before() {
+        let mut nv = Nv2aBackend::new_headless(1).expect("headless nv2a");
+        let quad = |x0: f32, x1: f32, c: [f32; 4]| {
+            [(x0, 0.0), (x1, 0.0), (x1, 480.0), (x0, 480.0)].map(|(x, y)| Nv2aGpuVertex {
+                pos: [x, y, 0.5, 1.0],
+                d0: c,
+                d1: [0.0; 4],
+                tex: [[x / 640.0, y / 480.0, 0.0, 1.0]; 4],
+                fog: 1.0,
+            })
+        };
+        // A picture, red on the left and green on the right, drawn aside as the washing machine's scene is
+        let mut aside = base_state();
+        aside.color_base = 0x0200_0000;
+        aside.zeta_base = 0;
+        (aside.pitch, aside.clip_w, aside.clip_h) = (512 * 4, 512, 256);
+        nv.draw(&aside, &quad(0.0, 256.0, [1.0, 0.0, 0.0, 1.0]), &[0, 1, 2, 0, 2, 3], dummy_decode);
+        nv.draw(&aside, &quad(256.0, 512.0, [0.0, 1.0, 0.0, 1.0]), &[0, 1, 2, 0, 2, 3], dummy_decode);
+        // and shown through a stage that takes it 64/127 * 0.6 of its width further on
+        let mut st = base_state();
+        st.rc_seen = 1;
+        st.rc.control = 1;
+        st.rc.stage_program = 1 | 6 << 5;
+        st.rc.color_icw[0] = (0x09 << 24) | (0x20 << 16);
+        st.rc.color_ocw[0] = 0x0C << 4;
+        st.rc.alpha_icw[0] = (0x20 << 24) | (0x20 << 16);
+        st.rc.alpha_ocw[0] = 0x0C << 4;
+        st.tex[0] = Nv2aTexture { offset: 0x0300_0000, width: 4, height: 4, pitch: 16, color: 0x06, valid: 1, ..Default::default() };
+        st.tex[1] = Nv2aTexture {
+            offset: aside.color_base, width: 512, height: 256, color: 0x06, valid: 1, bump: [0.6, 0.0, 0.0, 0.0],
+            ..Default::default()
+        };
+        nv.draw(&st, &quad(0.0, 640.0, [1.0; 4]), &[0, 1, 2, 0, 2, 3], dummy_decode);
+        nv.flip(st.color_base);
+        let (w, _, data) = nv.read_output_rgba();
+        let px = |x: u32, y: u32| data[((y * w + x) * 4) as usize..][..3].to_vec();
+        assert_eq!((px(60, 10), px(200, 470), px(400, 470)), (vec![255, 0, 0], vec![0, 255, 0], vec![0, 255, 0]));
     }
 
     #[test]

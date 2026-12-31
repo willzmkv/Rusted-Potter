@@ -3289,6 +3289,9 @@ static void tex_stage_method(uint32_t method, uint32_t param)
     case 0x1B14:                                  /* SET_TEXTURE_FILTER */
         t->filter = param;
         break;
+    case 0x1B28: case 0x1B2C: case 0x1B30: case 0x1B34:  /* SET_BUMP_ENV_MAT */
+        memcpy(&t->bump[(reg - 0x1B28) / 4], &param, 4);
+        break;
     default:
         break;
     }

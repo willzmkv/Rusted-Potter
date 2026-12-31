@@ -11,6 +11,7 @@ struct DrawCB {
     tsz: array<vec4<f32>, 4>, // xy coord scale, z usable, w force_alpha_one
     opts: vec4<f32>,       // x half_px offset, z natural textures' strength
     look: array<vec4<f32>, 4>, // mean colour; w 1: grainy, 0: built of rows and columns
+    bump: array<vec4<f32>, 4>, // how far a stage bends its texture: 00, 01, 11, 10
 }
 
 @group(0) @binding(0) var<uniform> cb: DrawCB;
@@ -174,7 +175,13 @@ fn inside(at: vec3<f32>, bits: f32) -> f32 {
     return dot(vec3<f32>(1.0) - 2.0 * at.zxy, middles);
 }
 
-fn sample_stage(st: u32, tc: vec4<f32>, tex: texture_2d<f32>, samp: sampler, use_stoch: bool, corner: vec3<f32>) -> vec4<f32> {
+// A texture's 0..1 as the signed byte it stands for, -1..1
+fn as_signed(x: vec2<f32>) -> vec2<f32> {
+    let b = x * 255.0;
+    return select(b, b - 256.0, b >= vec2<f32>(128.0)) / 127.0;
+}
+
+fn sample_stage(st: u32, tc: vec4<f32>, tex: texture_2d<f32>, samp: sampler, use_stoch: bool, corner: vec3<f32>, before: vec4<f32>) -> vec4<f32> {
     let mode = (cb.ctl.y >> (st * 5u)) & 31u;
     if (mode == 0u) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
     if (mode == 1u || mode == 2u) {
@@ -199,6 +206,12 @@ fn sample_stage(st: u32, tc: vec4<f32>, tex: texture_2d<f32>, samp: sampler, use
         }
         return vec4<f32>(1.0, 1.0, 1.0, 1.0);
     }
+    if (mode == 6u && cb.tsz[st].z > 0.0) { // bent by the stage before: the scene through the washing machine's glass
+        let d = as_signed(before.bg);
+        let m = cb.bump[st];
+        let c = textureSample(tex, samp, (tc.xy + vec2<f32>(m.x * d.x + m.w * d.y, m.y * d.x + m.z * d.y)) * cb.tsz[st].xy);
+        return vec4<f32>(c.rgb, select(c.a, 1.0, cb.tsz[st].w > 0.5));
+    }
     if (mode == 4u) { return clamp(tc, vec4<f32>(0.0), vec4<f32>(1.0)); }
     return vec4<f32>(0.0, 0.0, 0.0, 1.0);
 }
@@ -207,10 +220,10 @@ fn sample_stage(st: u32, tc: vec4<f32>, tex: texture_2d<f32>, samp: sampler, use
 fn fs_main(i: PSI) -> @location(0) vec4<f32> {
     let use_stoch = i.p.w < 0.65; // perspective 3D geometry only (1/w < 0.65 => w > 1.54)
     var t: array<vec4<f32>, 4>;
-    t[0] = sample_stage(0u, i.t0, T0, S0, use_stoch, i.corner);
-    t[1] = sample_stage(1u, i.t1, T1, S1, use_stoch, i.corner);
-    t[2] = sample_stage(2u, i.t2, T2, S2, use_stoch, i.corner);
-    t[3] = sample_stage(3u, i.t3, T3, S3, use_stoch, i.corner);
+    t[0] = sample_stage(0u, i.t0, T0, S0, use_stoch, i.corner, vec4<f32>(0.0));
+    t[1] = sample_stage(1u, i.t1, T1, S1, use_stoch, i.corner, t[0]);
+    t[2] = sample_stage(2u, i.t2, T2, S2, use_stoch, i.corner, t[1]);
+    t[3] = sample_stage(3u, i.t3, T3, S3, use_stoch, i.corner, t[2]);
 
     // Clip-plane discard (mode 5)
     for (var st: u32 = 0u; st < 4u; st = st + 1u) {
