@@ -812,7 +812,7 @@ const SWING: f32 = 1.0;
 /// How far to the side the picture reaches at one metre ahead, on a 21:9 screen.
 const WIDEST: f32 = 1.0;
 
-/// The laps, by turns: metres ahead of the eye, to its right and above it. Two about the castle, then one by the camera.
+/// The laps: metres ahead of the eye, to its right and above it.
 const LAPS: [&[V3]; 6] = [
     // Behind the great tower, and back between it and the others
     &[
@@ -913,6 +913,9 @@ const LAPS: [&[V3]; 6] = [
         [130.0, -26.0, 13.0],
     ],
 ];
+/// Which lap follows which, over and over: one about the castle, one by the camera (2 or 5), two about the castle, one by
+/// the camera. The four about the castle take turns.
+const ORDER: [usize; 20] = [0, 2, 1, 3, 5, 4, 2, 0, 1, 5, 3, 2, 4, 0, 5, 1, 2, 3, 4, 5];
 /// The way in, before the first lap, as the laps are given: from behind on the right, close by the camera as if one flew
 /// beside it, down over the lake with the nose to the castle, then round to the left to where a lap begins.
 const ENTRY: [V3; 9] = [
@@ -949,8 +952,8 @@ impl Flight {
             let [ahead, side, high] = ENTRY[n];
             return place(ahead, side, high);
         };
-        let round = LAPS.iter().map(|l| l.len()).sum::<usize>();
-        let [ahead, side, high] = *LAPS.iter().copied().flatten().nth(n % round).unwrap();
+        let laps = || ORDER.iter().flat_map(|l| LAPS[*l]);
+        let [ahead, side, high] = *laps().nth(n % laps().count()).unwrap();
         let off = |k: usize| (chance(n * 3 + k) - 0.5) * 2.0;
         // There is no room for more between the towers
         let loose = if ahead.abs() < 40.0 { 0.4 } else { 3.0 };
