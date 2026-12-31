@@ -181,7 +181,11 @@ pub unsafe extern "C" fn hp2_text_run(
             s if s & 8 != 0 => hp2_ui::Edge::Shadow(edge),
             _ => hp2_ui::Edge::None,
         },
-        lettering: style & 1 != 0,
+        font: match style {
+            s if s & 1 != 0 => hp2_ui::Face::Gold,
+            s if s & 32 != 0 => hp2_ui::Face::Bronze,
+            _ => hp2_ui::Face::Lines,
+        },
         prompt: prompt as u8,
     };
     log::debug!("[TEXT] {words:?}");

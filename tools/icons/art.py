@@ -719,7 +719,7 @@ def lettered(box, text, font='CrimsonText-SemiBold', slant=.16):
     from fontTools.pens.svgPathPen import SVGPathPen
     from fontTools.pens.transformPen import TransformPen
     from fontTools.ttLib import TTFont
-    t = TTFont(f'{pathlib.Path(__file__).parents[2]}/rust/crates/hp2-ui/assets/fonts/{font}.ttf')
+    t = TTFont(font if '/' in font else f'{pathlib.Path(__file__).parents[2]}/rust/crates/hp2-ui/assets/fonts/{font}.ttf')
     glyphs, names = t.getGlyphSet(), t.getBestCmap()
     def lay(pen, m):
         x = 0
@@ -1005,19 +1005,157 @@ def snitch_trail(boost):
     return a
 
 
+SANS = '/usr/share/fonts/liberation/LiberationSans-Bold.ttf'  # its outlines are drawn, the font itself is not needed
+
+
+def letters(a, text, box, more, fill, edge=0, shadow=()):
+    """Bold letters without serifs, as on the console's buttons, filling the box (in texels, as the group they stand in);
+    `more` makes them heavier, `edge` is a dark rim about them, `shadow` a colour and its (x, y, blur, strength)."""
+    d = lettered([v + (more / 2 if i < 2 else -more / 2) for i, v in enumerate(box)], text, SANS, 0)
+    def draw(c, w, extra=''):
+        a.add(f'<path d="{d}" transform="scale({1 / K})" fill="{c}" stroke="{c}" stroke-width="{w * K}" stroke-linejoin="round"/>' if not extra else
+              f'<g {extra}><path d="{d}" transform="scale({1 / K})" fill="{c}" stroke="{c}" stroke-width="{w * K}" stroke-linejoin="round"/></g>')
+    for c, x, y, r, o in shadow:
+        draw(c, more, f'transform="translate({x} {y})" opacity="{o}" {a.blur(r)}')
+    if edge:
+        draw(INK, more + 2 * edge)
+    draw(fill, more)
+
+
+# Shadow, body, lit, the letter, its darkest edge: the green, the red, the blue and the gold one
+PAD = {'A': ('#1f4412', '#449a2c', '#a8ee8c', '#8ae670', '#173a0c'), 'B': ('#4a0e13', '#b92c3a', '#ff8a98', '#ff9aa6', '#4a0a10'),
+       'X': ('#142a54', '#2c60b8', '#8ab8ff', '#a9c6ff', '#0f2450'), 'Y': ('#4a370a', '#c4921a', '#ffdf86', '#ffd268', '#4a3204')}
+LETTER = {'A': (-7.1, -9.7, 8.5, 6.2), 'B': (-5.7, -8.6, 7.6, 7.2), 'X': (-7.9, -8.6, 8, 7.3), 'Y': (-7.9, -8.9, 7.5, 7.2)}
+
+
+def pad_button(a, ch, x, y):
+    """One of the pad's four buttons at a place in texels: a leaning dome, dished in the middle, lit from the upper right."""
+    dark, mid, light, face, deep = PAD[ch]
+    a.group(f'transform="scale({K}) translate({x} {y})"')
+    a.group('transform="rotate(-17.3)"')
+    ring = lambda rx, ry, c, extra='': a.add(f'<ellipse rx="{rx}" ry="{ry}" fill="{c}" {extra}/>')
+    ring(15.5, 20.2, '#050403')
+    ring(13.75, 18.5, a.lin(9, -14, -9, 14, (0, light), (.3, mid), (1, mid)))
+    inside = a.clip('M-13.75 0A13.75 18.5 0 1 1 13.75 0A13.75 18.5 0 1 1 -13.75 0Z')
+    a.group(inside)
+    ring(12.4, 16.8, a.lin(-9, -9, 10, 11, (0, mid), (.22, mid), (.5, mid), (.72, dark), (1, dark)), a.blur(1))
+    a.add(f'<ellipse cx="-5.5" cy="-7.5" rx="5" ry="7" fill="{dark}" opacity=".42" {a.blur(1.6)}/>')
+    a.add(f'<ellipse cx="5" cy="10.5" rx="6" ry="5" fill="{dark}" opacity=".75" {a.blur(1.8)}/>')
+    a.line('M-12.6 1A12.5 17 0 0 0 -3.5 16.4', 2.2, light, a.blur(.8))
+    a.add(f'<ellipse cx="-8.6" cy="10.2" rx="2.6" ry="4.6" transform="rotate(-28 -8.6 10.2)" fill="{light}" opacity=".85" {a.blur(.8)}/>')
+    a.line('M3 -16.6A12.6 17 0 0 1 12.3 -2', 3.6, light, a.blur(1.1) + ' opacity=".9"')
+    a.add(f'<ellipse cx="8.2" cy="-10.2" rx="2.9" ry="4.2" transform="rotate(-28 8.2 -10.2)" fill="#fff" {a.blur(.75)}/>')
+    a.end(); a.end()
+    letters(a, ch, LETTER[ch], .5, face, 0,
+            ((deep, -1.2, .6, .45, .9), (deep, .2, 1.5, .7, 1), (deep, .9, .7, .5, .6)))
+    a.end()
+
+
 def pad_buttons():
-    """The pad's four buttons, domed and tilted, as the match shows them."""
+    """The pad's four buttons, as they stand on it."""
     a = Art(128 * K, 128 * K)
-    for ch, x, y, (dark, mid, light) in (('Y', 64, 33, ('#5a3c02', '#d09a1c', '#ffe48a')), ('X', 34, 63.5, ('#0a1c58', '#2c5cc0', '#b8d4ff')),
-                                         ('B', 94.5, 63.5, ('#5a0408', '#c42430', '#ffb0b8')), ('A', 64, 93.5, ('#0c3c0c', '#3c9a34', '#c4f8a8'))):
-        a.group(f'transform="translate({x*K} {y*K}) rotate(-16)"')
-        e = lambda rx, ry, c, extra='': a.add(f'<ellipse rx="{rx}" ry="{ry}" fill="{c}" {extra}/>')
-        e(124, 158, INK); e(110, 144, a.lin(-60, 140, 60, -140, (0, light), (.3, mid), (1, dark))); e(100, 134, a.rad(-20, 60, 190, (0, mid), (1, dark)))
-        a.add(f'<ellipse cx="34" cy="-86" rx="42" ry="28" transform="rotate(24 34 -86)" fill="{a.rad(34, -90, 44, (0, "#fff", .95), (1, "#fff", 0))}"/>')
-        a.line('M-88 40A100 134 0 0 0 30 124', 9, light, a.blur(4) + ' opacity=".8"'); a.end()
-        d = lettered((x - 6.4, y - 8.4, x + 6.4, y + 8.4), ch, 'Cinzel-Bold', 0)
-        a.line(d, 12, dark); a.fill(d, light)
+    for ch, x, y in (('Y', 64, 34), ('X', 34, 64), ('B', 94.2, 64), ('A', 64, 94)):
+        pad_button(a, ch, x, y)
     return a
+
+
+def one_button(ch):
+    a = Art(40.4 * K, 40.4 * K)
+    pad_button(a, ch, 20.2, 20.2)
+    return a
+
+
+def trigger(ch):
+    """The pad's trigger seen from its side, the left one; the right one is it in a mirror."""
+    a = Art(28 * K, 28 * K)
+    a.group(f'transform="scale({K})"')
+    a.group('transform="translate(28 0) scale(-1 1)"' if ch == 'R' else '')
+    a.line('M4.6 4.2Q9 3.6 12 4.4Q20.5 7 25.4 14.6Q22.4 20 17.6 22.6Q16.6 23 16 21.6Q9.5 22.4 5 23.9Q3 23.6 3.2 21.4Q4.8 13 4.6 4.2Z', 2.1, '#050505')
+    a.fill('M4.6 4.2Q9 3.6 12 4.4Q20.5 7 25.4 14.6Q22.4 20 17.6 22.6Q16.6 23 16 21.6Q9.5 22.4 5 23.9Q3 23.6 3.2 21.4Q4.8 13 4.6 4.2Z', '#050505')
+    grip = 'M5.2 4.9Q8.6 4.5 11.2 5Q12.2 12.6 14.9 18.4Q15.4 20.4 14.4 20.8Q9 21.4 5.2 23.2Q3.6 23 3.9 21.2Q5.4 13 5.2 4.9Z'
+    a.fill(grip, a.lin(0, 5, 0, 23, (0, '#333332'), (.4, '#4b4a49'), (.75, '#827e7a'), (1, '#8f8b86')))
+    a.group(a.clip(grip))
+    a.line('M4.6 5Q5 13 3.6 21', 1.5, '#8c8883', a.blur(.5))
+    a.line('M3.6 21.8Q4 23.4 6 22.5Q10 21 14.6 20.6', 1.5, '#d8d4cc', a.blur(.4))
+    a.end()
+    lever = 'M13 5.6Q19.8 7.8 24.5 14.6Q21.7 19.3 17.6 21.7Q16.8 21.7 16.4 20.4Q13.6 13.6 13 5.6Z'
+    a.fill(lever, a.lin(13, 0, 25, 0, (0, '#6c6b6a'), (.35, '#555454'), (1, '#4a4948')))
+    a.group(a.clip(lever))
+    a.line('M13.1 6Q14 14 17 21.4', 1.7, '#97948f', a.blur(.45))
+    a.line('M14 6.2Q20 8.4 24 14.4', .7, '#8a8884', a.blur(.3))
+    a.end(); a.end()
+    letters(a, ch, (7.6, 10.9, 12.9, 18) if ch == 'L' else (15.7, 10.9, 22.4, 18), .1, '#fff', .35, ((INK, .5, .6, .5, .8),))
+    a.end()
+    return a
+
+
+def wide_button(word, w=36):
+    """Back and Start: a flat black button, its name over it."""
+    a = Art(w * K, w * K)
+    a.group(f'transform="scale({K}) translate({w / 2} {w / 2 - 15.4})"')
+    ring = lambda rx, ry, c, extra='': a.add(f'<ellipse cy="20.4" rx="{rx}" ry="{ry}" fill="{c}" {extra}/>')
+    ring(15.8, 8.4, '#050505'); ring(14.4, 7, a.lin(8, 14, -8, 27, (0, '#8f8d88'), (.4, '#3a3835'), (.6, '#4a443c'), (1, '#b5a894')))
+    ring(12.9, 5.6, a.rad(3, 21, 13, (0, '#322b26'), (.6, '#1a1917'), (1, '#121312')), a.blur(.5))
+    a.group(a.clip('M-14.4 20.4A14.4 7 0 1 1 14.4 20.4A14.4 7 0 1 1 -14.4 20.4Z'))
+    a.fill('M-2 13.2Q9 13 14.4 19.4L12.6 19.8Q8 16.6 -2 15.4Z', '#fff', a.blur(.35)); a.line('M-7 15Q-3 14.2 0 14.2', 1.1, '#cfc8bc', a.blur(.4))
+    a.line('M-11 24.4Q-7 26.6 0 26.6Q4 26.6 6 26', 1.1, '#d6c8b0', a.blur(.35)); a.end()
+    letters(a, word, (-14.2, 2.9, 14.2, 10.1), .1, '#fff', .8, ((INK, 0, 0, .8, 1),))
+    a.end()
+    return a
+
+
+def small_button(lit):
+    """The pad's white button and its black one."""
+    a = Art(24 * K, 24 * K)
+    a.group(f'transform="scale({K}) translate(12 12) rotate(-17.3)"')
+    body, low, rim = ('#e9e6df', '#8d8a84', '#fff') if lit else ('#2c2b2a', '#0e0e0e', '#8f8c86')
+    a.add('<ellipse rx="9.2" ry="11.8" fill="#050403"/>')
+    a.add(f'<ellipse rx="7.8" ry="10.4" fill="{a.lin(5, -8, -5, 8, (0, rim), (.35, body), (.7, low), (1, rim))}"/>')
+    a.add(f'<ellipse rx="6.6" ry="9" fill="{a.lin(-4, -7, 5, 7, (0, body), (.5, body), (1, low))}" {a.blur(.6)}/>')
+    a.add(f'<ellipse cx="4" cy="-5.6" rx="1.7" ry="2.5" transform="rotate(-28 4 -5.6)" fill="#fff" {a.blur(.5)}/>')
+    a.end()
+    return a
+
+
+def stick(word):
+    """A stick pressed in: its round head from above."""
+    a = Art(30 * K, 30 * K)
+    a.group(f'transform="scale({K}) translate(15 15)"')
+    a.disc(0, 0, 14.6, '#050505'); a.disc(0, 0, 13.2, a.lin(8, -10, -8, 10, (0, '#b9b5ae'), (.4, '#4b4a48'), (1, '#77726a')))
+    a.disc(0, 0, 11.6, a.rad(-2, 3, 13, (0, '#4a4846'), (1, '#1c1c1b')), a.blur(.5))
+    a.line('M2 -12A12.2 12.2 0 0 1 11.6 -3.4', 1.6, '#fff', a.blur(.6) + ' opacity=".85"')
+    letters(a, word, (-7.6, -5, 7.6, 5), .1, '#fff', .6, ((INK, .4, .8, .6, .9),))
+    a.end()
+    return a
+
+
+def bumper(word):
+    """The button over a trigger, which the console's own pad had not yet; in the menus it turns the page."""
+    a = Art(30 * K, 30 * K)
+    a.group(f'transform="scale({K}) translate(15 15)"')
+    out = lambda w, h, c, extra='': a.add(f'<rect x="{-w / 2}" y="{-h / 2}" width="{w}" height="{h}" rx="{h * .42}" fill="{c}" {extra}/>')
+    out(29.4, 17.4, '#050505'); out(26.8, 14.8, a.lin(6, -8, -6, 8, (0, '#b9b5ae'), (.4, '#4b4a48'), (1, '#77726a')))
+    out(24, 12, a.lin(0, -6, 0, 6, (0, '#4a4846'), (1, '#1c1c1b')), a.blur(.5))
+    letters(a, word, (-7.4, -4.4, 7.4, 4.4), .1, '#fff', .6, ((INK, .4, .8, .6, .9),))
+    a.end()
+    return a
+
+
+def cross(way):
+    """The pad's cross, the arm that is pressed lit."""
+    a = Art(30 * K, 30 * K)
+    a.group(f'transform="scale({K}) translate(15 15) rotate({way * 90})"')
+    arms = 'M-4.6 -13Q0 -14.4 4.6 -13V-4.6H13Q14.4 0 13 4.6H4.6V13Q0 14.4 -4.6 13V4.6H-13Q-14.4 0 -13 -4.6H-4.6Z'
+    a.line(arms, 2.2, '#050505'); a.fill(arms, a.rad(0, 0, 15, (0, '#2a2928'), (.7, '#5b5957'), (1, '#8a8681')))
+    a.fill('M0 -11.6L3.9 -5.6H-3.9Z', '#fff', 'stroke="#050505" stroke-width=".6"')
+    a.end()
+    return a
+
+
+SIGNS = {**{f'pad-{c.lower()}': (lambda c=c: one_button(c)) for c in 'ABXY'}, 'pad-l': lambda: trigger('L'), 'pad-r': lambda: trigger('R'),
+         'pad-back': lambda: wide_button('BACK'), 'pad-start': lambda: wide_button('START'), 'pad-black': lambda: small_button(False),
+         'pad-white': lambda: small_button(True), 'pad-lb': lambda: bumper('LB'), 'pad-rb': lambda: bumper('RB'), 'pad-l3': lambda: stick('L3'), 'pad-r3': lambda: stick('R3'),
+         **{f'pad-{n}': (lambda i=i: cross(i)) for i, n in enumerate(('up', 'right', 'down', 'left'))}}
 
 
 ALL = {
@@ -1054,3 +1192,6 @@ if __name__ == '__main__':
     for name, draw in ALL.items():
         if len(sys.argv) < 3 or name in sys.argv[2:]:
             draw().save(sys.argv[1], name)
+    for name, draw in SIGNS.items():  # drawn by the HUD itself, not in place of a picture
+        if len(sys.argv) < 3 or name in sys.argv[2:]:
+            draw().save(f'{sys.argv[1]}/../signs', name)

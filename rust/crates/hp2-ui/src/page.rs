@@ -309,8 +309,8 @@ impl MenuState {
             }
         }
         self.prompts(&p, pos2(screen.right() - 40.0, screen.bottom() - 40.0), &[
-            ("Esc", "B", Some(tr(l, "Back", "Voltar"))),
-            ("Enter", "A", Some(tr(l, "Select", "Selecionar"))),
+            ("Esc", &[1], Some(tr(l, "Back", "Voltar"))),
+            ("Enter", &[0], Some(tr(l, "Select", "Selecionar"))),
         ]);
     }
 
@@ -388,8 +388,8 @@ impl MenuState {
                 y += 64.0;
             }
             self.prompts(&p, pos2(screen.right() - 40.0, foot), &[
-                ("Esc", "B", (answers == 2).then(|| tr(l, "Back", "Voltar"))),
-                ("Enter", "A", Some(tr(l, "Select", "Selecionar"))),
+                ("Esc", &[1], (answers == 2).then(|| tr(l, "Back", "Voltar"))),
+                ("Enter", &[0], Some(tr(l, "Select", "Selecionar"))),
             ]);
             return;
         }
@@ -441,8 +441,8 @@ impl MenuState {
         }
         let act = page.rows[page.at].1.is_empty() || saves;
         self.prompts(&p, pos2(screen.right() - 40.0, foot), &[
-            ("Esc", "B", Some(tr(l, "Back", "Voltar"))),
-            ("Enter", "A", act.then(|| tr(l, "Select", "Selecionar"))),
+            ("Esc", &[1], Some(tr(l, "Back", "Voltar"))),
+            ("Enter", &[0], act.then(|| tr(l, "Select", "Selecionar"))),
         ]);
     }
 }

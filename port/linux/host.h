@@ -19,7 +19,7 @@ extern int hp2_menu_command(int title);
 /* one of the game's own menu pages, as it draws it: its lines of text (utf-16, up to n characters, 0 for all), then the
  * row its cursor is on. The Rust menu draws the page in the game's place. */
 enum { HP2_PAGE_TITLE = 1, HP2_PAGE_PAUSE = 2 };
-enum { HP2_TEXT_LETTERING = 1, HP2_TEXT_SMALL = 2, HP2_TEXT_CENTRED = 4, HP2_TEXT_SHADOW = 8, HP2_TEXT_OUTLINE = 16 };
+enum { HP2_TEXT_LETTERING = 1, HP2_TEXT_SMALL = 2, HP2_TEXT_CENTRED = 4, HP2_TEXT_SHADOW = 8, HP2_TEXT_OUTLINE = 16, HP2_TEXT_BRONZE = 32 };
 extern void hp2_page_begin(int kind);
 extern void hp2_page_text(int style, int y, const uint16_t *text, int n);
 extern void hp2_page_end(int row);

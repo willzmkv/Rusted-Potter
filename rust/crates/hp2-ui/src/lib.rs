@@ -28,7 +28,7 @@ use winit::window::Window;
 
 pub use art::{redraw, redraw_ahead, Restore};
 pub use egui::{self, ColorImage};
-pub use hud::{ButtonMark, Edge, Hud, Overlay2d, Words};
+pub use hud::{ButtonMark, Edge, Face, Hud, Overlay2d, Words};
 pub use flags::BRAZIL;
 pub use page::{guest_string, GamePage, PageInput, PageLine};
 
@@ -687,17 +687,17 @@ impl MenuState {
             _ => None,
         };
         self.prompts(&p, pos2(screen.right() - 40.0, foot), &[
-            ("Esc", "B", back),
-            ("Enter", "A", Some(tr(l, "Select", "Selecionar"))),
+            ("Esc", &[1], back),
+            ("Enter", &[0], Some(tr(l, "Select", "Selecionar"))),
         ]);
     }
 
-    /// Key hints from right to left: (key, pad button, what it does).
-    fn prompts(&self, p: &Painter, mut right: egui::Pos2, hints: &[(&str, &str, Option<&str>)]) {
+    /// Key hints from right to left: (key, the pad's inputs, what it does).
+    fn prompts(&self, p: &Painter, mut right: egui::Pos2, hints: &[(&str, &[usize], Option<&str>)]) {
         let pad = self.active_device == PromptDevice::Gamepad;
-        for (key, button, label) in hints {
+        for (key, buttons, label) in hints {
             if let Some(label) = label {
-                right.x -= prompt(p, right, if pad { button } else { key }, label, pad && button.len() == 1) + 28.0;
+                right.x -= prompt(p, right, key, pad.then_some(buttons), label) + 28.0;
             }
         }
     }
@@ -799,9 +799,9 @@ impl MenuState {
             _ => None,
         };
         self.prompts(&p, pos2(screen.right() - 40.0, foot), &[
-            ("Esc", "B", Some(tr(l, "Back", "Voltar"))),
-            ("Q  E", "LB  RB", Some(tr(l, "Section", "Seção"))),
-            ("Enter", "A", act),
+            ("Esc", &[1], Some(tr(l, "Back", "Voltar"))),
+            ("Q  E", &[16, 17], Some(tr(l, "Section", "Seção"))),
+            ("Enter", &[0], act),
         ]);
         changed
     }

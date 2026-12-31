@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="192" height="192" viewBox="0 0 192 192">
+<defs><linearGradient id="d1" gradientUnits="userSpaceOnUse" x1="5" y1="-8" x2="-5" y2="8"><stop offset="0" stop-color="#8f8c86"/><stop offset="0.35" stop-color="#2c2b2a"/><stop offset="0.7" stop-color="#0e0e0e"/><stop offset="1" stop-color="#8f8c86"/></linearGradient><linearGradient id="d2" gradientUnits="userSpaceOnUse" x1="-4" y1="-7" x2="5" y2="7"><stop offset="0" stop-color="#2c2b2a"/><stop offset="0.5" stop-color="#2c2b2a"/><stop offset="1" stop-color="#0e0e0e"/></linearGradient><filter id="d3" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="0.6"/></filter><filter id="d4" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="0.5"/></filter></defs>
+<g transform="scale(8) translate(12 12) rotate(-17.3)">
+<ellipse rx="9.2" ry="11.8" fill="#050403"/>
+<ellipse rx="7.8" ry="10.4" fill="url(#d1)"/>
+<ellipse rx="6.6" ry="9" fill="url(#d2)" filter="url(#d3)"/>
+<ellipse cx="4" cy="-5.6" rx="1.7" ry="2.5" transform="rotate(-28 4 -5.6)" fill="#fff" filter="url(#d4)"/>
+</g>
+</svg>

@@ -244,24 +244,22 @@ pub fn mist(p: &Painter, r: Rect, time: f32, strength: f32) {
     }
 }
 
-/// A key or pad button with what it does. Returns the width taken; drawn leftwards from `right`.
-pub fn prompt(p: &Painter, right: Pos2, key: &str, label: &str, pad: bool) -> f32 {
+/// A key or, with `pad`, the pad's buttons, with what it does. Returns the width taken; drawn leftwards from `right`.
+pub fn prompt(p: &Painter, right: Pos2, key: &str, pad: Option<&[usize]>, label: &str) -> f32 {
     let l = text(p, right, Align2::RIGHT_CENTER, label, 19.0, FontFamily::Proportional, PARCHMENT);
-    let tint = match key {
-        "A" => Color32::from_rgb(0x2F, 0x8F, 0x3E),
-        "B" => Color32::from_rgb(0xB4, 0x2B, 0x35),
-        _ => MIDNIGHT,
-    };
+    if let Some(buttons) = pad {
+        let mut x = l.left() - 8.0;
+        for &b in buttons.iter().rev() {
+            x -= 18.0;
+            crate::hud::pad_button(p, pos2(x, right.y), 38.0, b, 1.0);
+            x -= 20.0;
+        }
+        return right.x - x;
+    }
     let g = p.layout_no_wrap(key.to_owned(), FontId::new(15.0, strong()), PARCHMENT);
     let w = (g.size().x + 14.0).max(26.0);
     let cap = Rect::from_min_size(pos2(l.left() - 10.0 - w, right.y - 13.0), vec2(w, 26.0));
-    p.rect(
-        cap,
-        if pad { 13.0 } else { 5.0 },
-        if pad { tint } else { alpha(INK, 220) },
-        Stroke::new(1.0_f32, GOLD_DEEP),
-        egui::StrokeKind::Inside,
-    );
+    p.rect(cap, 5.0, alpha(INK, 220), Stroke::new(1.0_f32, GOLD_DEEP), egui::StrokeKind::Inside);
     p.galley(cap.center() - g.size() * 0.5, g, PARCHMENT);
     right.x - cap.left()
 }

@@ -17,7 +17,7 @@
 enum {
     kColour = 0x78, kReady = 0x7C, kUpper = 0x88, kTilt = 0x9C,
     kShadow = 0xB8, kShadowColour = 0xC4, kOutline = 0xC8, kOutlineColour = 0xCC,
-    kLettering = 0x5471F8,
+    kLettering = 0x5471F8, kBronze = 0x53DE60,  /* the two whose letters are coloured themselves: the menus', the pages' titles */
     kPoolBytes = 0x70, kVertexBytes = 0x1C, kVertexColour = 0x10,
 };
 
@@ -124,7 +124,7 @@ void sub_00033870(void)
 
     uint8_t shadow = MEM8(font + kShadow), outline = MEM8(font + kOutline);
     uint32_t edge = outline ? MEM32(font + kOutlineColour) : MEM32(font + kShadowColour);
-    int style = (font == kLettering ? HP2_TEXT_LETTERING : 0) | (outline ? HP2_TEXT_OUTLINE : shadow ? HP2_TEXT_SHADOW : 0);
+    int style = (font == kLettering ? HP2_TEXT_LETTERING : font == kBronze ? HP2_TEXT_BRONZE : 0) | (outline ? HP2_TEXT_OUTLINE : shadow ? HP2_TEXT_SHADOW : 0);
     uint32_t colour = MEM32(font + kColour);
     MEM8(font + kShadow) = MEM8(font + kOutline) = 0;  /* one sprite a letter */
     g_line.on = 1, g_line.n = g_line.prompt = 0;
@@ -154,11 +154,6 @@ void sub_00033870(void)
             from = i + 1;
             if (button && drawn && k < g_line.n) {
                 Rect r = g_line.at[k++];
-                /* alone it stands on the arrow whose page it turns, the inventory's or a book's: off to its side */
-                if (len == 1 && (c == 0x1705 || c == 0x1706)) {
-                    float dy = r.y0 < 300.0f ? 16.0f : -14.0f;
-                    r.y0 += dy, r.y1 += dy;
-                }
                 hp2_text_button(boxed ? 0 : line, c, colour >> 24, r.x0, r.y0, r.x1, r.y1);
             }
             continue;
