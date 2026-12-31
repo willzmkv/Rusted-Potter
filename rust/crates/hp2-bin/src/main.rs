@@ -576,6 +576,11 @@ struct App {
     new_output: Option<u64>,
     #[cfg(feature = "link-xboxrecomp")]
     tween_queue: Option<hp2_gpu::nv2a::TweenQueue>,
+    /// When the window loop's next turn is due.
+    next_turn: Instant,
+    /// Pictures between two steps shown since the counter last looked.
+    #[cfg(feature = "link-xboxrecomp")]
+    tweens_shown: u64,
     /// When the last in-between picture was shown, and the flip count then.
     #[cfg(feature = "link-xboxrecomp")]
     showing_tween: Option<(Instant, u64)>,
@@ -809,6 +814,9 @@ impl App {
             new_output: None,
             #[cfg(feature = "link-xboxrecomp")]
             tween_queue: None,
+            next_turn: Instant::now(),
+            #[cfg(feature = "link-xboxrecomp")]
+            tweens_shown: 0,
             #[cfg(feature = "link-xboxrecomp")]
             showing_tween: None,
         }
@@ -1224,7 +1232,10 @@ impl ApplicationHandler for App {
                             let mut picked = None;
                             if let Some(q) = self.tween_queue.as_ref() {
                                 if let Ok(mut q) = q.lock() {
-                                    while q.front().is_some_and(|f| f.due <= now) {
+                                    // Two that come together are shown one after the other; what is older is late
+                                    let ready = q.iter().take_while(|f| f.due <= now).count();
+                                    q.drain(..ready.saturating_sub(2));
+                                    if ready > 0 {
                                         picked = q.pop_front();
                                     }
                                 }
@@ -1232,6 +1243,7 @@ impl ApplicationHandler for App {
                             if let Some(frame) = picked {
                                 renderer.set_nv2a_output_sized(&frame.view, frame.width, frame.height);
                                 self.showing_tween = Some((now, nv_flips));
+                                self.tweens_shown += 1;
                                 self.new_output = None;
                             } else if self
                                 .showing_tween
@@ -1294,6 +1306,12 @@ impl ApplicationHandler for App {
                         #[cfg(not(feature = "link-xboxrecomp"))]
                         let flips = 0u64;
                         let game = flips.saturating_sub(self.fps_since.1);
+                        // Above 60 the pictures between two steps are what is seen; the game's own stay at 60
+                        #[cfg(feature = "link-xboxrecomp")]
+                        let game = match std::mem::take(&mut self.tweens_shown) {
+                            0 => game,
+                            shown => shown,
+                        };
                         overlay.set_fps(if game > 0 { game as f32 } else { self.fps_frames as f32 } / since);
                         (self.fps_since, self.fps_frames) = ((now, flips), 0);
                     }
@@ -1353,10 +1371,13 @@ impl ApplicationHandler for App {
                     }
                     // Never above 144 pictures a second, nor above what the screen shows. Vertical sync waits by itself up
                     // to there, and a sleep beside it would miss every other turn of the screen
-                    let screen = window.current_monitor().and_then(|m| m.refresh_rate_millihertz()).unwrap_or(60_000);
+                    let screen = window.current_monitor().and_then(|m| m.refresh_rate_millihertz()).unwrap_or(self.settings.frame_rate * 1000);
                     if !self.settings.vsync || screen > 145_000 {
-                        let rate = screen.clamp(60_000, 144_000);
-                        std::thread::sleep(Duration::from_secs_f64(1000.0 / rate as f64).saturating_sub(now.elapsed()));
+                        let period = Duration::from_secs_f64(1000.0 / screen.clamp(60_000, 144_000) as f64);
+                        // From the last turn's time, not from now: a turn that came late is made up for by the next
+                        let done = Instant::now();
+                        self.next_turn = (self.next_turn + period).clamp(done.checked_sub(period).unwrap_or(done), done + period);
+                        std::thread::sleep(self.next_turn.saturating_duration_since(done));
                     }
                     window.request_redraw();
                 }
