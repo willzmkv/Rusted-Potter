@@ -3,6 +3,7 @@
 # \u1701.. are the pad's buttons: A X B Y L R, \u1710 the hand of Flipendo.
 
 [texts]
+122 = "Biboca Diagonal!"
 3110 = "Demais!"
 3223 = "Página %a de %b"
 3527 = "Você ainda não tem esta figurinha!"
@@ -57,7 +58,7 @@
 3697 = "ACHADOS E PERDIDOS"
 3698 = "CAÇA AOS PAPÉIS"
 3699 = "RETRATO DA MULHER GORDA"
-3700 = "FÓLIO DOS BRUXOS"
+3700 = "FOLIO MAGI"
 3701 = "REGISTROS DA ESCOLA"
 3702 = "HOGWARTS: UMA HISTÓRIA"
 3703 = "PASSEANDO COM MONSTROS"
