@@ -2,7 +2,7 @@
 
 use crate::{key_bind_label, tr, RES_PRESETS};
 use hp2_config::{
-    AaMode, AspectMode, ColorBlindMode, DisplayMode, GameText, MoveMode, Page, Settings, UiLanguage, UiScale, KEY_BINDS,
+    AaMode, AspectMode, ColorBlindMode, DisplayMode, GameText, MoveMode, Page, Settings, UiLanguage, UiScale, CAST_BIND,
     UpscalerMode, PAD_INPUT_NAMES,
 };
 use hp2_input::vk_name;
@@ -384,7 +384,7 @@ pub fn build(page: Page, s: &Settings, height: u32, status: &str, config: &str) 
                 Kind::Action { verb: tr(l, "Restore", "Restaurar"), act: Act::ResetKeys },
             );
             for (slot, vk) in s.binds().enumerate() {
-                if slot == KEY_BINDS {
+                if slot == CAST_BIND {
                     p.section("Spells", "Feitiços");
                 }
                 p.push(

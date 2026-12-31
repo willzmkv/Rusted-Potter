@@ -15,7 +15,7 @@ use egui::{
 };
 use egui_wgpu::{Renderer, ScreenDescriptor};
 use egui_winit::State as WinitState;
-use hp2_config::{AaMode, Page, Settings, UiLanguage, KEY_BINDS};
+use hp2_config::{AaMode, Page, Settings, UiLanguage, CAST_BIND, KEY_BINDS};
 use hp2_input::PromptDevice;
 use hud::HudView;
 use rows::{Act, Kind, Row};
@@ -143,8 +143,9 @@ fn key_bind_label(slot: usize, lang: UiLanguage) -> &'static str {
         21 => ("Camera down", "Câmera baixo"),
         22 => ("Camera left", "Câmera esquerda"),
         23 => ("Camera right", "Câmera direita"),
-        KEY_BINDS => ("Cast the chosen spell", "Lançar o feitiço escolhido"),
-        n => return hud::thing_name(n - KEY_BINDS - 1, lang),
+        KEY_BINDS => ("Walk softly (hold)", "Andar em silêncio (segurar)"),
+        CAST_BIND => ("Cast the chosen spell", "Lançar o feitiço escolhido"),
+        n => return hud::thing_name(n - CAST_BIND - 1, lang),
     };
     tr(lang, en, pt)
 }

@@ -442,7 +442,8 @@ impl InputManager {
             let mx: f32 = (if down(19) { 1.0 } else { 0.0 }) - (if down(18) { 1.0 } else { 0.0 });
             let my: f32 = (if down(16) { 1.0 } else { 0.0 }) - (if down(17) { 1.0 } else { 0.0 });
             if mx != 0.0 || my != 0.0 {
-                let (kx, ky) = move_keys_stick(mx, my, settings.move_mode);
+                let soft = settings.sneak_key != 0 && self.pressed_vks.contains(&settings.sneak_key);
+                let (kx, ky) = move_keys_stick(mx, my, if soft { MoveMode::SlowWalk } else { settings.move_mode });
                 merge_stick(&mut gp.thumb_lx, &mut gp.thumb_ly, kx, ky);
             }
             let cx: f32 = (if down(23) { 1.0 } else { 0.0 }) - (if down(22) { 1.0 } else { 0.0 });
@@ -558,6 +559,19 @@ mod tests {
         assert_eq!((st.gamepad.thumb_rx, st.gamepad.thumb_ry), (0, 0));
         let (yaw, pitch) = im.consume_mouse_look(&s, false);
         assert!(yaw > 0.0 && pitch > 0.0);
+    }
+
+    #[test]
+    fn the_soft_step_lasts_while_its_key_is_held() {
+        let s = Settings::default();
+        let mut im = InputManager::new(true);
+        im.set_vk('W' as u32, true);
+        let run = im.poll(&s).gamepad.thumb_ly;
+        im.set_vk(0x12, true);
+        let soft = im.poll(&s).gamepad.thumb_ly;
+        im.set_vk(0x12, false);
+        assert!(0 < soft && soft < run, "{soft} {run}");
+        assert_eq!(im.poll(&s).gamepad.thumb_ly, run);
     }
 
     #[test]

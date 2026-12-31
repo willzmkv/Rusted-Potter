@@ -30,8 +30,10 @@ const KEYS_BEFORE_SPELLS: [u32; KEY_BINDS] = [
 
 /// Spells and things to throw that have a key of their own: 1 to 9, then 0 (`k_things` in port/linux/spells.c).
 pub const SPELL_KEYS: usize = 10;
+/// The place in `ALL_BINDS` of the key that casts; the soft step's is just before it.
+pub const CAST_BIND: usize = KEY_BINDS + 1;
 /// Every key that can be changed: the pad's, then the one that casts, then the ones that choose a spell.
-pub const ALL_BINDS: usize = KEY_BINDS + 1 + SPELL_KEYS;
+pub const ALL_BINDS: usize = KEY_BINDS + 2 + SPELL_KEYS;
 const DEFAULT_SPELL_KEYS: [u32; SPELL_KEYS] = [
     '1' as u32, '2' as u32, '3' as u32, '4' as u32, '5' as u32, '6' as u32, '7' as u32, '8' as u32, '9' as u32, '0' as u32,
 ];
@@ -228,6 +230,8 @@ pub struct Settings {
     pub vibration_strength: u32,
     pub pad_map: [u32; PAD_INPUTS],
     pub keys: [u32; KEY_BINDS],
+    /// Held with the movement keys: Harry walks softly.
+    pub sneak_key: u32,
     pub cast_key: u32,
     pub spell_keys: [u32; SPELL_KEYS],
     pub ui_scale: UiScale,
@@ -290,6 +294,7 @@ impl Default for Settings {
             vibration_strength: 100,
             pad_map: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
             keys: DEFAULT_KEYS,
+            sneak_key: 0x12,
             cast_key: 0x01,
             spell_keys: DEFAULT_SPELL_KEYS,
             ui_scale: UiScale::Standard,
@@ -344,17 +349,18 @@ impl Settings {
     pub fn bind_mut(&mut self, slot: usize) -> Option<&mut u32> {
         match slot {
             0..KEY_BINDS => self.keys.get_mut(slot),
-            KEY_BINDS => Some(&mut self.cast_key),
-            _ => self.spell_keys.get_mut(slot - KEY_BINDS - 1),
+            KEY_BINDS => Some(&mut self.sneak_key),
+            CAST_BIND => Some(&mut self.cast_key),
+            _ => self.spell_keys.get_mut(slot - CAST_BIND - 1),
         }
     }
 
     pub fn binds(&self) -> impl Iterator<Item = u32> + '_ {
-        self.keys.iter().copied().chain([self.cast_key]).chain(self.spell_keys)
+        self.keys.iter().copied().chain([self.sneak_key, self.cast_key]).chain(self.spell_keys)
     }
 
     pub fn reset_binds(&mut self) {
-        (self.keys, self.cast_key, self.spell_keys) = (DEFAULT_KEYS, 0x01, DEFAULT_SPELL_KEYS);
+        (self.keys, self.sneak_key, self.cast_key, self.spell_keys) = (DEFAULT_KEYS, 0x12, 0x01, DEFAULT_SPELL_KEYS);
     }
 
     pub fn save_to(&self, path: &Path) -> io::Result<()> {

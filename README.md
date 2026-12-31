@@ -156,6 +156,7 @@ repeat steps 2 and 3.
 | Key | Action |
 |---|---|
 | **W A S D** | Walk |
+| **Alt**, held | Walk softly |
 | **Mouse** | Camera |
 | **Left button** | Cast the chosen spell |
 | **Right button**, held | Lock the aim on a target |
