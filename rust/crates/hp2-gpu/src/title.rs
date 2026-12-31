@@ -1040,11 +1040,7 @@ impl Flight {
         let up = cross(back, level);
         let (s, c) = self.bank.sin_cos();
         let right = add(mul(level, c), mul(up, s));
-        // Larger than life far away, or it would be lost among the towers
-        let from = sub(self.at(), EYE);
-        let far = ((dot(from, from).sqrt() - 50.0) / 210.0).clamp(0.0, 1.0);
-        let size = 1.0 + 2.4 * far * far * (3.0 - 2.0 * far);
-        frame(mul(right, size), mul(cross(back, right), size), mul(back, size), self.at())
+        frame(right, cross(back, right), back, self.at())
     }
 }
 
@@ -1119,7 +1115,7 @@ mod tests {
     #[test]
     fn the_car_turns_gently() {
         let mut f = Flight::default();
-        let nose = |f: &Flight| mul(unit(f.pose()[2][..3].try_into().unwrap()), -1.0);
+        let nose = |f: &Flight| mul(f.pose()[2][..3].try_into().unwrap(), -1.0);
         let (dt, mut last, mut rate) = (1.0 / 60.0, nose(&f), None::<V3>);
         let (mut swing, mut jerk) = (Vec::new(), Vec::new());
         for _ in 0..60 * 600 {
