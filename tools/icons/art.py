@@ -64,60 +64,6 @@ def poly(ps): return 'M' + 'L'.join(f'{f(x)} {f(y)}' for x, y in ps) + 'Z'
 GOLD = ((0, '#5e3c0c'), (.14, '#c99a3a'), (.32, '#fff3bd'), (.5, '#e4bb58'), (.78, '#a87424'), (1, '#4d2f08'))
 
 
-def remembrall():
-    a = Art(512, 512)
-    cx, cy, r = 256, 252, 226
-    ball = circle(cx, cy, r)
-    a.disc(cx, cy, r + 14, INK)
-    a.fill(ball, a.rad(256, 300, 260, (0, '#8a1026'), (.45, '#a81a34'), (.72, '#b0506e'), (.88, '#a99ac6'), (1, '#cfd0ee')))
-    a.group(a.clip(ball))
-    # the smoke: thick in the middle and low, thin under the crown of the glass
-    a.fill(ball, a.lin(0, 40, 0, 300, (0, '#c9cdf0', .85), (.35, '#a79cc8', .55), (1, '#5a0a1c', 0)))
-    soft, softer = a.blur(9), a.blur(20)
-    a.fill('M70 330Q90 210 190 190Q290 170 330 220Q360 262 300 290Q240 312 250 350Q280 400 400 350Q440 420 300 470Q120 480 70 330Z', '#e0324a', softer + ' opacity=".8"')
-    a.fill('M150 370Q170 300 250 296Q340 290 372 236Q400 300 340 350Q260 400 150 370Z', '#4d0514', softer + ' opacity=".75"')
-    for d, w, c, o in (('M96 300Q130 214 214 214Q300 216 318 262Q322 306 262 304Q222 298 236 268', 20, '#ffb0ae', .55),
-                       ('M118 390Q200 440 300 416Q392 388 410 300', 16, '#ff8f92', .5),
-                       ('M150 178Q220 128 312 152Q386 180 400 236', 14, '#ffd3da', .42),
-                       ('M180 350Q250 372 316 340Q360 312 356 268', 11, '#ffc0bd', .5)):
-        a.line(d, w, c, f'{soft} opacity="{o}"')
-    # the far side of the band, through the glass
-    a.group(f'transform="translate({cx} {cy+10}) rotate(-13)"')
-    a.fill('M-228 -18A228 92 0 0 1 228 -18L228 20A228 92 0 0 0 -228 20Z', a.lin(-228, 0, 228, 0, (0, '#e8a08c', .75), (.4, '#c26a6c', .7), (.7, '#f0b7a0', .75), (1, '#9c4a4a', .7)))
-    a.line('M-228 -18A228 92 0 0 1 228 -18', 5, '#ffe2cc', 'opacity=".6"')
-    a.line('M-228 20A228 92 0 0 1 228 20', 6, '#5a1420', 'opacity=".6"')
-    a.end()
-    # the glass
-    a.fill(ball, a.rad(256, 252, 228, (0, '#fff', 0), (.8, '#fff', 0), (.93, '#e8e4ff', .3), (1, '#fff', .75)))
-    a.fill(ball, a.lin(120, 60, 400, 470, (0, '#fff', .16), (.5, '#fff', 0), (1, '#1a0010', .42)))
-    a.end()
-    # the band in front: two raised rims with the maker's beads between them, as on the prop
-    a.group(f'transform="translate({cx} {cy+10}) rotate(-13)"')
-    R, r2, h = 240, 98, 33
-    front = f'M-{R} -{h}A{R} {r2} 0 0 0 {R} -{h}L{R} {h-6}A{R} {r2} 0 0 1 -{R} {h-6}Z'
-    a.line(front, 20)
-    a.fill(front, a.lin(-R, 0, R, 0, (0, '#6b430d'), (.1, '#c08d30'), (.27, '#fff0b4'), (.42, '#e2b650'), (.66, '#b98228'), (.84, '#f6d987'), (1, '#6b430d')))
-    a.fill(front, a.lin(0, 40, 0, 130, (0, '#fff', .18), (.5, '#fff', 0), (1, '#3a1d00', .45)))
-    for y, c, w in ((-h + 5, '#fff6cf', 7), (-h + 14, '#6d430c', 5), (h - 19, '#fff0b8', 6), (h - 11, '#6d430c', 5)):
-        a.line(f'M-{R-2} {y}A{R-2} {r2} 0 0 0 {R-2} {y}', w, c)
-    for k in range(17):
-        t = math.radians(24 + k * 8.25)
-        x, y, s = -R * math.cos(t), r2 * math.sin(t) - 2.5, math.sin(t)
-        if k == 8:
-            star = [(x + (13 if j % 2 == 0 else 5.5) * math.sin(j * math.pi / 5), y - (13 if j % 2 == 0 else 5.5) * math.cos(j * math.pi / 5)) for j in range(10)]
-            a.fill(poly(star), '#4a2c06')
-            continue
-        big = k % 4 == 0
-        a.add(f'<ellipse cx="{f(x)}" cy="{f(y)}" rx="{f((11 if big else 7.5)*s)}" ry="{11 if big else 7.5}" fill="#4a2c06"/>')
-        a.add(f'<ellipse cx="{f(x-1)}" cy="{f(y-1.5)}" rx="{f((6 if big else 3.6)*s)}" ry="{6 if big else 3.6}" fill="#f8dc8c"/>')
-    a.end()
-    # light on the glass, over the band's upper edge as well
-    a.fill('M112 172Q142 78 250 58Q300 54 316 68Q226 82 176 134Q140 172 130 214Q108 206 112 172Z', a.lin(110, 60, 230, 200, (0, '#fff', .95), (1, '#fff', .12)))
-    a.add('<ellipse cx="368" cy="122" rx="24" ry="13" transform="rotate(42 368 122)" fill="#fff" opacity=".7"/>')
-    a.line('M330 446Q404 414 442 338', 10, '#ffd9e0', a.blur(3) + ' opacity=".75"')
-    return a
-
-
 K = 8  # a texel of the game's picture in ours
 
 
@@ -147,25 +93,6 @@ def smooth(text, closed=True):
 
 
 def straight(text): return poly([p[:2] for p in pts(text)])
-
-
-def taper(text, widths):
-    """A body along the points, as wide in texels as the widths say."""
-    p = [q[:2] for q in pts(text)]
-    n, line = len(p), []
-    for i in range(n - 1):
-        a, b, c, d = p[max(0, i - 1)], p[i], p[i + 1], p[min(n - 1, i + 2)]
-        for s in range(10 if i < n - 2 else 11):
-            t = s / 10
-            x, y = (0.5 * (2*b[k] + (c[k]-a[k])*t + (2*a[k]-5*b[k]+4*c[k]-d[k])*t*t + (3*b[k]-a[k]-3*c[k]+d[k])*t**3) for k in (0, 1))
-            line.append((x, y, (widths[i] * (1 - t) + widths[i + 1] * t) * K / 2))
-    left, right = [], []
-    for i, (x, y, w) in enumerate(line):
-        a, b = line[max(0, i - 1)], line[min(len(line) - 1, i + 1)]
-        l = math.dist(a[:2], b[:2]) or 1
-        nx, ny = -(b[1] - a[1]) / l * w, (b[0] - a[0]) / l * w
-        left.append((x + nx, y + ny)); right.append((x - nx, y - ny))
-    return poly(left + right[::-1])
 
 
 HOUSES = {'gryffindor': ('#a50a10', '#5c0002', '#f0a5a0'), 'hufflepuff': ('#4e1a78', '#230640', '#c9b0e0'),
@@ -227,46 +154,6 @@ def bean():
     a.fill(smooth('39.6 13.4, 43.2 14.6, 43.6 20, 41 26.6, 38 29.4, 36.8 25, 37.4 18'), a.lin(320, 110, 320, 240, (0, '#fff'), (1, '#ffd9d2', .25)))
     a.fill(smooth('19.4 39.6, 23 37, 28.4 37.2, 30 39.4, 26.4 42, 21.4 42.6'), a.lin(150, 0, 250, 0, (0, '#fff'), (1, '#ffd9d2', .2)))
     a.disc(43.6 * K, 32 * K, 7, '#fff', 'opacity=".55"')
-    return a
-
-
-def sickle():
-    """The film's silver coin: a dragon in a ring of beads, studs on the rim."""
-    a = Art(512, 512)
-    cx, cy = 260, 252
-    a.disc(cx, cy, 226, INK)
-    a.disc(cx, cy, 214, a.lin(110, 80, 410, 430, (0, '#fffef6'), (.3, '#cfccc4'), (.5, '#f7f5ee'), (.72, '#a39f98'), (1, '#ebe8df')))
-    a.add(f'<circle cx="{cx}" cy="{cy}" r="207" fill="none" stroke="#6f6b66" stroke-width="4"/>')
-    for k in range(20):
-        t = math.radians(k * 18 + 9)
-        x, y = cx + 184 * math.cos(t), cy + 184 * math.sin(t)
-        r = 10 if k % 5 == 2 else 6
-        a.disc(x + 2, y + 2, r + 3, '#6b6660'); a.disc(x - 1, y - 1, r, '#fffdf4')
-    a.disc(cx, cy, 160, '#7d7871')
-    a.disc(cx + 2, cy + 2, 155, a.rad(210, 180, 260, (0, '#8f8b86'), (.6, '#b9b5ae'), (1, '#e9e6de')))
-    for k in range(44):
-        t = math.radians(k * 360 / 44)
-        a.disc(cx + 143 * math.cos(t), cy + 143 * math.sin(t), 4.2, '#f6f3ea')
-    metal = a.lin(150, 130, 380, 380, (0, '#ffffff'), (.5, '#dedbd3'), (1, '#a9a59d'))
-    tail = taper('33 44, 27.5 43.6, 22.4 40.4, 19.6 35.4, 20.4 30.2, 24 28.4, 26 31, 24 33', [4.6, 4, 3.4, 2.8, 2.4, 2, 1.5, .6])
-    wing = smooth('38.6 31, 36.4 23, 33.2 14.6!, 31.4 18.4, 27.6 17!, 28 21, 23 21.4!, 25.4 24.6, 21 27.4!, 26 29, 28 33.6, 33 36')
-    body = smooth('45.6 21.4, 43.2 23.4, 42.6 27, 43 30.4, 42 36, 38.6 41, 33.6 45.6, 32.6 48.4, 34.6 51!, 30.6 49.4, 29.4 45, 28.4 39, 31 34.6, 34.8 31, 36.4 26.6, 37 22, 39.4 17.6, 43 16.4')
-    head = smooth('39.6 19, 35.4 16.4!, 39.4 16, 37.6 12.6!, 42 14, 45.4 14.8, 48.4 16.4, 51.4 17, 52.8 18.8, 52 20.6!, 46.8 19.8!, 48.6 21.6, 51.4 22.6!, 49.4 24.4, 45.4 24, 42 23.4')
-    arm = smooth('41.4 31, 45.4 31.6, 47.4 29.4!, 47.8 31.8, 50 32!, 48 33.8, 48.6 35.8!, 45.8 34.8, 41 35.4')
-    a.group('transform="translate(5 6)" opacity=".8"')
-    for d in (tail, wing, body, head, arm): a.line(d, 12, '#4d4944')
-    a.end()
-    for d in (tail, wing, arm, body, head):
-        a.line(d, 7, '#55514b'); a.fill(d, metal)
-    for d in ('38 31, 35.4 24, 33.2 16.4', '37 32, 32.8 25, 28.4 18.8', '35.6 33, 30.4 27.4, 24.4 22.4', '34 34.4, 28.6 29.4, 22.8 27.4'):
-        a.line(smooth(d, False), 6, '#6a665f'); a.line(smooth(d, False), 2.4, '#fff', 'transform="translate(-3 -3)"')
-    for y in range(6):
-        x = 40.6 - y * 1.6; q = 26 + y * 3.4
-        a.line(smooth(f'{x-1} {q}, {x+.6} {q+.9}, {x+1.8} {q+.4}', False), 4, '#77736b')
-    for t in ('37 21.4, 34.6 22.6, 36.6 23.8', '36 25.2, 33.6 26.6, 35.6 27.6'):
-        a.line(straight(t), 6, '#55514b'); a.fill(straight(t), metal)
-    a.disc(45.2 * K, 17.4 * K, 4.5, '#2b2824'); a.line(smooth('43.6 16.2, 45.6 16, 47 17', False), 4, '#55514b'); a.disc(50.8 * K, 18.4 * K, 2.6, '#2b2824')
-    a.fill('M92 190Q120 84 230 58Q150 110 128 214Z', '#fff', a.blur(7) + ' opacity=".7"')
     return a
 
 
@@ -615,25 +502,6 @@ def broom():
     return a
 
 
-def pitch():
-    """The Quidditch pitch from above, the ground the seekers' marks move on."""
-    a = Art(2048, 512)
-    cx, rx, ry = 1024, 538, 214
-    e = lambda y, x, r, c, extra='': a.add(f'<ellipse cx="{cx}" cy="{y}" rx="{x}" ry="{r}" fill="{c}" {extra}/>')
-    e(274, rx + 14, ry + 14, INK); e(274, rx, ry, a.lin(500, 0, 1560, 0, (0, '#4e2a08'), (.3, '#d9a24c'), (.55, '#8e5a1c'), (.8, '#e8bc68'), (1, '#4e2a08')))
-    for k in range(27):
-        t = math.radians(8 + k * 6.3); a.line(f'M{f(cx+rx*math.cos(t))} {f(238+ry*.98*math.sin(t))}V{f(272+ry*math.sin(t))}', 5, '#4a2806', 'opacity=".7"')
-    e(238, rx, ry - 6, '#f0d08a'); e(238, rx - 12, ry - 14, a.rad(960, 200, 520, (0, '#7cae4a'), (.7, '#4c7f2c'), (1, '#2f5a1c')))
-    a.group(a.clip(f'M{cx-rx+12} 238A{rx-12} {ry-14} 0 1 1 {cx+rx-12} 238A{rx-12} {ry-14} 0 1 1 {cx-rx+12} 238Z'))
-    for k in range(-5, 6, 2): a.fill(f'M{cx+k*96-48} 0h96v512h-96Z', '#fff', 'opacity=".07"')
-    a.end()
-    for s in (-1, 1):
-        a.add(f'<ellipse cx="{cx+s*372}" cy="238" rx="88" ry="104" fill="#d8cfa8" fill-opacity=".45" stroke="#f4f0d8" stroke-width="6"/>')
-        for dy, r in ((-46, 15), (0, 19), (46, 15)): a.add(f'<ellipse cx="{cx+s*392}" cy="{238+dy}" rx="{r*.6:.0f}" ry="{r}" fill="none" stroke="#fff6c0" stroke-width="7"/>')
-    a.line(f'M{cx} 40V436', 7, '#f4f0d8'); a.add(f'<ellipse cx="{cx}" cy="238" rx="78" ry="62" fill="none" stroke="#f4f0d8" stroke-width="7"/>')
-    return a
-
-
 def lettered(box, text, font='CrimsonText-SemiBold', slant=.16):
     """The words of a font as a path, leaning, filling the box (left, top, right, bottom in texels)."""
     from fontTools.pens.boundsPen import BoundsPen
@@ -756,80 +624,11 @@ def streaks(deep, mid, light, hot):
     return a
 
 
-def clock():
-    """The clock of a challenge: a sunburst frame, cast and gilded, about a face of mother-of-pearl."""
-    a = Art(128 * K, 128 * K)
-    quarter = '60.5 2!, 57.6 9.6!, 55.4 7.6!, 54.4 12.4!, 50.6 9.6!, 50.4 15, 46.6 20.6, 40.4 21.4, 34.6 17, 30 10.6!, 32.6 18, 34 26, 31.4 34, 24 39.6, 18.6 45, 13.6 52.6, 1.6 60.5!'
-    cx, cy = 60.5 * K, 60.5 * K
-    p = pts(quarter)
-    # one corner and its three reflections make the whole edge
-    q1 = [(x / K, y / K, c) for x, y, c in p]
-    side = q1 + [(x, 121 - y, c) for x, y, c in q1[-2::-1]]
-    whole = side + [(121 - x, y, c) for x, y, c in side[-2:0:-1]]
-    edge = smooth(', '.join(f'{x} {y}' + ('!' if c else '') for x, y, c in whole))
-    gold = a.lin(180, 100, 800, 900, (0, '#fff6b8'), (.25, '#f4d24a'), (.5, '#d8a826'), (.75, '#a87a14'), (1, '#6e4a08'))
-    a.line(edge, 44); a.fill(edge, gold)
-    a.group(a.clip(edge)); a.line(edge, 26, '#7c5608', 'transform="translate(-7 -8)" opacity=".75"'); a.line(edge, 12, '#fffbd2', 'transform="translate(5 6)"'); a.end()
-    for sx, sy in ((1, 1), (-1, 1), (1, -1), (-1, -1)):
-        a.group(f'transform="translate({cx} {cy}) scale({sx} {sy}) translate({-cx} {-cy})"')
-        lit = '#fff3a4' if sx * sy > 0 or sy > 0 else '#d8ac34'
-        for d, w in (('16.4 53, 17.4 46.4, 22 42.6, 26.6 44.4, 26.4 49.4, 22.4 50.4, 21 47.8', [.5, 2.4, 3, 2.8, 2.2, 1.8, 2.2]), ('39 23.4, 40.6 27.4, 45 27.4, 46.4 23.6, 43.4 22.6', [.6, 2, 2, 1.8, 1.8]),
-                     ('55.6 20, 52.4 18, 53.4 14, 55.8 15.8', [.6, 2.2, 2, .6])):
-            a.fill(taper(d, w), '#1c1002')
-        for d in ('4.6 60.4, 16 55.6, 26 54.6', '10 60.5, 20 59, 27 59.4', '59.4 7, 57.6 16, 57 25', '31.6 13, 36.6 23, 41.6 31', '27.6 41, 32 37.6, 35.4 32.4'):
-            a.line(smooth(d, False), 9, '#7a5408'); a.line(smooth(d, False), 5, lit, 'transform="translate(4 -7)"')
-        a.end()
-    a.disc(cx, 59.5 * K, 258, '#5e3e06'); a.disc(cx, 59.5 * K, 252, a.lin(300, 260, 680, 720, *GOLD)); a.disc(cx, 59.5 * K, 236, '#2a1a04')
-    a.disc(cx, 59.5 * K, 228, a.lin(300, 280, 660, 680, (0, '#f4f4ee'), (.3, '#c9ccc0'), (.55, '#b3ad8e'), (.8, '#cfc8a4'), (1, '#a3987a')))
-    a.group(a.clip(circle(cx, 59.5 * K, 226)))
-    for y, o, c in ((300, .3, '#fff'), (390, .16, '#eaf4ff'), (470, .22, '#fff'), (560, .14, '#fff4d0'), (640, .22, '#fff')):
-        a.line(f'M{cx-260} {y+70}Q{cx} {y-10} {cx+260} {y-90}', 30, c, a.blur(9) + f' opacity="{o}"')
-    a.end()
-    for h in range(60):
-        t = math.radians(h * 6); r0 = 192 if h % 5 == 0 else 206
-        a.line(f'M{f(cx+r0*math.sin(t))} {f(476-r0*math.cos(t))}L{f(cx+214*math.sin(t))} {f(476-214*math.cos(t))}', 8 if h % 5 == 0 else 3, '#5c5440', 'opacity=".75"')
-    for text, x, y, w in (('XII', 60.5, 39.6, 4.4), ('III', 80.4, 59.5, 3), ('VI', 60.5, 79.4, 3.4), ('IX', 40.6, 59.5, 3.4)):
-        a.fill(lettered((x - w, y - 3, x + w, y + 3), text, 'Cinzel-Bold', 0), '#4c4532')
-    a.add(f'<ellipse cx="404" cy="372" rx="92" ry="54" transform="rotate(-42 404 372)" fill="#fff" opacity=".5" {a.blur(16)}/>')
-    a.line(f'M{cx-206} 476A206 206 0 0 1 {cx} 270', 6, '#fff', 'opacity=".6"')
-    return a
-
-
 def clock_hand():
     a = Art(32 * K, 64 * K)
     d = smooth('16.4 9.6!, 17.6 17, 18.8 22, 21 29.4!, 19 28.4, 16.4 30.6!, 13.8 28.4, 11.8 29.4!, 14 22, 15.2 17')
     a.fill(d, '#000', a.blur(16) + ' opacity=".7"'); a.fill(d, '#0c0a08'); a.line(d, 7, '#0c0a08')
     a.line('M131 100L131 226', 5, '#8a7a50', 'opacity=".7"')
-    return a
-
-
-def cup():
-    """The Quidditch trophy: the Snitch, wings up, on a stem and a foot of three points."""
-    a = Art(128 * 4, 256 * 4)
-    a.group('transform="scale(.5)"')
-    left = smooth('42.4 20.4, 46.4 24!, 47 44, 45.6 70, 44.6 92, 48 106!, 46 117, 38 114, 34 104, 33.6 90, 36 74, 38.6 56, 39.4 34')
-    right = smooth('81.6 20.4, 85.4 25, 88 46, 91 64, 96 78, 103.4 90, 104.4 102, 100 112, 90 118, 78 114!, 74.4 105, 74.6 84, 76.6 60, 78 36')
-    ball = circle(62 * K, 118 * K, 16 * K)
-    stem = smooth('49 128!, 52.6 140, 56.6 146, 56.6 166, 55.6 184, 52 193, 74 193!, 68.6 184, 67 166, 67 146, 71 140, 75 128!')
-    foot = smooth('53 192, 62 189.6, 71.4 192, 82 199, 96 203.4!, 87.6 208, 82.6 216, 80 226!, 62 221, 44 218.4, 24.6 217!, 38 210, 47 201')
-    all_ = (left, right, ball, stem, foot)
-    a.group('transform="translate(38 32)" opacity=".45"')
-    for d in all_: a.fill(d, '#000')
-    a.end()
-    gold = a.lin(260, 160, 860, 1700, (0, '#fff6cc'), (.3, '#f0c660'), (.55, '#ffe9a6'), (.75, '#c98a2c'), (1, '#8e5510'))
-    for d in all_: a.line(d, 15, '#5a3206')
-    for d in (foot, stem): a.fill(d, a.lin(24 * K, 0, 96 * K, 0, (0, '#ffe9a4'), (.38, '#e6b24a'), (.52, '#fff6cc'), (.68, '#c4832a'), (1, '#7c4608')))
-    a.line(smooth('28 216, 46 208, 58 196', False), 6, '#fff6d0'); a.line(smooth('92 203.6, 80 202, 70 196', False), 6, '#8a5010'); a.line(smooth('78 223, 72 208, 65 196', False), 6, '#8a5010')
-    a.line('M430 1192H562M438 1216H554M446 1520H546', 9, '#8a5210')
-    for d in (left, right): a.fill(d, a.lin(0, 20 * K, 0, 118 * K, (0, '#fffbe2'), (.5, '#f6d684'), (1, '#c98e34')))
-    for d in ('42.6 26, 42 60, 38.6 88, 39.4 110', '45 34, 42.6 66, 41.4 92, 42.6 110', '40.4 50, 37.4 78, 36 96',
-              '81.6 28, 80 60, 78.4 90, 79.4 112', '83.6 34, 84.4 62, 84 90, 83.6 114', '86 48, 89 70, 90 92, 89 114', '90 68, 95 84, 96.6 98, 94.6 112', '95.6 80, 101 92, 100.6 104'):
-        a.line(smooth(d, False), 6, '#9a641c')
-    a.line(smooth('77.6 60, 76.4 84, 76 104', False), 9, '#fff')
-    a.fill(ball, a.rad(56 * K, 110 * K, 26 * K, (0, '#fffce8'), (.3, '#ffe28c'), (.65, '#dfa036'), (1, '#83480a')))
-    for d in ('46.6 116, 62 122.6, 77.6 116', '46.4 119, 62 126, 77.8 119', '62 125, 62 134', '52 108, 62 111.6, 72 108'): a.line(smooth(d, False), 6, '#7c4608')
-    a.add(f'<ellipse cx="{55*K}" cy="{109*K}" rx="30" ry="17" transform="rotate(-30 {55*K} {109*K})" fill="#fff" opacity=".85"/>')
-    a.end()
     return a
 
 
@@ -876,21 +675,6 @@ def seeker(house):
         a.fill('M256 100H410V256H256ZM100 256H256V410H100Z', '#140c08')
     mascot(a, 'eagle-dark' if house == 'ravenclaw' else BEASTS[house][0], *BEASTS[house][3], ink=2)
     a.end()
-    return a
-
-
-def racing_snitch():
-    """The Snitch in flight to the right, its wings thrown back by the speed."""
-    a = Art(64 * K, 64 * K)
-    for side in (1, -1):
-        a.group(f'transform="translate(0 264) scale(1 {side}) translate(0 -264)"')
-        wing = smooth('42.4 26!, 41 20.6, 37.4 15, 32 10.4, 25.6 8, 17 8!, 21 9.8, 18.4 11.6!, 24 12, 22 14.6!, 28 14.8, 27.4 17.2!, 32.6 18, 36.4 21.6, 38 27!')
-        a.line(wing, 15); a.fill(wing, a.lin(150, 60, 340, 220, (0, '#fff3c4', .75), (.4, '#ffe08c'), (1, '#c98a24')))
-        for d in ('40 24, 36 17.6, 30 12.6, 20 9', '38.6 25, 34 18.6, 28 14.4, 20.4 12', '37.6 25.6, 33 19.6, 26 16'): a.line(smooth(d, False), 5, '#8a5410')
-        a.end()
-    a.disc(40 * K, 33 * K, 90, INK); a.disc(40 * K, 33 * K, 82, a.rad(36.6 * K, 28.6 * K, 130, (0, '#fffce6'), (.25, '#ffe58c'), (.6, '#dd9a28'), (1, '#6e3804')))
-    for d in ('42.6 23.4, 45 33, 42.6 42.6', '45 24.6, 47.6 33, 45 41.4', '45 33, 50 33', '30.6 29, 36 31, 43.6 29.6', '30.6 37, 36 35.4, 43.6 36.6'): a.line(smooth(d, False), 5, '#7a4406')
-    a.add('<ellipse cx="284" cy="224" rx="28" ry="15" transform="rotate(-34 284 224)" fill="#fff" opacity=".9"/>')
     return a
 
 
@@ -1062,7 +846,7 @@ SIGNS = {**{f'pad-{c.lower()}': (lambda c=c: one_button(c)) for c in 'ABXY'}, 'p
 
 
 ALL = {
-    'remembrall': remembrall, 'bean': bean, 'sickle': sickle, 'house-points': house_points, 'two-houses': two_houses,
+    'bean': bean, 'house-points': house_points, 'two-houses': two_houses,
     'card-tray': pentagon_box, 'card-pieces': pentagon_pieces, 'card-glow': pentagon_glow, 'scar': scar,
     'tube': lambda: tube('mid'), 'tube-right': lambda: tube('right'), 'tube-left': lambda: tube('left'),
     'life': lambda: juice('', False), 'life-end': lambda: juice('right', False),
@@ -1070,7 +854,7 @@ ALL = {
     'arrows': arrows, 'frame': frame, 'box': box, 'tick': tick, 'blank-card': blank_card, 'held-card': held_card,
     'card-border': card_border, 'star': star, 'snitch': snitch_mark,
     'disc-gryffindor': disc_gryffindor, 'disc-hufflepuff': lambda: disc('hufflepuff', '#5a1f8a', '#1c0530'),
-    'disc-ravenclaw': lambda: disc('ravenclaw', '#1c2f9c', '#040a38'), 'disc-slytherin': lambda: disc('slytherin', '#147a34', '#022a10'), 'broom': broom, 'pitch': pitch,
+    'disc-ravenclaw': lambda: disc('ravenclaw', '#1c2f9c', '#040a38'), 'disc-slytherin': lambda: disc('slytherin', '#147a34', '#022a10'), 'broom': broom, 
     **{f'shield-{h}': (lambda h=h: shield(h)) for h in HOUSES},
     'go': lambda: gilded(256, 128, ('G', (48, 19, 140, 107)), ('o', (142, 40, 210, 107)), ink=4.6),
     'start-1': lambda: gilded(128, 128, ('1', (45, 19, 87, 108)), ink=4.6), 'start-2': lambda: gilded(128, 128, ('2', (30, 21, 99, 107)), ink=4.6),
@@ -1082,9 +866,9 @@ ALL = {
     'fred': lambda: name_sign('Fred', (26, 4, 39, 22), (40, 8, 80, 22)), 'fred-lit': lambda: name_sign('Fred', (28, 6, 41, 24), (42, 10, 82, 24), True),
     'harry': lambda: name_sign('Harry', (26, 4, 43, 22), (44, 8, 98, 22)), 'harry-lit': lambda: name_sign('Harry', (28, 6, 45, 24), (46, 10, 100, 24), True),
     'fred-glow': lambda: name_glow(25, 81), 'harry-glow': lambda: name_glow(25, 97),
-    'numbers': lambda: counters(False), 'score': lambda: counters(True), 'ring': ring, 'ring-glow': ring_glow,
+    'numbers': lambda: counters(False), 'score': lambda: counters(True), 'ring-glow': ring_glow,
     'ring-missed': lambda: streaks('#c81400', '#ff4a24', '#ff9a70', '#ffe8d8'), 'ring-next': lambda: streaks('#0c9a10', '#4cf020', '#f4ff3c', '#fffff0'),
-    'clock': clock, 'clock-hand': clock_hand, 'cup': cup, 'hogwarts': hogwarts, 'racing-snitch': racing_snitch,
+    'clock-hand': clock_hand, 'hogwarts': hogwarts, 
     'snitch-trail': lambda: snitch_trail(False), 'snitch-trail-fast': lambda: snitch_trail(True), 'pad-buttons': pad_buttons,
     **{f'league-{h}': (lambda h=h: shield(h, 'translate(24.7 19.6) scale(.913)')) for h in HOUSES},
     **{f'record-{h}': (lambda h=h: shield(h, 'translate(30 16) scale(.9)', True)) for h in HOUSES},

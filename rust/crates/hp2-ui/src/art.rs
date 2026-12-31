@@ -1,19 +1,21 @@
 //! Our own drawings in place of the game's flat pictures (counters, life bars, map marks), made by
-//! tools/icons/art.py after photos of the real things. The foes and people stay the game's, only sharper. Known by the hash of the picture's bytes on the disc, as the
+//! tools/icons after photos of the real things. The foes and people stay the game's, only sharper. Known by the hash
+//! of the picture's bytes on the disc, as the
 //! renderer counts it (`hash_bytes` in hp2-gpu); a picture not listed here stays the game's.
 
 use std::sync::OnceLock;
 
 macro_rules! art {
-    ($($name:literal $hash:literal)*) => {
-        &[$(($hash, include_str!(concat!("../assets/art/", $name, ".svg")))),*]
+    ($($name:literal $hash:literal)* in relief: $($solid:literal $its:literal)*) => {
+        &[
+            $(($hash, include_bytes!(concat!("../assets/art/", $name, ".svg")) as &[u8]),)*
+            $(($its, include_bytes!(concat!("../assets/art/", $solid, ".png")) as &[u8])),*
+        ]
     };
 }
 
-const ART: &[(u64, &str)] = art! {
-    "remembrall" 0xbdecf60e173c8342
+const ART: &[(u64, &[u8])] = art! {
     "bean" 0x0668ae410997ae88
-    "sickle" 0x539ec5e62279145e
     "house-points" 0xee1e92830ebe32e3
     "two-houses" 0x2683fd1c93dffccf
     "card-tray" 0x90db7ec45fe5a14e
@@ -37,7 +39,6 @@ const ART: &[(u64, &str)] = art! {
     "star" 0x5812748daf082c85
     "snitch" 0x8bbf8f87aafc59bc
     "broom" 0xef672fbc3a6cf870
-    "pitch" 0xee6552a0b4f8e803
     "disc-gryffindor" 0xa2c65ba7f3a8ee5f
     "disc-hufflepuff" 0xac68be00805b1c71
     "disc-ravenclaw" 0xf2ac118dcb3ca9e8
@@ -55,10 +56,7 @@ const ART: &[(u64, &str)] = art! {
     "record-ravenclaw" 0xecdcf6e0777e3491
     "record-slytherin" 0xa21e32d4ba7c81d3
     "hogwarts" 0x9ef42f7382044f4f
-    "cup" 0x74a482a17639cca3
-    "clock" 0x3906836046cf5a39
     "clock-hand" 0x8395e2cc689456cc
-    "ring" 0xf3cb48f798e88082
     "ring-glow" 0x81ba1683362efd33
     "ring-missed" 0xcb43d8c9fd8786df
     "ring-next" 0x9d33dcff940415ac
@@ -80,7 +78,6 @@ const ART: &[(u64, &str)] = art! {
     "harry" 0xa18a2a7c33547859
     "harry-lit" 0x88784ba3204df38e
     "harry-glow" 0xf0b70e1125e5349d
-    "racing-snitch" 0x25cf47ef76825158
     "snitch-trail" 0x35981aa4be941b51
     "snitch-trail-fast" 0x0019221f6e6640d9
     "pad-buttons" 0x55d67ef23b18b4a3
@@ -92,6 +89,15 @@ const ART: &[(u64, &str)] = art! {
     "seeker-hufflepuff" 0x7cd45b6993dfe3ab
     "seeker-ravenclaw" 0x6f5c8640aca146fd
     "seeker-slytherin" 0x3966ddc885675ca6
+    // solid things, by tools/icons/relief
+    in relief:
+    "clock" 0x3906836046cf5a39
+    "cup" 0x74a482a17639cca3
+    "pitch" 0xee6552a0b4f8e803
+    "racing-snitch" 0x25cf47ef76825158
+    "remembrall" 0xbdecf60e173c8342
+    "ring" 0xf3cb48f798e88082
+    "sickle" 0x539ec5e62279145e
 };
 
 /// The game's own pictures of foes and people, made larger from the player's copy: hash, file, texture.
@@ -139,7 +145,16 @@ fn drawn(i: usize) -> Option<&'static Drawing> {
                 let (w, h, picture) = (RESTORE.get()?.picture)(file, texture)?;
                 return Some((w as u32, h as u32, levels(picture, w, h)));
             }
-            let (hash, svg) = ART[i];
+            let (hash, art) = ART[i];
+            if art.starts_with(b"\x89PNG") {
+                let p = resvg::tiny_skia::Pixmap::decode_png(art).ok()?;
+                let picture = p.pixels().iter().flat_map(|c| {
+                    let c = c.demultiply();
+                    [c.red(), c.green(), c.blue(), c.alpha()]
+                });
+                return Some((p.width(), p.height(), levels(picture.collect(), p.width() as usize, p.height() as usize)));
+            }
+            let svg = std::str::from_utf8(art).ok()?;
             let size = resvg::usvg::Tree::from_str(svg, &Default::default()).ok()?.size().to_int_size();
             // Drawn eight times as large as the game's; half of that is sharp up to 4K
             let (w, h) = (size.width() / 2, size.height() / 2);
