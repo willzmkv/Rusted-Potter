@@ -84,9 +84,9 @@ fn misted(color: vec3<f32>, world: vec3<f32>, glows: bool, pixel: vec2<f32>) -> 
     // An even pattern, which the eye takes for smooth where chance would show as grain
     let jitter = 0.25 + 0.5 * fract(52.9829189 * fract(dot(floor(pixel), vec2<f32>(0.06711056, 0.00583715))));
     // Steps grow with the way: fine ahead of the camera, coarse at the hills
-    for (var i = 0; i < 28; i++) {
-        let a = f32(i) / 28.0;
-        let b = (f32(i) + 1.0) / 28.0;
+    for (var i = 0; i < 16; i++) {
+        let a = f32(i) / 16.0;
+        let b = (f32(i) + 1.0) / 16.0;
         let near_end = begin + (to - begin) * a * a;
         let step = begin + (to - begin) * b * b - near_end;
         let p = g.eye.xyz + dir * (near_end + step * jitter);

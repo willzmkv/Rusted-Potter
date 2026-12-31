@@ -571,7 +571,9 @@ impl TitleScene {
         size: (u32, u32),
         dt: f32,
     ) -> bool {
-        let size = (size.0.max(1), size.1.max(1));
+        // Cap the title scene to 1080p height so 1440p/4K screens stay light alongside capture/compositing.
+        let cap = if size.1 > 1080 { 1080.0 / size.1 as f32 } else { 1.0 };
+        let size = (((size.0 as f32 * cap).round() as u32).max(1), ((size.1 as f32 * cap).round() as u32).max(1));
         let resized = self.target.as_ref().is_none_or(|t| t.size != size);
         if resized {
             self.target = Some(Target::new(device, size, &self.rush));
