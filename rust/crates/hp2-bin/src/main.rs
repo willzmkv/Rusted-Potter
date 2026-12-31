@@ -68,12 +68,12 @@ fn apply_free_mouse_look() {
             return;
         }
         let flags = std::ptr::read_unaligned((base + 0x0050_C348) as *const u32);
-        // The camera's mode, picked as the title does (0x282C4): 5 (behind Harry) and 11 (his eyes) are hle_mousecam.c's, 7 a cutscene.
+        // The camera's mode, picked as the title does (0x282C4): 4 (a spell at the ready), 5 (behind Harry) and 11 (his eyes) are hle_mousecam.c's, 7 a cutscene.
         let mode = [0x0050_C2E4usize, 0x0050_C2E0, 0x0050_C2DC, 0x0050_C2D8]
             .iter()
             .map(|a| std::ptr::read_unaligned((base + a) as *const u32))
             .find(|m| *m != 0);
-        if (flags & 2) == 0 && matches!(mode, Some(5 | 11)) {
+        if (flags & 2) == 0 && matches!(mode, Some(4 | 5 | 11)) {
             return;
         }
         let (dyaw, dpitch) = bridge::take_mouse_look();

@@ -10,6 +10,10 @@
  * sub_00024660(cam, reset) is the look through Harry's eyes. Its view leans with the stick and springs back with it,
  * and Harry stays as he stood; under the mouse the view goes where it is turned and Harry turns with it.
  *
+ * While a spell is at the ready the title changes to a camera of its own (sub_00021D10), fixed behind Harry, who walks
+ * without turning. Under the mouse the view stays the mouse's and Harry turns to where it looks, so the spell goes there;
+ * with something in his sights the title turns him itself.
+ *
  * Built into the recompile with --exclude-manual ../hpcos/src/hle_mousecam.c.
  */
 #include <math.h>
@@ -20,6 +24,7 @@
 
 extern void sub_00022320_gen(void);
 extern void sub_00024660_gen(void);
+extern void sub_00021D10_gen(void);
 
 #ifdef __linux__
 #include "../linux/host.h"
@@ -31,6 +36,7 @@ enum {
     kRays = 0x400,  /* bytes the title keeps for them; the first one runs from the target through kWantEye */
     kRayHit = 0x34, kRayHitAt = 0x38,
     kLeanPitch = 0x48, kHarry = 0x1E0, kHeading = 0x18, kPlayer = 0x530408, kBody = 0xAC, kFacing = 0x3C,
+    kSpell = 0x5302A0, kSpellReady = 3, kSights = 0x530B0C,
     kStickX = 0x51E094, kStickY = 0x51E098,
 };
 #define PITCH_LOW -0.45f
@@ -39,6 +45,7 @@ enum {
 #define NEAREST 0.6f
 #define EYES_LOW -1.2f
 #define EYES_HIGH 1.2f
+#define SPELL_TURN 0.3f  /* of the way to the view, each frame */
 #define STICK_TURN 0.04f  /* radians a frame, for a pad beside the mouse */
 
 /* the mouse's camera behind Harry, which goes on from where the look through his eyes left it */
@@ -72,11 +79,11 @@ void sub_00022320(void)
     uint32_t cam = MEM32(g_esp + 4);
     int reset = MEM8(g_esp + 8) != 0;
     float dyaw = 0, dpitch = 0;
-    int mouse = hp2_mouse_look(&dyaw, &dpitch);
+    int mouse = hp2_mouse_look(&dyaw, &dpitch), spell = MEM32(kSpell) & kSpellReady;
 
     sub_00022320_gen();
     if (!mouse) { ours = 0; return; }
-    if (!ours || reset || (MEM8(cam + kCentre) && dyaw == 0 && dpitch == 0)) {
+    if (!ours || reset || (MEM8(cam + kCentre) && !spell && dyaw == 0 && dpitch == 0)) {
         /* where the title put it; also while its button turns the camera to Harry's back */
         float x = MEMF(cam + kEye) - MEMF(cam + kTarget), y = MEMF(cam + kEye + 4) - MEMF(cam + kTarget + 4),
               z = MEMF(cam + kEye + 8) - MEMF(cam + kTarget + 8), flat = sqrtf(x * x + z * z);
@@ -94,6 +101,16 @@ void sub_00022320(void)
     dist = room < dist ? room : dist + (room - dist) * 0.12f;  /* in at once, out gently */
     put(cam + kEye, cam, dist);
     MEMF(cam + kYaw) = yaw;
+    uint32_t player = MEM32(kPlayer), body = player ? MEM32(player + kBody) : 0;
+    if (spell && body && !MEM32(kSights))
+        MEMF(body + kFacing) += remainderf(yaw - MEMF(body + kFacing), 6.2831853f) * SPELL_TURN;
+}
+
+/* the camera of a spell at the ready */
+void sub_00021D10(void)
+{
+    if (ours) sub_00022320();
+    else sub_00021D10_gen();
 }
 
 void sub_00024660(void)
@@ -125,4 +142,5 @@ void sub_00024660(void)
 #else
 void sub_00022320(void) { sub_00022320_gen(); }
 void sub_00024660(void) { sub_00024660_gen(); }
+void sub_00021D10(void) { sub_00021D10_gen(); }
 #endif
