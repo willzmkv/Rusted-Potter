@@ -139,7 +139,7 @@ pub fn blend_camera_slice(m: &[[f64; 4]; 4], cur: &[[f32; 4]], out: &mut [[f32; 
     }
 }
 
-/// Projects a vertex `p` by camera matrix `M` in homogeneous space `h = (x*w, y*w, z*w, w)`.
+/// Projects a vertex `p` by camera matrix `M` mapping `(x*w, y*w, 1, w)` to `(x*w, y*w, z*w, w)`.
 fn mul_mat_vec(m: &[[f64; 4]; 4], h: [f64; 4]) -> [f64; 4] {
     [
         m[0][0] * h[0] + m[0][1] * h[1] + m[0][2] * h[2] + m[0][3] * h[3],
@@ -159,13 +159,19 @@ fn mul_4x4(a: &[[f64; 4]; 4], b: &[[f64; 4]; 4]) -> [[f64; 4]; 4] {
     out
 }
 
-fn to_h(p: [f32; 4]) -> [f64; 4] {
+/// Uses `1.0` instead of `z*w` for the third coordinate so near-1 f32 depth quantization cannot corrupt camera fits.
+fn to_h_in(p: [f32; 4]) -> [f64; 4] {
+    let w = eff_w(p[3]) as f64;
+    [p[0] as f64 * w, p[1] as f64 * w, 1.0, w]
+}
+
+fn to_h_out(p: [f32; 4]) -> [f64; 4] {
     let w = eff_w(p[3]) as f64;
     [p[0] as f64 * w, p[1] as f64 * w, p[2] as f64 * w, w]
 }
 
 pub fn project_pos(m: &[[f64; 4]; 4], p: [f32; 4]) -> Option<[f32; 4]> {
-    let h = mul_mat_vec(m, to_h(p));
+    let h = mul_mat_vec(m, to_h_in(p));
     if !h.iter().all(|v| v.is_finite()) || h[3].abs() < 1e-6 {
         return None;
     }
@@ -173,13 +179,13 @@ pub fn project_pos(m: &[[f64; 4]; 4], p: [f32; 4]) -> Option<[f32; 4]> {
     out.iter().all(|v| v.is_finite()).then_some(out)
 }
 
-/// Blends an unmatched 3D vertex from its camera-predicted previous position `M * h_cur` to `cur`.
+/// Blends an unmatched 3D vertex from its camera-predicted previous position `M * (x*w, y*w, 1, w)` to `cur`.
 pub fn blend_camera(m: &[[f64; 4]; 4], cur: [f32; 4], t: f32) -> [f32; 4] {
     if !cur.iter().all(|x| x.is_finite()) || !t.is_finite() {
         return cur;
     }
-    let hc = to_h(cur);
-    let hp = mul_mat_vec(m, hc);
+    let hc = to_h_out(cur);
+    let hp = mul_mat_vec(m, to_h_in(cur));
     let tf = t as f64;
     let uf = 1.0 - tf;
     let h = [
@@ -308,27 +314,27 @@ fn fit_from_samples(samples: &[Sample], draw_ranges: &[(usize, usize)], keep: &[
     Some(m_n)
 }
 
-fn unnormalise(m_n: &[[f64; 4]; 4], sx: f64, sz: f64, z_mean: f64) -> [[f64; 4]; 4] {
-    let t = [
-        [sx, 0.0, 0.0, 0.0],
-        [0.0, sx, 0.0, 0.0],
-        [0.0, 0.0, sz, -z_mean * sz],
-        [0.0, 0.0, 0.0, 1.0],
+fn unnormalise(m_n: &[[f64; 4]; 4], sx: f64, sz: f64, sw: f64, z_mean: f64) -> [[f64; 4]; 4] {
+    let t_in = [
+        [sx * sw, 0.0, 0.0, 0.0],
+        [0.0, sx * sw, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, sw],
     ];
-    let t_inv = [
-        [1.0 / sx, 0.0, 0.0, 0.0],
-        [0.0, 1.0 / sx, 0.0, 0.0],
-        [0.0, 0.0, 1.0 / sz, z_mean],
-        [0.0, 0.0, 0.0, 1.0],
+    let t_out_inv = [
+        [1.0 / (sx * sw), 0.0, 0.0, 0.0],
+        [0.0, 1.0 / (sx * sw), 0.0, 0.0],
+        [0.0, 0.0, 1.0 / (sz * sw), z_mean / sw],
+        [0.0, 0.0, 0.0, 1.0 / sw],
     ];
-    mul_4x4(&t_inv, &mul_4x4(m_n, &t))
+    mul_4x4(&t_out_inv, &mul_4x4(m_n, &t_in))
 }
 
 fn sample_err_px(m: &[[f64; 4]; 4], s: &Sample) -> Option<f64> {
     if !s.visible {
         return None;
     }
-    let h = mul_mat_vec(m, to_h(s.cur));
+    let h = mul_mat_vec(m, to_h_in(s.cur));
     if !h.iter().all(|v| v.is_finite()) || h[3] <= 1e-6 {
         return Some(f64::INFINITY);
     }
@@ -397,7 +403,15 @@ pub fn fit_camera(
         return None;
     }
 
-    // Centre and scale z so near-1 depth values (1 - near/w) stay well-conditioned in f64.
+    // Scale w by its median magnitude and replace input z*w with 1.0 so near-1 f32 depth quantization cannot spoil M.
+    let mut w_abs: Vec<f64> = raw
+        .iter()
+        .flat_map(|&(a, b, _)| [eff_w(a[3]).abs() as f64, eff_w(b[3]).abs() as f64])
+        .filter(|&w| w.is_finite() && w > 1e-4)
+        .collect();
+    let w_scale = if w_abs.is_empty() { 1.0 } else { median(&mut w_abs).max(1e-4) };
+    let sw = 1.0 / w_scale;
+
     let z_mean = if z_cnt > 0 { z_sum / z_cnt as f64 } else { 0.0 };
     let mut z_span = 0.0f64;
     for &(a, b, _) in &raw {
@@ -411,13 +425,17 @@ pub fn fit_camera(
     let sx = 1.0 / width as f64;
     let sz = 1.0 / z_span;
 
-    let norm = |p: [f32; 4]| {
-        let w = eff_w(p[3]) as f64;
+    let norm_in = |p: [f32; 4]| {
+        let w = eff_w(p[3]) as f64 * sw;
+        [p[0] as f64 * sx * w, p[1] as f64 * sx * w, 1.0, w]
+    };
+    let norm_out = |p: [f32; 4]| {
+        let w = eff_w(p[3]) as f64 * sw;
         [p[0] as f64 * sx * w, p[1] as f64 * sx * w, (p[2] as f64 - z_mean) * sz * w, w]
     };
     let samples: Vec<Sample> = raw
         .into_iter()
-        .map(|(prev, cur, visible)| Sample { prev, cur, prev_n: norm(prev), cur_n: norm(cur), visible })
+        .map(|(prev, cur, visible)| Sample { prev, cur, prev_n: norm_out(prev), cur_n: norm_in(cur), visible })
         .collect();
 
     // Deterministic 4-draw RANSAC seed so up to ~1/3 moving draws cannot spoil the first fit.
@@ -463,7 +481,7 @@ pub fn fit_camera(
             keep[idx] = false;
         }
         let Some(m_n) = m_n else { continue };
-        let m = unnormalise(&m_n, sx, sz, z_mean);
+        let m = unnormalise(&m_n, sx, sz, sw, z_mean);
         draw_errs.clear();
         let mut inliers = 0usize;
         for &(start, end) in draw_ranges.iter().step_by(score_step) {
@@ -516,7 +534,7 @@ pub fn fit_camera(
             break;
         }
         if let Some(m_n) = fit_from_samples(&samples, &draw_ranges, &keep) {
-            m = unnormalise(&m_n, sx, sz, z_mean);
+            m = unnormalise(&m_n, sx, sz, sw, z_mean);
         }
     }
 
@@ -695,10 +713,22 @@ pub fn plan_frame<K: Copy + Eq + Hash>(
         }
     }
 
-    // Step 2: Fit camera M from unique 3D pairs.
-    let camera = fit_camera(&unique_3d, prev_pos, cur_pos, width);
+    // Step 2: Fit camera M from unique 3D pairs, match all 3D draws, then refit M on all matched 3D pairs
+    // so rooms with many duplicate meshes cannot lock M onto a small moving/character subset.
+    let mut camera = fit_camera(&unique_3d, prev_pos, cur_pos, width);
 
     match_3d(prev_info, prev_pos, cur_info, cur_pos, camera.as_ref(), width, &mut matches, &mut prev_taken);
+
+    if camera.is_some() {
+        let all_3d: Vec<(usize, usize)> = matches
+            .iter()
+            .enumerate()
+            .filter_map(|(ci, &m)| (!cur_info[ci].is_2d).then_some(m.map(|pi| (pi, ci))).flatten())
+            .collect();
+        if all_3d.len() > unique_3d.len() {
+            camera = fit_camera(&all_3d, prev_pos, cur_pos, width);
+        }
+    }
 
     // Step 3: 2D draws, the nearest: first of the same mesh, then without it (buffers written anew each frame).
     for by_mesh in [true, false] {
@@ -1244,5 +1274,44 @@ mod tests {
                 assert!((out3[i][k] - ref_p[k]).abs() < 1e-4, "i={i} k={k} got={:?} ref={ref_p:?}", out3[i]);
             }
         }
+    }
+
+    #[test]
+    fn camera_fit_stays_exact_with_quantized_near_one_depth() {
+        // Mirror HP2's real NV2A screen-space depth: near = 0.001, large scaled w, 1-ULP z quantization in f32.
+        let proj_hp2 = |cam_pos: [f64; 3], yaw: f64, p: [f64; 3]| -> [f32; 4] {
+            let dx = p[0] - cam_pos[0];
+            let dy = p[1] - cam_pos[1];
+            let dz = p[2] - cam_pos[2];
+            let (sy, cy) = yaw.sin_cos();
+            let vx = dx * cy - dz * sy;
+            let vz = dx * sy + dz * cy;
+            let f = 480.0;
+            let x = W as f64 * 0.5 + f * vx / vz;
+            let y = H as f64 * 0.5 - f * dy / vz;
+            let z = (1.0 - 0.001 / vz) * ZMAX;
+            [x as f32, y as f32, z as f32, (vz * 15_000.0) as f32]
+        };
+
+        let quads = world_scene();
+        let all_prev: Vec<Vec<[f32; 4]>> = quads.iter().map(|q| q.iter().map(|&p| proj_hp2([0.0, 0.0, 0.0], 0.0, p)).collect()).collect();
+        let all_cur: Vec<Vec<[f32; 4]>> = quads.iter().map(|q| q.iter().map(|&p| proj_hp2([0.2, 0.05, 0.5], 0.04, p)).collect()).collect();
+
+        let miss = 3usize;
+        let neigh = 6usize;
+        let prev_info: Vec<_> = all_prev.iter().enumerate().filter(|&(i, _)| i != miss).map(|(i, v)| info_for(1, 100 + i as u64, v)).collect();
+        let prev_refs: Vec<&[[f32; 4]]> = all_prev.iter().enumerate().filter(|&(i, _)| i != miss).map(|(_, v)| v.as_slice()).collect();
+        let cur_info: Vec<_> = all_cur.iter().enumerate().map(|(i, v)| info_for(1, 100 + i as u64, v)).collect();
+        let cur_refs: Vec<&[[f32; 4]]> = all_cur.iter().map(|v| v.as_slice()).collect();
+
+        let plan = plan_frame(&prev_info, &prev_refs, &cur_info, &cur_refs, W);
+        assert!(!plan.cut);
+        let m = plan.camera.expect("camera fit should succeed with quantized f32 z");
+        assert_eq!(all_cur[miss][1], all_cur[neigh][0]);
+        let neigh_pi = plan.matches[neigh].expect("neighbour matched");
+        let b_miss = blend_camera(&m, all_cur[miss][1], 0.5);
+        let b_neigh = blend(prev_refs[neigh_pi][0], all_cur[neigh][0], 0.5);
+        let seam_err = (b_miss[0] - b_neigh[0]).hypot(b_miss[1] - b_neigh[1]);
+        assert!(seam_err < 0.1, "seam_err={seam_err}");
     }
 }
