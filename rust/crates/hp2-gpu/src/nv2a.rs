@@ -1846,6 +1846,20 @@ fn is_day_sky_in_dark_room(rt_dark: bool, fogc: [f32; 4], look0: [f32; 4], verts
         && verts.iter().any(|v| v.pos[3].abs() > 100_000.0)
 }
 
+/// Only opaque wrapped textures get stochastic tiling; shadows (ReverseSubtract), decals, and cutouts stay exact.
+fn allows_stochastic(strength: f32, st: &Nv2aGpuState, stage: usize) -> bool {
+    strength > 0.0
+        && st.blend_enable == 0
+        && st.alpha_test == 0
+        && st.tex[stage].addr_u == 1
+        && st.tex[stage].addr_v == 1
+}
+
+/// Tiny depth bias for coplanar blended shadows/decals drawn with Equal/LessEqual so 1/w rounding cannot Z-fight.
+fn should_bias_overlay(key: &PipeKey) -> bool {
+    key.blend_enable && key.depth_test && !key.depth_mask && matches!(key.depth_func, 0x202 | 0x203)
+}
+
 /// Whether a batch lays texture stage `t` out over and over, like a floor or a wall: a good part of its triangles run
 /// over a whole repeat. The title leaves every texture on "wrap", characters too, whose texture is a sheet of parts
 /// used once each: mixing neighbours there puts the jumper's green in the hair.
@@ -3040,7 +3054,15 @@ impl Nv2aBackend {
                         read_mask: key.stencil_func_mask as u32,
                         write_mask: key.stencil_write_mask as u32,
                     },
-                    bias: wgpu::DepthBiasState::default(),
+                    bias: if should_bias_overlay(&key) {
+                        wgpu::DepthBiasState {
+                            constant: if rev_z { 2 } else { -2 },
+                            slope_scale: if rev_z { 1.0 } else { -1.0 },
+                            clamp: 0.0,
+                        }
+                    } else {
+                        wgpu::DepthBiasState::default()
+                    },
                 }),
                 multisample: wgpu::MultisampleState {
                     count: msaa,
@@ -3154,9 +3176,7 @@ impl Nv2aBackend {
                 st.alpha_ref,
                 st.clip_plane_mode
                     | (0..4).fold(0, |bits, t| {
-                        let tiles = self.stochastic_strength > 0.0
-                            && st.tex[t].addr_u == 1
-                            && st.tex[t].addr_v == 1
+                        let tiles = allows_stochastic(self.stochastic_strength, st, t)
                             && repeats(verts, indices, t);
                         bits | (tiles as u32) << (16 + t)
                     }),
@@ -3633,6 +3653,33 @@ mod tests {
         assert!(!is_day_sky_in_dark_room(true, [0.4, 0.5, 0.7, 0.0], day_sky, &[v(360_000.0)]));
         assert!(!is_day_sky_in_dark_room(true, dark, night_sky, &[v(360_000.0)]));
         assert!(!is_day_sky_in_dark_room(true, dark, day_sky, &[v(40_000.0)]));
+    }
+
+    #[test]
+    fn stochastic_skips_blended_and_shadow_bias_targets_coplanar_overlays() {
+        let mut st = base_state();
+        st.tex[0].addr_u = 1;
+        st.tex[0].addr_v = 1;
+        assert!(allows_stochastic(0.65, &st, 0));
+        st.blend_enable = 1;
+        assert!(!allows_stochastic(0.65, &st, 0));
+        st.blend_enable = 0;
+        st.alpha_test = 1;
+        assert!(!allows_stochastic(0.65, &st, 0));
+
+        let mut pk = PipeKey {
+            blend_enable: true, sf: 0x302, df: 1, eq: 0x800B, color_mask: 0x0101_0101,
+            depth_test: true, depth_func: 0x203, depth_mask: false,
+            stencil_test: false, stencil_func: 0, stencil_write_mask: 0, stencil_func_mask: 0,
+            stencil_fail: 0, stencil_zfail: 0, stencil_zpass: 0,
+            cull_enable: false, cull_face: 0, front_face: 0x0901,
+        };
+        assert!(should_bias_overlay(&pk));
+        pk.depth_mask = true;
+        assert!(!should_bias_overlay(&pk));
+        pk.depth_mask = false;
+        pk.blend_enable = false;
+        assert!(!should_bias_overlay(&pk));
     }
 
     #[test]
