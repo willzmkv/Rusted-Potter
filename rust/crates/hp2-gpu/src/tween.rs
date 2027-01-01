@@ -669,12 +669,32 @@ fn weld_unmatched_3d<K: Copy + Eq + Hash>(
 ) {
     let any_candidate = cur_info.iter().enumerate().any(|(ci, d)| {
         !d.is_2d
-            && matches[ci].is_none()
-            && prev_by_full.get(&(d.key, d.mesh)).is_some_and(|ps| ps.iter().any(|&pi| !prev_taken[pi]))
+            && prev_by_full.get(&(d.key, d.mesh)).is_some_and(|ps| {
+                (matches[ci].is_none() && ps.iter().any(|&pi| !prev_taken[pi])) || ps.len() >= 2
+            })
     });
     if !any_candidate {
         return;
     }
+
+    let seam_hits = |welded: &HashMap<(u32, u32, u32), [f32; 4], Quick>, ci: usize, pi: usize| -> usize {
+        let (c_slice, p_slice) = (cur_pos[ci], prev_pos[pi]);
+        if p_slice.len() != c_slice.len() {
+            return 0;
+        }
+        let mut hits = 0usize;
+        for (&c, &p) in c_slice.iter().zip(p_slice) {
+            if eff_w(c[3]) <= 0.0 || eff_w(p[3]) <= 0.0 {
+                continue;
+            }
+            if let Some(&wp) = welded.get(&(c[0].to_bits(), c[1].to_bits(), c[2].to_bits())) {
+                if (p[3] > 0.0) == (wp[3] > 0.0) && dist_sq_xy([p[0], p[1]], [wp[0], wp[1]]) <= 2.25 {
+                    hits += 1;
+                }
+            }
+        }
+        hits
+    };
 
     let mut welded: HashMap<(u32, u32, u32), [f32; 4], Quick> = HashMap::default();
     let add_welded = |welded: &mut HashMap<(u32, u32, u32), [f32; 4], Quick>, ci: usize, pi: usize| {
@@ -707,11 +727,24 @@ fn weld_unmatched_3d<K: Copy + Eq + Hash>(
         }
     };
 
+    let mut owner_of = vec![None; prev_pos.len()];
+    let mut dup_matched = Vec::new();
     for (ci, &m) in matches.iter().enumerate() {
         if !cur_info[ci].is_2d {
             if let Some(pi) = m {
-                add_welded(&mut welded, ci, pi);
+                owner_of[pi] = Some(ci);
+                let is_unique = prev_by_full.get(&(cur_info[ci].key, cur_info[ci].mesh)).is_some_and(|ps| ps.len() == 1);
+                if is_unique {
+                    add_welded(&mut welded, ci, pi);
+                } else {
+                    dup_matched.push((ci, pi));
+                }
             }
+        }
+    }
+    if welded.is_empty() {
+        for (ci, pi) in dup_matched {
+            add_welded(&mut welded, ci, pi);
         }
     }
     if welded.is_empty() {
@@ -725,27 +758,12 @@ fn weld_unmatched_3d<K: Copy + Eq + Hash>(
                 continue;
             }
             let Some(cands) = prev_by_full.get(&(d.key, d.mesh)) else { continue };
-            let c_slice = cur_pos[ci];
             let mut best: Option<(usize, usize)> = None;
             for &pi in cands {
-                if prev_taken[pi] || prev_pos[pi].len() != c_slice.len() {
+                if prev_taken[pi] {
                     continue;
                 }
-                let p_slice = prev_pos[pi];
-                let mut hits = 0usize;
-                for (&c, &p) in c_slice.iter().zip(p_slice) {
-                    if eff_w(c[3]) <= 0.0 || eff_w(p[3]) <= 0.0 {
-                        continue;
-                    }
-                    if let Some(&wp) = welded.get(&(c[0].to_bits(), c[1].to_bits(), c[2].to_bits())) {
-                        if (p[3] > 0.0) == (wp[3] > 0.0) && dist_sq_xy([p[0], p[1]], [wp[0], wp[1]]) <= 2.25 {
-                            hits += 1;
-                            if hits >= 4 && cands.len() == 1 {
-                                break;
-                            }
-                        }
-                    }
-                }
+                let hits = seam_hits(&welded, ci, pi);
                 if hits >= 2 && best.is_none_or(|(_, bh)| hits > bh) {
                     best = Some((pi, hits));
                 }
@@ -753,7 +771,56 @@ fn weld_unmatched_3d<K: Copy + Eq + Hash>(
             if let Some((pi, _)) = best {
                 matches[ci] = Some(pi);
                 prev_taken[pi] = true;
+                owner_of[pi] = Some(ci);
                 add_welded(&mut welded, ci, pi);
+                changed = true;
+            }
+        }
+        // Repair misassigned duplicate sub-meshes (e.g. repeated moving creatures) by swapping
+        // only when the current owner has no welded seam of its own.
+        for (ci, d) in cur_info.iter().enumerate() {
+            if d.is_2d {
+                continue;
+            }
+            let Some(cands) = prev_by_full.get(&(d.key, d.mesh)) else { continue };
+            if cands.len() < 2 {
+                continue;
+            }
+            let cur_pi = matches[ci];
+            if cur_pi.is_some_and(|pi| seam_hits(&welded, ci, pi) >= 2) {
+                continue;
+            }
+            let mut best: Option<(usize, usize)> = None;
+            for &pi in cands {
+                if Some(pi) == cur_pi {
+                    continue;
+                }
+                if let Some(owner) = owner_of[pi] {
+                    // Never turn a matched owner into None/C; only swap M<->M when owner has no seam.
+                    if owner == ci || cur_pi.is_none() || seam_hits(&welded, owner, pi) >= 2 {
+                        continue;
+                    }
+                }
+                let hits = seam_hits(&welded, ci, pi);
+                if hits >= 2 && best.is_none_or(|(_, bh)| hits > bh) {
+                    best = Some((pi, hits));
+                }
+            }
+            if let Some((pi_new, _)) = best {
+                let owner = owner_of[pi_new];
+                matches[ci] = Some(pi_new);
+                prev_taken[pi_new] = true;
+                owner_of[pi_new] = Some(ci);
+                if let Some(ow) = owner {
+                    matches[ow] = cur_pi;
+                    if let Some(old) = cur_pi {
+                        owner_of[old] = Some(ow);
+                    }
+                } else if let Some(old) = cur_pi {
+                    prev_taken[old] = false;
+                    owner_of[old] = None;
+                }
+                add_welded(&mut welded, ci, pi_new);
                 changed = true;
             }
         }
@@ -1460,5 +1527,42 @@ mod tests {
         assert_eq!(plan.matches[ti], Some(ti), "torso should match normally");
         assert_eq!(plan.matches[ri], Some(ri), "welded robe sub-mesh should stay attached to torso");
         assert_eq!(plan.matches[mi], Some(mi), "multi-hop welded trim should stay attached to robe");
+    }
+
+    #[test]
+    fn swaps_misassigned_duplicate_submesh_to_preserve_welded_seam() {
+        let quads = world_scene();
+        let mut prev_draws: Vec<Vec<[f32; 4]>> = quads.iter().map(|q| q.iter().map(|&p| proj([0.0, 0.0, 0.0], 0.0, p)).collect()).collect();
+        let mut cur_draws: Vec<Vec<[f32; 4]>> = quads.iter().map(|q| q.iter().map(|&p| proj([0.0, 0.0, 0.0], 0.0, p)).collect()).collect();
+        let mut prev_info: Vec<_> = prev_draws.iter().enumerate().map(|(i, v)| info_for(1, 100 + i as u64, v)).collect();
+        let mut cur_info: Vec<_> = cur_draws.iter().enumerate().map(|(i, v)| info_for(1, 100 + i as u64, v)).collect();
+
+        // Body A (unique key 10) moves up 10 px; two identical legs (key 11, mesh 500) exist in prev:
+        // legA is welded to bodyA in both prev and cur, while legB is slightly closer to legA's cur pose
+        // so raw match_3d swaps them. weld_unmatched_3d must swap legA back onto bodyA's prev partner.
+        let body_a_p = vec![[300.0, 300.0, 0.5, 5.0], [320.0, 300.0, 0.5, 5.0], [320.0, 320.0, 0.5, 5.0], [300.0, 320.0, 0.5, 5.0]];
+        let body_a_c = vec![[300.0, 290.0, 0.5, 5.0], [320.0, 290.0, 0.5, 5.0], [320.0, 310.0, 0.5, 5.0], [300.0, 310.0, 0.5, 5.0]];
+        let leg_a_p = vec![[300.0, 320.0, 0.5, 5.0], [320.0, 320.0, 0.5, 5.0], [320.0, 340.0, 0.5, 5.0], [300.0, 340.0, 0.5, 5.0]];
+        let leg_a_c = vec![[300.0, 310.0, 0.5, 5.0], [320.0, 310.0, 0.5, 5.0], [320.0, 330.0, 0.5, 5.0], [300.0, 330.0, 0.5, 5.0]];
+        let leg_b_p = vec![[300.0, 312.0, 0.5, 5.0], [320.0, 312.0, 0.5, 5.0], [320.0, 332.0, 0.5, 5.0], [300.0, 332.0, 0.5, 5.0]];
+        let leg_b_c = vec![[300.0, 300.0, 0.5, 5.0], [320.0, 300.0, 0.5, 5.0], [320.0, 320.0, 0.5, 5.0], [300.0, 320.0, 0.5, 5.0]];
+
+        let ba = cur_draws.len();
+        let la = ba + 1;
+        let lb = ba + 2;
+        for (st, mesh, p, c) in [(10, 499, body_a_p, body_a_c), (11, 500, leg_a_p, leg_a_c), (11, 500, leg_b_p, leg_b_c)] {
+            prev_info.push(info_for(st, mesh, &p));
+            prev_draws.push(p);
+            cur_info.push(info_for(st, mesh, &c));
+            cur_draws.push(c);
+        }
+
+        let prev_refs: Vec<&[[f32; 4]]> = prev_draws.iter().map(|v| v.as_slice()).collect();
+        let cur_refs: Vec<&[[f32; 4]]> = cur_draws.iter().map(|v| v.as_slice()).collect();
+        let plan = plan_frame(&prev_info, &prev_refs, &cur_info, &cur_refs, W);
+        assert!(!plan.cut);
+        assert_eq!(plan.matches[ba], Some(ba));
+        assert_eq!(plan.matches[la], Some(la), "legA must stay paired with its welded bodyA partner");
+        assert_eq!(plan.matches[lb], Some(lb));
     }
 }
