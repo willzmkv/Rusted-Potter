@@ -195,8 +195,16 @@ void mcpx_apu_dsp_frame(MCPXAPUState *d,
                 left = 0.0f;
                 right = 0.0f;
                 for (int b = 0; b < NUM_MIXBINS; ++b) {
-                    if (b & 1) right += mixbins[b][i];
-                    else       left  += mixbins[b][i];
+                    if (b == 2 || b == 3) {
+                        /* Center and LFE feed both stereo speakers equally (-3 dB). */
+                        float c = mixbins[b][i] * 0.70710678f;
+                        left  += c;
+                        right += c;
+                    } else if (b & 1) {
+                        right += mixbins[b][i];
+                    } else {
+                        left  += mixbins[b][i];
+                    }
                 }
             } else {
                 left = mixbins[0][i];
