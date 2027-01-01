@@ -655,6 +655,114 @@ fn match_3d<K: Copy + Eq + Hash>(
     }
 }
 
+/// Re-attaches unmatched 3D sub-meshes (e.g., character robe/limbs moving >5% of width) when they
+/// share the exact same welded vertices as a matched moving draw in both `prev` and `cur`.
+#[allow(clippy::too_many_arguments)]
+fn weld_unmatched_3d<K: Copy + Eq + Hash>(
+    prev_by_full: &HashMap<(MatchKey<K>, u64), Vec<usize>, Quick>,
+    prev_pos: &[&[[f32; 4]]],
+    cur_info: &[DrawInfo<K>],
+    cur_pos: &[&[[f32; 4]]],
+    camera: &[[f64; 4]; 4],
+    matches: &mut [Option<usize>],
+    prev_taken: &mut [bool],
+) {
+    let any_candidate = cur_info.iter().enumerate().any(|(ci, d)| {
+        !d.is_2d
+            && matches[ci].is_none()
+            && prev_by_full.get(&(d.key, d.mesh)).is_some_and(|ps| ps.iter().any(|&pi| !prev_taken[pi]))
+    });
+    if !any_candidate {
+        return;
+    }
+
+    let mut welded: HashMap<(u32, u32, u32), [f32; 4], Quick> = HashMap::default();
+    let add_welded = |welded: &mut HashMap<(u32, u32, u32), [f32; 4], Quick>, ci: usize, pi: usize| {
+        let (c_slice, p_slice) = (cur_pos[ci], prev_pos[pi]);
+        if c_slice.len() != p_slice.len() || c_slice.is_empty() {
+            return;
+        }
+        let take = c_slice.len().min(8);
+        let mut moving = false;
+        for k in 0..take {
+            let vi = if take == 1 { 0 } else { k * (c_slice.len() - 1) / (take - 1) };
+            let (p, c) = (p_slice[vi], c_slice[vi]);
+            if eff_w(p[3]) <= 0.0 || eff_w(c[3]) <= 0.0 {
+                continue;
+            }
+            if let Some(proj) = project_pos(camera, c) {
+                if dist_sq_xy([p[0], p[1]], [proj[0], proj[1]]) > 2.25 {
+                    moving = true;
+                    break;
+                }
+            }
+        }
+        if !moving {
+            return;
+        }
+        for (&c, &p) in c_slice.iter().zip(p_slice) {
+            if eff_w(c[3]) > 0.0 && eff_w(p[3]) > 0.0 && c.iter().all(|x| x.is_finite()) && p.iter().all(|x| x.is_finite()) {
+                welded.entry((c[0].to_bits(), c[1].to_bits(), c[2].to_bits())).or_insert(p);
+            }
+        }
+    };
+
+    for (ci, &m) in matches.iter().enumerate() {
+        if !cur_info[ci].is_2d {
+            if let Some(pi) = m {
+                add_welded(&mut welded, ci, pi);
+            }
+        }
+    }
+    if welded.is_empty() {
+        return;
+    }
+
+    for _pass in 0..2 {
+        let mut changed = false;
+        for (ci, d) in cur_info.iter().enumerate() {
+            if d.is_2d || matches[ci].is_some() {
+                continue;
+            }
+            let Some(cands) = prev_by_full.get(&(d.key, d.mesh)) else { continue };
+            let c_slice = cur_pos[ci];
+            let mut best: Option<(usize, usize)> = None;
+            for &pi in cands {
+                if prev_taken[pi] || prev_pos[pi].len() != c_slice.len() {
+                    continue;
+                }
+                let p_slice = prev_pos[pi];
+                let mut hits = 0usize;
+                for (&c, &p) in c_slice.iter().zip(p_slice) {
+                    if eff_w(c[3]) <= 0.0 || eff_w(p[3]) <= 0.0 {
+                        continue;
+                    }
+                    if let Some(&wp) = welded.get(&(c[0].to_bits(), c[1].to_bits(), c[2].to_bits())) {
+                        if (p[3] > 0.0) == (wp[3] > 0.0) && dist_sq_xy([p[0], p[1]], [wp[0], wp[1]]) <= 1.0 {
+                            hits += 1;
+                            if hits >= 4 && cands.len() == 1 {
+                                break;
+                            }
+                        }
+                    }
+                }
+                if hits >= 2 && best.is_none_or(|(_, bh)| hits > bh) {
+                    best = Some((pi, hits));
+                }
+            }
+            if let Some((pi, _)) = best {
+                matches[ci] = Some(pi);
+                prev_taken[pi] = true;
+                add_welded(&mut welded, ci, pi);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+}
+
 pub struct FramePlan {
     pub matches: Vec<Option<usize>>,
     pub camera: Option<[[f64; 4]; 4]>,
@@ -728,6 +836,9 @@ pub fn plan_frame<K: Copy + Eq + Hash>(
         if all_3d.len() > unique_3d.len() {
             camera = fit_camera(&all_3d, prev_pos, cur_pos, width);
         }
+    }
+    if let Some(cam) = camera.as_ref() {
+        weld_unmatched_3d(&prev_by_full, prev_pos, cur_info, cur_pos, cam, &mut matches, &mut prev_taken);
     }
 
     // Step 3: 2D draws, the nearest: first of the same mesh, then without it (buffers written anew each frame).
@@ -1313,5 +1424,39 @@ mod tests {
         let b_neigh = blend(prev_refs[neigh_pi][0], all_cur[neigh][0], 0.5);
         let seam_err = (b_miss[0] - b_neigh[0]).hypot(b_miss[1] - b_neigh[1]);
         assert!(seam_err < 0.1, "seam_err={seam_err}");
+    }
+
+    #[test]
+    fn welds_fast_moving_character_submesh_to_matched_sibling() {
+        let quads = world_scene();
+        let mut prev_draws: Vec<Vec<[f32; 4]>> = quads.iter().map(|q| q.iter().map(|&p| proj([0.0, 0.0, 0.0], 0.0, p)).collect()).collect();
+        let mut cur_draws: Vec<Vec<[f32; 4]>> = quads.iter().map(|q| q.iter().map(|&p| proj([0.1, 0.0, 0.2], 0.01, p)).collect()).collect();
+        let mut prev_info: Vec<_> = prev_draws.iter().enumerate().map(|(i, v)| info_for(1, 100 + i as u64, v)).collect();
+        let mut cur_info: Vec<_> = cur_draws.iter().enumerate().map(|(i, v)| info_for(1, 100 + i as u64, v)).collect();
+
+        // Torso moves ~18 px (matched by match_3d); robe shares 2 seam vertices with torso
+        // while its hem swings 55 px (> 32 px = 5% of 640), so match_3d alone would leave it unmatched.
+        let torso_prev = vec![[300.0, 300.0, 0.5, 5.0], [320.0, 300.0, 0.5, 5.0], [320.0, 330.0, 0.5, 5.0], [300.0, 330.0, 0.5, 5.0]];
+        let torso_cur = vec![[300.0, 282.0, 0.5, 5.0], [320.0, 282.0, 0.5, 5.0], [320.0, 312.0, 0.5, 5.0], [300.0, 312.0, 0.5, 5.0]];
+        let robe_prev = vec![[300.0, 330.0, 0.5, 5.0], [320.0, 330.0, 0.5, 5.0], [330.0, 410.0, 0.5, 5.0], [290.0, 410.0, 0.5, 5.0]];
+        let robe_cur = vec![[300.0, 312.0, 0.5, 5.0], [320.0, 312.0, 0.5, 5.0], [330.0, 355.0, 0.5, 5.0], [290.0, 355.0, 0.5, 5.0]];
+
+        let ti = cur_draws.len();
+        let ri = ti + 1;
+        prev_info.push(info_for(9, 999, &torso_prev));
+        prev_info.push(info_for(9, 999, &robe_prev));
+        prev_draws.push(torso_prev);
+        prev_draws.push(robe_prev);
+        cur_info.push(info_for(9, 999, &torso_cur));
+        cur_info.push(info_for(9, 999, &robe_cur));
+        cur_draws.push(torso_cur);
+        cur_draws.push(robe_cur);
+
+        let prev_refs: Vec<&[[f32; 4]]> = prev_draws.iter().map(|v| v.as_slice()).collect();
+        let cur_refs: Vec<&[[f32; 4]]> = cur_draws.iter().map(|v| v.as_slice()).collect();
+        let plan = plan_frame(&prev_info, &prev_refs, &cur_info, &cur_refs, W);
+        assert!(!plan.cut);
+        assert_eq!(plan.matches[ti], Some(ti), "torso should match normally");
+        assert_eq!(plan.matches[ri], Some(ri), "welded robe sub-mesh should stay attached to torso");
     }
 }
