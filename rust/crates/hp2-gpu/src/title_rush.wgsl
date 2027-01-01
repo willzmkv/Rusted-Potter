@@ -8,6 +8,7 @@ struct Rush {
 @group(0) @binding(0) var<uniform> r: Rush;
 @group(0) @binding(1) var picture: texture_2d<f32>;
 @group(0) @binding(2) var smp: sampler;
+@group(0) @binding(3) var bloom_tex: texture_2d<f32>;
 
 const STEPS: i32 = 20;
 
@@ -101,5 +102,42 @@ fn fs(i: Varying) -> @location(0) vec4<f32> {
     if (r.much.x > 0.01) {
         c += vec3<f32>(0.02, 0.027, 0.044) * wisps(i.at) * r.much.x * (1.0 - covered);
     }
+    let uv = clamp(i.at * vec2<f32>(0.5, -0.5) + 0.5, vec2<f32>(0.0), vec2<f32>(1.0));
+    c += textureSampleLevel(bloom_tex, smp, uv, 0.0).rgb * 0.72;
+    // Filmic shoulder keeps glowing windows and lightning luminous without clipping to flat white.
+    c = (c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14);
+    c = clamp(c * 1.18, vec3<f32>(0.0), vec3<f32>(1.0));
     return vec4<f32>(sqrt(c), 1.0);
+}
+
+fn bloom_sample(uv: vec2<f32>) -> vec3<f32> {
+    let raw = textureSampleLevel(picture, smp, clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
+    let lin = raw * raw;
+    let peak = max(lin.r, max(lin.g, lin.b));
+    return lin * smoothstep(0.32, 0.78, peak);
+}
+
+@fragment
+fn bloom_h(i: Varying) -> @location(0) vec4<f32> {
+    let uv = i.at * vec2<f32>(0.5, -0.5) + 0.5;
+    let step = 1.0 / vec2<f32>(textureDimensions(picture)) * 3.5;
+    var sum = bloom_sample(uv) * 0.227;
+    sum += (bloom_sample(uv + vec2<f32>(step.x * 1.3, 0.0)) + bloom_sample(uv - vec2<f32>(step.x * 1.3, 0.0))) * 0.194;
+    sum += (bloom_sample(uv + vec2<f32>(step.x * 2.8, 0.0)) + bloom_sample(uv - vec2<f32>(step.x * 2.8, 0.0))) * 0.121;
+    sum += (bloom_sample(uv + vec2<f32>(step.x * 4.5, 0.0)) + bloom_sample(uv - vec2<f32>(step.x * 4.5, 0.0))) * 0.071;
+    return vec4<f32>(sum, 1.0);
+}
+
+@fragment
+fn bloom_v(i: Varying) -> @location(0) vec4<f32> {
+    let uv = i.at * vec2<f32>(0.5, -0.5) + 0.5;
+    let step = 1.0 / vec2<f32>(textureDimensions(picture)) * 1.6;
+    var sum = textureSampleLevel(picture, smp, clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb * 0.227;
+    sum += (textureSampleLevel(picture, smp, clamp(uv + vec2<f32>(0.0, step.y * 1.3), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb
+          + textureSampleLevel(picture, smp, clamp(uv - vec2<f32>(0.0, step.y * 1.3), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb) * 0.194;
+    sum += (textureSampleLevel(picture, smp, clamp(uv + vec2<f32>(0.0, step.y * 2.8), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb
+          + textureSampleLevel(picture, smp, clamp(uv - vec2<f32>(0.0, step.y * 2.8), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb) * 0.121;
+    sum += (textureSampleLevel(picture, smp, clamp(uv + vec2<f32>(0.0, step.y * 4.5), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb
+          + textureSampleLevel(picture, smp, clamp(uv - vec2<f32>(0.0, step.y * 4.5), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb) * 0.071;
+    return vec4<f32>(sum, 1.0);
 }

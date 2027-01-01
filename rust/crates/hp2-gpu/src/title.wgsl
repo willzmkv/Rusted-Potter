@@ -1,5 +1,6 @@
 struct Globals {
     view_proj: mat4x4<f32>,
+    light_view_proj: mat4x4<f32>,
     // World ray through a point of the screen: right, up (scaled by the field of view), forward.
     right: vec4<f32>,   // w: the lightning, 0 to 1
     up: vec4<f32>,      // w: which stroke it is
@@ -14,9 +15,16 @@ struct Model {
     kind: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> g: Globals;
+@group(0) @binding(1) var shadow_map: texture_depth_2d;
+@group(0) @binding(2) var shadow_smp: sampler_comparison;
 @group(1) @binding(0) var<uniform> m: Model;
 @group(2) @binding(0) var tex: texture_2d<f32>;
 @group(2) @binding(1) var smp: sampler;
+
+@vertex
+fn shadow_vs(@location(0) pos: vec3<f32>) -> @builtin(position) vec4<f32> {
+    return g.view_proj * vec4<f32>(pos, 1.0);
+}
 
 fn hash(p: vec2<f32>) -> f32 {
     var q = fract(p * vec2<f32>(0.1031, 0.1030));
@@ -111,16 +119,43 @@ fn misted(color: vec3<f32>, world: vec3<f32>, glows: bool, pixel: vec2<f32>) -> 
         let distant = mix(hazed, vec3<f32>(lum), beyond * 0.6);
         hazed = mix(distant, depth_air, clamp(beyond * (0.5 + 0.36 * low_band), 0.0, 0.84));
     }
-    let bank = vec3<f32>(0.18, 0.215, 0.3) * (0.75 + 0.5 * pow(max(dot(dir, g.moon.xyz), 0.0), 2.0))
-        + vec3<f32>(0.12, 0.14, 0.19) * g.right.w;
-    return mix(bank, hazed, clear);
+    let bank = vec3<f32>(0.14, 0.19, 0.30) * (0.75 + 0.55 * pow(max(dot(dir, g.moon.xyz), 0.0), 2.5))
+        + vec3<f32>(0.13, 0.16, 0.22) * g.right.w;
+    // Soft diagonal moonbeams drifting through the valley haze behind Hogwarts + warm castle amber bounce.
+    let beam_uv = vec2<f32>(dot(dir, vec3<f32>(0.82, 0.57, 0.0)) * 5.2 + t * 0.018, dir.y * 1.6);
+    let shaft = pow(noise(beam_uv) * 0.65 + noise(beam_uv * 2.1 - t * 0.025) * 0.35, 2.2);
+    let moon_align = pow(max(dot(dir, g.moon.xyz), 0.0), 3.0);
+    let beams = vec3<f32>(0.16, 0.22, 0.36) * shaft * (0.28 + 0.9 * moon_align) * (1.0 - clear) * smoothstep(-0.08, 0.22, dir.y);
+    let castle_dir = normalize(vec3<f32>(25.0, 82.0, 18.0) - g.eye.xyz);
+    let warm_pool = vec3<f32>(0.22, 0.13, 0.05) * pow(max(dot(dir, castle_dir), 0.0), 9.0) * (1.0 - clear) * 0.55;
+    return mix(bank, hazed, clear) + beams + warm_pool;
 }
 
-// Deeper darks, brighter lights and fuller colour, for the whole picture alike.
+// Cinematic Harry Potter night grade: deep sapphire-teal shadows, luminous silver-blue midtones, rich warm highlights.
 fn graded(c: vec3<f32>) -> vec3<f32> {
     let grey = max(dot(c, vec3<f32>(0.3, 0.55, 0.15)), 0.0001);
-    let full = max(mix(vec3<f32>(grey), c, 1.35), vec3<f32>(0.0));
-    return full * clamp(pow(grey / 0.13, 0.5), 0.52, 1.5);
+    let full = max(mix(vec3<f32>(grey), c, 1.32), vec3<f32>(0.0));
+    let lifted = full * clamp(pow(grey / 0.13, 0.48), 0.56, 1.52);
+    let shadow_t = 1.0 - smoothstep(0.02, 0.28, grey);
+    let high_t = smoothstep(0.28, 0.85, grey);
+    return max(lifted * mix(vec3<f32>(1.0), vec3<f32>(0.88, 0.97, 1.14), shadow_t * 0.55)
+        * mix(vec3<f32>(1.0), vec3<f32>(1.08, 1.02, 0.92), high_t * 0.4), vec3<f32>(0.0));
+}
+
+// 4-tap PCF moon shadow sampled from the baked Hogwarts Castle depth map.
+fn moon_shadow(world: vec3<f32>, normal: vec3<f32>) -> f32 {
+    let sc = g.light_view_proj * vec4<f32>(world + normal * 0.55, 1.0);
+    let uv = vec2<f32>(sc.x * 0.5 + 0.5, 0.5 - sc.y * 0.5);
+    if (uv.x < 0.005 || uv.x > 0.995 || uv.y < 0.005 || uv.y > 0.995 || sc.z <= 0.0 || sc.z >= 1.0) {
+        return 1.0;
+    }
+    let texel = 1.0 / 2048.0;
+    let z = sc.z - 0.0018;
+    let s0 = textureSampleCompareLevel(shadow_map, shadow_smp, uv + vec2<f32>(-0.7, -0.4) * texel, z);
+    let s1 = textureSampleCompareLevel(shadow_map, shadow_smp, uv + vec2<f32>(0.7, -0.4) * texel, z);
+    let s2 = textureSampleCompareLevel(shadow_map, shadow_smp, uv + vec2<f32>(-0.4, 0.7) * texel, z);
+    let s3 = textureSampleCompareLevel(shadow_map, shadow_smp, uv + vec2<f32>(0.4, 0.7) * texel, z);
+    return (s0 + s1 + s2 + s3) * 0.25;
 }
 
 struct Varying {
@@ -167,18 +202,27 @@ fn lit(i: Varying, base: vec3<f32>) -> vec3<f32> {
     let n_flat = normalize(cross(dpdx(i.world), dpdy(i.world)));
     let n = select(n_flat, normalize(i.normal + vec3<f32>(0.0, 1e-5, 0.0)), dot(i.normal, i.normal) > 0.01);
     let face = select(-n, n, dot(n, g.eye.xyz - i.world) > 0.0);
+    let to_eye = normalize(g.eye.xyz - i.world);
+    let key = g.moon.xyz;
+    let shadow = 0.28 + 0.72 * moon_shadow(i.world, face);
     // On a wall with windows the torch's colour goes to the panes (`panes`), and its stone keeps only a trace of it
     let torch = smoothstep(0.08, 0.34, i.color.r - i.color.b) * select(0.32, 0.04, windowed(i));
     let raw_col = mix(i.color.rgb, vec3<f32>(min(i.color.r, i.color.b)), select(0.0, 1.0, windowed(i)));
     let light = mix(vec3<f32>(0.42), raw_col, 0.45) * 1.9;
     let painted = base * light / (0.62 + 0.58 * light);
     let grey = dot(painted, vec3<f32>(0.3, 0.55, 0.15));
-    let wrap = max((dot(face, normalize(vec3<f32>(-0.45, 0.5, -0.74))) + 0.35) / 1.35, 0.0);
-    let side = 0.24 + 0.44 * wrap + 0.14 * max(face.y, 0.0);
-    let stone = mix(vec3<f32>(grey), painted, 0.48) * vec3<f32>(1.05, 1.15, 1.42) * side;
-    let struck = mix(vec3<f32>(grey), painted, 0.3) * vec3<f32>(1.1, 1.3, 1.8) * flash * (0.14 + 0.75 * max(-dot(face, from_flash), 0.0));
-    // Where a torch was painted, its own colour
-    return mix(stone, painted * vec3<f32>(1.15, 0.78, 0.46), torch) + struck;
+    let wrap = max((dot(face, key) + 0.32) / 1.32, 0.0);
+    let ambient = 0.2 + 0.12 * max(face.y, 0.0);
+    let direct = 0.58 * wrap * shadow;
+    // Wet storm-stone sheen and moonlit rim light so towers and roofs have volume instead of looking dry/flat.
+    let half_v = normalize(key + to_eye);
+    let sheen = pow(max(dot(face, half_v), 0.0), 18.0) * shadow * (0.08 + 0.2 * max(face.y, 0.0));
+    let rim = pow(1.0 - max(dot(face, to_eye), 0.0), 3.0) * (0.25 + 0.75 * max(face.y, 0.0)) * 0.22;
+    let stone = mix(vec3<f32>(grey), painted, 0.5) * vec3<f32>(0.92, 1.08, 1.42) * (ambient + direct)
+        + vec3<f32>(0.46, 0.58, 0.82) * (sheen + rim);
+    let struck = mix(vec3<f32>(grey), painted, 0.3) * vec3<f32>(1.1, 1.3, 1.8) * flash * (0.14 + 0.8 * max(-dot(face, from_flash), 0.0));
+    // Where a torch was painted, its own warm amber glow
+    return mix(stone, painted * vec3<f32>(1.28, 0.8, 0.42), torch) + struck;
 }
 
 // The glass in a wall's picture, which is blue where the stone is yellow: in some rooms there is light.

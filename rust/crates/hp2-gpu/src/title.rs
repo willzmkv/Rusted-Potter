@@ -40,10 +40,13 @@ fn frame(right: V3, up: V3, forward: V3, at: V3) -> Mat {
     [col(right, 0.0), col(up, 0.0), col(forward, 0.0), col(at, 1.0)]
 }
 
+const SHADOW_SIZE: u32 = 2048;
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Globals {
     view_proj: Mat,
+    light_view_proj: Mat,
     right: [f32; 4],
     up: [f32; 4],
     forward: [f32; 4],
@@ -100,8 +103,10 @@ struct RushUniform {
     much: [f32; 4],
 }
 
-/// The pass that smears what moves.
+/// The pass that extracts and blurs emissive bloom and smears what moves.
 struct Rush {
+    bloom_h: wgpu::RenderPipeline,
+    bloom_v: wgpu::RenderPipeline,
     pipeline: wgpu::RenderPipeline,
     uniform: wgpu::Buffer,
     sampler: wgpu::Sampler,
@@ -112,9 +117,9 @@ struct Rush {
 impl Rush {
     fn new(device: &wgpu::Device) -> Self {
         let shader = device.create_shader_module(wgpu::include_wgsl!("title_rush.wgsl"));
-        Self {
-            pipeline: device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("hp2-title-rush"),
+        let make_pipe = |label, entry| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
                 layout: None,
                 vertex: wgpu::VertexState {
                     module: &shader,
@@ -124,7 +129,7 @@ impl Rush {
                 },
                 fragment: Some(wgpu::FragmentState {
                     module: &shader,
-                    entry_point: Some("fs"),
+                    entry_point: Some(entry),
                     compilation_options: Default::default(),
                     targets: &[Some(COLOR.into())],
                 }),
@@ -133,7 +138,12 @@ impl Rush {
                 multisample: Default::default(),
                 multiview: None,
                 cache: None,
-            }),
+            })
+        };
+        Self {
+            bloom_h: make_pipe("hp2-title-bloom-h", "bloom_h"),
+            bloom_v: make_pipe("hp2-title-bloom-v", "bloom_v"),
+            pipeline: make_pipe("hp2-title-rush", "fs"),
             uniform: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("hp2-title-rush"),
                 size: std::mem::size_of::<RushUniform>() as u64,
@@ -176,6 +186,10 @@ struct Target {
     msaa: wgpu::TextureView,
     depth: wgpu::TextureView,
     drawn: wgpu::TextureView,
+    bloom_a: wgpu::TextureView,
+    bloom_b: wgpu::TextureView,
+    bloom_h_group: wgpu::BindGroup,
+    bloom_v_group: wgpu::BindGroup,
     out: wgpu::TextureView,
     rush: wgpu::BindGroup,
     /// The same, read as sRGB, which is what the menus take.
@@ -189,6 +203,8 @@ pub struct TitleScene {
     car: Set,
     globals: wgpu::Buffer,
     globals_group: wgpu::BindGroup,
+    _shadow_tex: wgpu::Texture,
+    light_view_proj: Mat,
     sky: wgpu::RenderPipeline,
     solid: wgpu::RenderPipeline,
     blend: wgpu::RenderPipeline,
@@ -325,9 +341,11 @@ impl Builder {
 struct Gpu<'a> {
     device: &'a wgpu::Device,
     queue: &'a wgpu::Queue,
+    globals_layout: wgpu::BindGroupLayout,
     uniform: wgpu::BindGroupLayout,
     textured: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    shadow_sampler: wgpu::Sampler,
 }
 
 impl<'a> Gpu<'a> {
@@ -345,6 +363,27 @@ impl<'a> Gpu<'a> {
                 min_binding_size: None,
             },
         )]);
+        let globals_layout = layout(&[
+            entry(
+                0,
+                wgpu::ShaderStages::VERTEX_FRAGMENT,
+                wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+            ),
+            entry(
+                1,
+                wgpu::ShaderStages::FRAGMENT,
+                wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+            ),
+            entry(2, wgpu::ShaderStages::FRAGMENT, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison)),
+        ]);
         let textured = layout(&[
             entry(
                 0,
@@ -366,7 +405,27 @@ impl<'a> Gpu<'a> {
             anisotropy_clamp: 8,
             ..Default::default()
         });
-        Self { device, queue, uniform, textured, sampler }
+        let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            ..Default::default()
+        });
+        Self { device, queue, globals_layout, uniform, textured, sampler, shadow_sampler }
+    }
+
+    fn globals_group(&self, buffer: &wgpu::Buffer, shadow_view: &wgpu::TextureView) -> wgpu::BindGroup {
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("hp2-title-globals"),
+            layout: &self.globals_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(shadow_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.shadow_sampler) },
+            ],
+        })
     }
 
     fn uniform_group(&self, buffer: &wgpu::Buffer) -> wgpu::BindGroup {
@@ -421,7 +480,7 @@ impl<'a> Gpu<'a> {
     fn pipeline(&self, shader: &wgpu::ShaderModule, entry: &str, ink: Option<Ink>) -> wgpu::RenderPipeline {
         let layout = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("hp2-title"),
-            bind_group_layouts: &[&self.uniform, &self.uniform, &self.textured],
+            bind_group_layouts: &[&self.globals_layout, &self.uniform, &self.textured],
             push_constant_ranges: &[],
         });
         let attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Unorm8x4];
@@ -516,11 +575,18 @@ impl TitleScene {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let grounds = grounds.build(&gpu, &night, [0.0, 1.0, 0.0, 0.0]);
+        let car = car.build(&gpu, &anglia, [1.0, 0.4, 0.0, 0.0]);
+        let light_view_proj = moon_shadow_matrix();
+        let shadow_tex = bake_shadow_map(device, queue, &shader, &grounds, light_view_proj);
+        let shadow_view = shadow_tex.create_view(&Default::default());
         Some(Self {
-            grounds: grounds.build(&gpu, &night, [0.0, 1.0, 0.0, 0.0]),
-            car: car.build(&gpu, &anglia, [1.0, 0.4, 0.0, 0.0]),
-            globals_group: gpu.uniform_group(&globals),
+            grounds,
+            car,
+            globals_group: gpu.globals_group(&globals, &shadow_view),
             globals,
+            _shadow_tex: shadow_tex,
+            light_view_proj,
             sky: gpu.pipeline(&shader, "sky", None),
             solid: gpu.pipeline(&shader, "solid", Some(Ink::Solid)),
             blend: gpu.pipeline(&shader, "blend", Some(Ink::Blend)),
@@ -583,7 +649,7 @@ impl TitleScene {
         let camera = Camera::at(&self.flight, aspect);
         let told = self.rush.told(&camera, aspect, &self.flight, dt);
         queue.write_buffer(&self.rush.uniform, 0, bytemuck::bytes_of(&told));
-        queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&camera.globals(aspect, &self.flight)));
+        queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&camera.globals(aspect, &self.flight, self.light_view_proj)));
         let car = ModelUniform { turn: self.flight.pose(), kind: [1.0, 0.4, 0.0, 0.0] };
         queue.write_buffer(&self.car.model, 0, bytemuck::bytes_of(&car));
 
@@ -623,6 +689,35 @@ impl TitleScene {
         }
         drop(pass);
 
+        // Quarter-res separable emissive bloom so windows, headlamps and lightning halo into the mist.
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("hp2-title-bloom-h"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &target.bloom_a,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+            })],
+            ..Default::default()
+        });
+        pass.set_pipeline(&self.rush.bloom_h);
+        pass.set_bind_group(0, &target.bloom_h_group, &[]);
+        pass.draw(0..3, 0..1);
+        drop(pass);
+
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("hp2-title-bloom-v"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &target.bloom_b,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+            })],
+            ..Default::default()
+        });
+        pass.set_pipeline(&self.rush.bloom_v);
+        pass.set_bind_group(0, &target.bloom_v_group, &[]);
+        pass.draw(0..3, 0..1);
+        drop(pass);
+
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("hp2-title-rush"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -641,10 +736,10 @@ impl TitleScene {
 
 impl Target {
     fn new(device: &wgpu::Device, size: (u32, u32), rush: &Rush) -> Self {
-        let texture = |format, sample_count, usage| {
+        let texture = |s: (u32, u32), format, sample_count, usage| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("hp2-title-target"),
-                size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+                size: wgpu::Extent3d { width: s.0.max(1), height: s.1.max(1), depth_or_array_layers: 1 },
                 mip_level_count: 1,
                 sample_count,
                 dimension: wgpu::TextureDimension::D2,
@@ -654,13 +749,28 @@ impl Target {
             })
         };
         let view = |t: &wgpu::Texture| t.create_view(&Default::default());
-        let picture = texture(COLOR, 1, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC);
-        let drawn = view(&texture(COLOR, 1, wgpu::TextureUsages::TEXTURE_BINDING));
+        let quarter = ((size.0 / 4).max(1), (size.1 / 4).max(1));
+        let picture = texture(size, COLOR, 1, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC);
+        let drawn = view(&texture(size, COLOR, 1, wgpu::TextureUsages::TEXTURE_BINDING));
+        let bloom_a = view(&texture(quarter, COLOR, 1, wgpu::TextureUsages::TEXTURE_BINDING));
+        let bloom_b = view(&texture(quarter, COLOR, 1, wgpu::TextureUsages::TEXTURE_BINDING));
+        let bloom_group = |pipe: &wgpu::RenderPipeline, src: &wgpu::TextureView| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("hp2-title-bloom"),
+                layout: &pipe.get_bind_group_layout(0),
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(src) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&rush.sampler) },
+                ],
+            })
+        };
         Self {
             size,
-            msaa: view(&texture(COLOR, SAMPLES, wgpu::TextureUsages::empty())),
-            depth: view(&texture(DEPTH, SAMPLES, wgpu::TextureUsages::empty())),
+            msaa: view(&texture(size, COLOR, SAMPLES, wgpu::TextureUsages::empty())),
+            depth: view(&texture(size, DEPTH, SAMPLES, wgpu::TextureUsages::empty())),
             out: view(&picture),
+            bloom_h_group: bloom_group(&rush.bloom_h, &drawn),
+            bloom_v_group: bloom_group(&rush.bloom_v, &bloom_a),
             rush: device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("hp2-title-rush"),
                 layout: &rush.pipeline.get_bind_group_layout(0),
@@ -668,9 +778,12 @@ impl Target {
                     wgpu::BindGroupEntry { binding: 0, resource: rush.uniform.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&drawn) },
                     wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&rush.sampler) },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&bloom_b) },
                 ],
             }),
             drawn,
+            bloom_a,
+            bloom_b,
             shown: picture.create_view(&wgpu::TextureViewDescriptor {
                 format: Some(wgpu::TextureFormat::Rgba8UnormSrgb),
                 usage: Some(wgpu::TextureUsages::TEXTURE_BINDING),
@@ -704,6 +817,128 @@ fn axes(eye: V3, look: V3) -> [V3; 3] {
     let forward = unit(sub(look, eye));
     let right = unit(cross([0.0, 1.0, 0.0], forward));
     [right, cross(forward, right), forward]
+}
+
+/// Direction toward the moon key light shared by sky glow, volumetric shafts and castle shadows.
+fn moon_dir() -> V3 {
+    unit([-0.38, 0.45, -0.81])
+}
+
+/// Orthographic projection covering Hogwarts Castle and its cliff from `moon_dir()`.
+fn moon_shadow_matrix() -> Mat {
+    let center: V3 = [30.0, 75.0, 15.0];
+    let to_moon = moon_dir();
+    let eye = add(center, mul(to_moon, 420.0));
+    let forward = mul(to_moon, -1.0);
+    let right = unit(cross([0.0, 1.0, 0.0], forward));
+    let up = cross(forward, right);
+    let (half, near, far) = (210.0f32, 50.0f32, 900.0f32);
+    let depth = 1.0 / (far - near);
+    [
+        [right[0] / half, up[0] / half, forward[0] * depth, 0.0],
+        [right[1] / half, up[1] / half, forward[1] * depth, 0.0],
+        [right[2] / half, up[2] / half, forward[2] * depth, 0.0],
+        [-dot(right, eye) / half, -dot(up, eye) / half, (-dot(forward, eye) - near) * depth, 1.0],
+    ]
+}
+
+/// Renders the static castle shadow map once at load time (zero per-frame shadow-pass cost).
+fn bake_shadow_map(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    shader: &wgpu::ShaderModule,
+    grounds: &Set,
+    light_view_proj: Mat,
+) -> wgpu::Texture {
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("hp2-title-shadow"),
+        size: wgpu::Extent3d { width: SHADOW_SIZE, height: SHADOW_SIZE, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: DEPTH,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let view = tex.create_view(&Default::default());
+    let shadow_globals = Globals { view_proj: light_view_proj, ..Zeroable::zeroed() };
+    let ubuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("hp2-title-shadow-u"),
+        contents: bytemuck::bytes_of(&shadow_globals),
+        usage: wgpu::BufferUsages::UNIFORM,
+    });
+    let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("hp2-title-shadow-bgl"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        }],
+    });
+    let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("hp2-title-shadow-bg"),
+        layout: &bgl,
+        entries: &[wgpu::BindGroupEntry { binding: 0, resource: ubuf.as_entire_binding() }],
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("hp2-title-shadow-layout"),
+        bind_group_layouts: &[&bgl],
+        push_constant_ranges: &[],
+    });
+    let attributes = wgpu::vertex_attr_array![0 => Float32x3];
+    let pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("hp2-title-shadow-pipe"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("shadow_vs"),
+            compilation_options: Default::default(),
+            buffers: &[wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<Vertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &attributes,
+            }],
+        },
+        fragment: None,
+        primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH,
+            depth_write_enabled: true,
+            depth_compare: wgpu::CompareFunction::LessEqual,
+            stencil: Default::default(),
+            bias: wgpu::DepthBiasState { constant: 2, slope_scale: 1.5, clamp: 0.0 },
+        }),
+        multisample: Default::default(),
+        multiview: None,
+        cache: None,
+    });
+    let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("hp2-title-shadow-enc") });
+    {
+        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("hp2-title-shadow-pass"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &view,
+                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        pass.set_pipeline(&pipe);
+        pass.set_bind_group(0, &bg, &[]);
+        pass.set_vertex_buffer(0, grounds.vertices.slice(..));
+        pass.set_index_buffer(grounds.indices.slice(..), wgpu::IndexFormat::Uint32);
+        for d in grounds.draws.iter().filter(|d| d.ink == Ink::Solid) {
+            pass.draw_indexed(d.range.clone(), 0, 0..1);
+        }
+    }
+    queue.submit(std::iter::once(enc.finish()));
+    tex
 }
 
 impl Camera {
@@ -743,7 +978,7 @@ impl Camera {
         (tall * aspect, tall)
     }
 
-    fn globals(&self, aspect: f32, flight: &Flight) -> Globals {
+    fn globals(&self, aspect: f32, flight: &Flight, light_view_proj: Mat) -> Globals {
         const NEAR: f32 = 0.5;
         const FAR: f32 = 3000.0;
         let [right, up, forward] = self.axes();
@@ -758,11 +993,12 @@ impl Camera {
         let pad = |v: V3, w: f32| [v[0], v[1], v[2], w];
         Globals {
             view_proj,
+            light_view_proj,
             right: pad(mul(right, wide), lightning(flight.time).0),
             up: pad(mul(up, tall), lightning(flight.time).1),
             forward: pad(forward, 0.0),
             eye: pad(self.eye, flight.time),
-            moon: pad(unit([-0.05, 0.42, -0.9]), 0.0),
+            moon: pad(moon_dir(), 0.0),
             car: pad(flight.at(), 1.0),
         }
     }
