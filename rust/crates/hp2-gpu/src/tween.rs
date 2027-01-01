@@ -682,7 +682,7 @@ fn weld_unmatched_3d<K: Copy + Eq + Hash>(
         if c_slice.len() != p_slice.len() || c_slice.is_empty() {
             return;
         }
-        let take = c_slice.len().min(8);
+        let take = c_slice.len().min(16);
         let mut moving = false;
         for k in 0..take {
             let vi = if take == 1 { 0 } else { k * (c_slice.len() - 1) / (take - 1) };
@@ -718,7 +718,7 @@ fn weld_unmatched_3d<K: Copy + Eq + Hash>(
         return;
     }
 
-    for _pass in 0..2 {
+    for _pass in 0..3 {
         let mut changed = false;
         for (ci, d) in cur_info.iter().enumerate() {
             if d.is_2d || matches[ci].is_some() {
@@ -738,7 +738,7 @@ fn weld_unmatched_3d<K: Copy + Eq + Hash>(
                         continue;
                     }
                     if let Some(&wp) = welded.get(&(c[0].to_bits(), c[1].to_bits(), c[2].to_bits())) {
-                        if (p[3] > 0.0) == (wp[3] > 0.0) && dist_sq_xy([p[0], p[1]], [wp[0], wp[1]]) <= 1.0 {
+                        if (p[3] > 0.0) == (wp[3] > 0.0) && dist_sq_xy([p[0], p[1]], [wp[0], wp[1]]) <= 2.25 {
                             hits += 1;
                             if hits >= 4 && cands.len() == 1 {
                                 break;
@@ -1435,22 +1435,23 @@ mod tests {
         let mut cur_info: Vec<_> = cur_draws.iter().enumerate().map(|(i, v)| info_for(1, 100 + i as u64, v)).collect();
 
         // Torso moves ~18 px (matched by match_3d); robe shares 2 seam vertices with torso
-        // while its hem swings 55 px (> 32 px = 5% of 640), so match_3d alone would leave it unmatched.
+        // (1.2 px skinning slack in prev) while its hem swings 55 px (> 32 px), and trim hangs off robe.
         let torso_prev = vec![[300.0, 300.0, 0.5, 5.0], [320.0, 300.0, 0.5, 5.0], [320.0, 330.0, 0.5, 5.0], [300.0, 330.0, 0.5, 5.0]];
         let torso_cur = vec![[300.0, 282.0, 0.5, 5.0], [320.0, 282.0, 0.5, 5.0], [320.0, 312.0, 0.5, 5.0], [300.0, 312.0, 0.5, 5.0]];
-        let robe_prev = vec![[300.0, 330.0, 0.5, 5.0], [320.0, 330.0, 0.5, 5.0], [330.0, 410.0, 0.5, 5.0], [290.0, 410.0, 0.5, 5.0]];
+        let robe_prev = vec![[301.2, 330.0, 0.5, 5.0], [320.0, 331.2, 0.5, 5.0], [330.0, 410.0, 0.5, 5.0], [290.0, 410.0, 0.5, 5.0]];
         let robe_cur = vec![[300.0, 312.0, 0.5, 5.0], [320.0, 312.0, 0.5, 5.0], [330.0, 355.0, 0.5, 5.0], [290.0, 355.0, 0.5, 5.0]];
+        let trim_prev = vec![[330.0, 410.0, 0.5, 5.0], [290.0, 410.0, 0.5, 5.0], [290.0, 455.0, 0.5, 5.0], [330.0, 455.0, 0.5, 5.0]];
+        let trim_cur = vec![[330.0, 355.0, 0.5, 5.0], [290.0, 355.0, 0.5, 5.0], [290.0, 400.0, 0.5, 5.0], [330.0, 400.0, 0.5, 5.0]];
 
         let ti = cur_draws.len();
         let ri = ti + 1;
-        prev_info.push(info_for(9, 999, &torso_prev));
-        prev_info.push(info_for(9, 999, &robe_prev));
-        prev_draws.push(torso_prev);
-        prev_draws.push(robe_prev);
-        cur_info.push(info_for(9, 999, &torso_cur));
-        cur_info.push(info_for(9, 999, &robe_cur));
-        cur_draws.push(torso_cur);
-        cur_draws.push(robe_cur);
+        let mi = ti + 2;
+        for (p, c) in [(torso_prev, torso_cur), (robe_prev, robe_cur), (trim_prev, trim_cur)] {
+            prev_info.push(info_for(9, 999, &p));
+            prev_draws.push(p);
+            cur_info.push(info_for(9, 999, &c));
+            cur_draws.push(c);
+        }
 
         let prev_refs: Vec<&[[f32; 4]]> = prev_draws.iter().map(|v| v.as_slice()).collect();
         let cur_refs: Vec<&[[f32; 4]]> = cur_draws.iter().map(|v| v.as_slice()).collect();
@@ -1458,5 +1459,6 @@ mod tests {
         assert!(!plan.cut);
         assert_eq!(plan.matches[ti], Some(ti), "torso should match normally");
         assert_eq!(plan.matches[ri], Some(ri), "welded robe sub-mesh should stay attached to torso");
+        assert_eq!(plan.matches[mi], Some(mi), "multi-hop welded trim should stay attached to robe");
     }
 }
