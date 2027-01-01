@@ -160,7 +160,6 @@ extern void xbox_worker_stack_free(int slot);
 extern uint32_t xbox_GetConnectedInterrupt(uint32_t vector);
 extern uint32_t xbox_AllocThreadTib(void);
 extern int xbox_IrqlBlocksInterrupts(void);
-extern int xbox_IrqlTransitions(void);
 extern int xbox_IrqlEnterInterrupt(int level);
 extern void xbox_IrqlLeaveInterrupt(int saved);
 #if defined(_MSC_VER)
@@ -187,16 +186,19 @@ static void apu_deliver_irq(MCPXAPUState *d)
 
     if (!InterlockedCompareExchange(&s_irq_line, 0, 0))
         return;
-    if (xbox_IrqlBlocksInterrupts()) {
-        /* Wait while IRQL is actively transitioning; only force through after ~500 ms stuck. */
-        static int last_tr = -1;
-        int tr = xbox_IrqlTransitions();
-        if (tr != last_tr) {
-            last_tr = tr;
-            held_off = 0;
+    /* Hold off up to ~500 ms (750 frames at 1500 Hz) while a guest thread holds
+     * raised IRQL so SLOWCALL stalls during loads do not interrupt it mid-update.
+     * Never reset on global IRQL transitions (VBLANK/OHCI/DPC), or a stuck raise
+     * will starve DirectSound permanently. */
+    if (xbox_IrqlBlocksInterrupts() && ++held_off <= 750)
+        return;
+    if (held_off > 750) {
+        static int warned;
+        if (!warned) {
+            warned = 1;
+            fprintf(stderr, "[APU] guest IRQL held off %u frames; delivering anyway\n", held_off);
+            fflush(stderr);
         }
-        if (++held_off <= 750)
-            return;
     }
     held_off = 0;
     kint = xbox_GetConnectedInterrupt(APU_VECTOR);
