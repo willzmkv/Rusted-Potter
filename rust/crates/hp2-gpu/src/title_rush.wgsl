@@ -114,7 +114,7 @@ fn bloom_sample(uv: vec2<f32>) -> vec3<f32> {
     let raw = textureSampleLevel(picture, smp, clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
     let lin = raw * raw;
     let peak = max(lin.r, max(lin.g, lin.b));
-    return lin * smoothstep(0.32, 0.78, peak);
+    return lin * smoothstep(0.42, 0.85, peak);
 }
 
 @fragment

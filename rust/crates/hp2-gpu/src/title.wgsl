@@ -66,13 +66,13 @@ fn night(dir: vec3<f32>) -> vec3<f32> {
 
 // The bank of mist over the lake and round the foot of the castle's rock: walked through, so that it has billows,
 // covers where the models meet and lets towers and hilltops stand out of it.
-const MIST_TOP: f32 = 78.0;
+const MIST_TOP: f32 = 96.0;
 fn mist_at(p: vec3<f32>, t: f32) -> f32 {
     let q = vec2<f32>(p.x * 0.021 + t * 0.045, p.z * 0.021 - t * 0.075);
     let billow = noise(q + p.y * 0.05) * 0.6 + noise(q * 2.7 - vec2<f32>(t * 0.07, t * 0.03) + p.y * 0.09) * 0.4;
-    // Higher round the rock than over the water in front
-    let top = 40.0 + 13.0 * smoothstep(-190.0, -70.0, p.x) + 26.0 * (billow - 0.5);
-    return smoothstep(top + 13.0, top - 9.0, p.y) * (0.12 + 2.3 * billow * billow);
+    // Higher round the rock than over the water in front, and fuller under the right-hand towers where the cliff drops off
+    let top = 40.0 + 13.0 * smoothstep(-190.0, -70.0, p.x) + 22.0 * smoothstep(25.0, -55.0, p.z) + 26.0 * (billow - 0.5);
+    return smoothstep(top + 13.0, top - 9.0, p.y) * (0.14 + 2.4 * billow * billow);
 }
 
 fn misted(color: vec3<f32>, world: vec3<f32>, glows: bool, pixel: vec2<f32>) -> vec3<f32> {
@@ -188,19 +188,17 @@ fn lit(i: Varying, base: vec3<f32>) -> vec3<f32> {
     let from_flash = -stroke_way();
     if (m.kind.x > 0.5) {
         let n = normalize(i.normal);
-        let to_eye = normalize(g.eye.xyz - i.world);
         let moon = max(dot(n, g.moon.xyz), 0.0);
         let sky = 0.5 + 0.5 * n.y;
-        let shine = pow(max(dot(reflect(-g.moon.xyz, n), to_eye), 0.0), 24.0);
-        let edge = pow(1.0 - max(dot(n, to_eye), 0.0), 3.0);
-        return base * (vec3<f32>(0.17, 0.2, 0.27) * (0.45 + 0.75 * sky) + vec3<f32>(0.42, 0.5, 0.62) * moon)
-            + vec3<f32>(0.4, 0.5, 0.7) * (shine * 0.3 + edge * 0.1)
-            + (base + 0.12) * vec3<f32>(0.5, 0.58, 0.75) * flash * (0.35 + max(-dot(n, from_flash), 0.0) + edge);
+        return base * (vec3<f32>(0.17, 0.2, 0.27) * (0.45 + 0.65 * sky) + vec3<f32>(0.34, 0.4, 0.5) * moon)
+            + base * vec3<f32>(0.42, 0.48, 0.62) * flash * (0.25 + 0.7 * max(-dot(n, from_flash), 0.0));
     }
-    // Use smooth vertex normals where present so cylindrical towers shade smoothly instead of faceting,
-    // and compress baked vertex colours so old Gouraud highlights do not draw harsh light streaks on walls.
+    // Keep sharp 90-degree castle corners/battlements flat while smoothing curved tower cylinders.
     let n_flat = normalize(cross(dpdx(i.world), dpdy(i.world)));
-    let n = select(n_flat, normalize(i.normal + vec3<f32>(0.0, 1e-5, 0.0)), dot(i.normal, i.normal) > 0.01);
+    let n_raw = normalize(i.normal + vec3<f32>(0.0, 1e-5, 0.0));
+    let n_geo = select(-n_raw, n_raw, dot(n_raw, n_flat) >= 0.0);
+    let crease = smoothstep(0.68, 0.88, abs(dot(n_geo, n_flat)));
+    let n = select(n_flat, normalize(mix(n_flat, n_geo, crease)), dot(i.normal, i.normal) > 0.01);
     let face = select(-n, n, dot(n, g.eye.xyz - i.world) > 0.0);
     let to_eye = normalize(g.eye.xyz - i.world);
     let key = g.moon.xyz;
