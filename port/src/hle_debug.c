@@ -69,9 +69,7 @@ static unsigned g_widened;
  * visibility pass (sub_00049EB0) marks them all seen with the camera's whole view, as the broom's room list does on
  * the grounds, and the room draw (sub_00048F60) no longer skips an unmarked one (tools/patch_gen.py); their objects
  * are still culled one by one below */
-/* Respect the game's room/portal visibility so disconnected outdoor skyboxes (e.g. DiagonAlly's BLUESKY)
- * are not drawn behind underground dungeons; per-object edge culling still uses test_widened(). */
-int hpcos_AllRooms(void) { return 0; }
+int hpcos_AllRooms(void) { return app_DrawAll(); }
 
 /* the grounds' path warps (tools/patch_gen.py's fix in sub_000E6860, the grounds' script): standing in a warp zone
  * (type 0x52000166) or coming near a warp object (sub_000E6760) fades out and puts Harry at its destination, and the
