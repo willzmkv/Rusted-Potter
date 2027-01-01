@@ -514,8 +514,8 @@ pub fn fit_camera(
 
     let mut m = best_m?;
 
-    // Iteratively drop outlier draws and refit.
-    for thresh in [8.0, 4.0, 2.0, 1.5] {
+    // Iteratively drop outlier draws and refit; tighten below 1 px so moving NPCs/clothes cannot pull M off rigid world geometry.
+    for thresh in [8.0, 4.0, 2.0, 1.0, 0.4, 0.15] {
         let mut kept = 0usize;
         for (i, &(start, end)) in draw_ranges.iter().enumerate() {
             v_errs.clear();
@@ -530,7 +530,7 @@ pub fn fit_camera(
                 kept += 1;
             }
         }
-        if kept < 2 {
+        if kept < 4 {
             break;
         }
         if let Some(m_n) = fit_from_samples(&samples, &draw_ranges, &keep) {
