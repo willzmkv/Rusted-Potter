@@ -103,7 +103,7 @@ fn fs(i: Varying) -> @location(0) vec4<f32> {
         c += vec3<f32>(0.02, 0.027, 0.044) * wisps(i.at) * r.much.x * (1.0 - covered);
     }
     let uv = clamp(i.at * vec2<f32>(0.5, -0.5) + 0.5, vec2<f32>(0.0), vec2<f32>(1.0));
-    c += textureSampleLevel(bloom_tex, smp, uv, 0.0).rgb * 0.72;
+    c += textureSampleLevel(bloom_tex, smp, uv, 0.0).rgb * 0.62;
     // Filmic shoulder keeps glowing windows and lightning luminous without clipping to flat white.
     c = (c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14);
     c = clamp(c * 1.18, vec3<f32>(0.0), vec3<f32>(1.0));
@@ -111,33 +111,41 @@ fn fs(i: Varying) -> @location(0) vec4<f32> {
 }
 
 fn bloom_sample(uv: vec2<f32>) -> vec3<f32> {
-    let raw = textureSampleLevel(picture, smp, clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
+    // 2x2 box tap prevents tiny distant windows from aliasing into blocky squares in quarter-res bloom.
+    let px = 0.5 / vec2<f32>(textureDimensions(picture));
+    let raw = (textureSampleLevel(picture, smp, clamp(uv + vec2<f32>(-px.x, -px.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb
+             + textureSampleLevel(picture, smp, clamp(uv + vec2<f32>( px.x, -px.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb
+             + textureSampleLevel(picture, smp, clamp(uv + vec2<f32>(-px.x,  px.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb
+             + textureSampleLevel(picture, smp, clamp(uv + vec2<f32>( px.x,  px.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb) * 0.25;
     let lin = raw * raw;
     let peak = max(lin.r, max(lin.g, lin.b));
-    return lin * smoothstep(0.42, 0.85, peak);
+    return lin * smoothstep(0.40, 0.85, peak);
 }
 
 @fragment
 fn bloom_h(i: Varying) -> @location(0) vec4<f32> {
     let uv = i.at * vec2<f32>(0.5, -0.5) + 0.5;
-    let step = 1.0 / vec2<f32>(textureDimensions(picture)) * 3.5;
+    let step = 4.0 / vec2<f32>(textureDimensions(picture)) * 1.1;
     var sum = bloom_sample(uv) * 0.227;
-    sum += (bloom_sample(uv + vec2<f32>(step.x * 1.3, 0.0)) + bloom_sample(uv - vec2<f32>(step.x * 1.3, 0.0))) * 0.194;
-    sum += (bloom_sample(uv + vec2<f32>(step.x * 2.8, 0.0)) + bloom_sample(uv - vec2<f32>(step.x * 2.8, 0.0))) * 0.121;
-    sum += (bloom_sample(uv + vec2<f32>(step.x * 4.5, 0.0)) + bloom_sample(uv - vec2<f32>(step.x * 4.5, 0.0))) * 0.071;
+    sum += (bloom_sample(uv + vec2<f32>(step.x * 1.0, 0.0)) + bloom_sample(uv - vec2<f32>(step.x * 1.0, 0.0))) * 0.194;
+    sum += (bloom_sample(uv + vec2<f32>(step.x * 2.0, 0.0)) + bloom_sample(uv - vec2<f32>(step.x * 2.0, 0.0))) * 0.121;
+    sum += (bloom_sample(uv + vec2<f32>(step.x * 3.0, 0.0)) + bloom_sample(uv - vec2<f32>(step.x * 3.0, 0.0))) * 0.054;
+    sum += (bloom_sample(uv + vec2<f32>(step.x * 4.0, 0.0)) + bloom_sample(uv - vec2<f32>(step.x * 4.0, 0.0))) * 0.016;
     return vec4<f32>(sum, 1.0);
+}
+
+fn bloom_v_at(uv: vec2<f32>, oy: f32) -> vec3<f32> {
+    return textureSampleLevel(picture, smp, clamp(uv + vec2<f32>(0.0, oy), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
 }
 
 @fragment
 fn bloom_v(i: Varying) -> @location(0) vec4<f32> {
     let uv = i.at * vec2<f32>(0.5, -0.5) + 0.5;
-    let step = 1.0 / vec2<f32>(textureDimensions(picture)) * 1.6;
-    var sum = textureSampleLevel(picture, smp, clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb * 0.227;
-    sum += (textureSampleLevel(picture, smp, clamp(uv + vec2<f32>(0.0, step.y * 1.3), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb
-          + textureSampleLevel(picture, smp, clamp(uv - vec2<f32>(0.0, step.y * 1.3), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb) * 0.194;
-    sum += (textureSampleLevel(picture, smp, clamp(uv + vec2<f32>(0.0, step.y * 2.8), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb
-          + textureSampleLevel(picture, smp, clamp(uv - vec2<f32>(0.0, step.y * 2.8), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb) * 0.121;
-    sum += (textureSampleLevel(picture, smp, clamp(uv + vec2<f32>(0.0, step.y * 4.5), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb
-          + textureSampleLevel(picture, smp, clamp(uv - vec2<f32>(0.0, step.y * 4.5), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb) * 0.071;
+    let step = 1.0 / vec2<f32>(textureDimensions(picture)) * 1.1;
+    var sum = bloom_v_at(uv, 0.0) * 0.227;
+    sum += (bloom_v_at(uv, step.y * 1.0) + bloom_v_at(uv, -step.y * 1.0)) * 0.194;
+    sum += (bloom_v_at(uv, step.y * 2.0) + bloom_v_at(uv, -step.y * 2.0)) * 0.121;
+    sum += (bloom_v_at(uv, step.y * 3.0) + bloom_v_at(uv, -step.y * 3.0)) * 0.054;
+    sum += (bloom_v_at(uv, step.y * 4.0) + bloom_v_at(uv, -step.y * 4.0)) * 0.016;
     return vec4<f32>(sum, 1.0);
 }
