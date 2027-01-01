@@ -81,16 +81,18 @@ fn misted(color: vec3<f32>, world: vec3<f32>, glows: bool, pixel: vec2<f32>) -> 
         to = min(to, (MIST_TOP - g.eye.y) / dir.y);
     }
     var clear = 1.0;
-    // An even pattern, which the eye takes for smooth where chance would show as grain
-    let jitter = 0.25 + 0.5 * fract(52.9829189 * fract(dot(floor(pixel), vec2<f32>(0.06711056, 0.00583715))));
-    // Steps grow with the way: fine ahead of the camera, coarse at the hills
-    for (var i = 0; i < 28; i++) {
-        let a = f32(i) / 28.0;
-        let b = (f32(i) + 1.0) / 28.0;
-        let near_end = begin + (to - begin) * a * a;
-        let step = begin + (to - begin) * b * b - near_end;
-        let p = g.eye.xyz + dir * (near_end + step * jitter);
-        clear *= exp(-mist_at(p, t) * step * 0.021);
+    if (to > begin) {
+        // An even pattern, which the eye takes for smooth where chance would show as grain
+        let jitter = 0.25 + 0.5 * fract(52.9829189 * fract(dot(floor(pixel), vec2<f32>(0.06711056, 0.00583715))));
+        // Steps grow with the way: fine ahead of the camera, coarse at the hills
+        for (var i = 0; i < 28; i++) {
+            let a = f32(i) / 28.0;
+            let b = (f32(i) + 1.0) / 28.0;
+            let near_end = begin + (to - begin) * a * a;
+            let step = begin + (to - begin) * b * b - near_end;
+            let p = g.eye.xyz + dir * (near_end + step * jitter);
+            clear *= exp(-mist_at(p, t) * step * 0.021);
+        }
     }
     let air = night(vec3<f32>(dir.x, max(dir.y, 0.02), dir.z));
     let open = exp(-far * 0.0011);
@@ -117,8 +119,8 @@ fn misted(color: vec3<f32>, world: vec3<f32>, glows: bool, pixel: vec2<f32>) -> 
 // Deeper darks, brighter lights and fuller colour, for the whole picture alike.
 fn graded(c: vec3<f32>) -> vec3<f32> {
     let grey = max(dot(c, vec3<f32>(0.3, 0.55, 0.15)), 0.0001);
-    let full = max(mix(vec3<f32>(grey), c, 1.45), vec3<f32>(0.0));
-    return full * clamp(pow(grey / 0.13, 0.5), 0.45, 1.75);
+    let full = max(mix(vec3<f32>(grey), c, 1.35), vec3<f32>(0.0));
+    return full * clamp(pow(grey / 0.13, 0.5), 0.52, 1.5);
 }
 
 struct Varying {
@@ -160,19 +162,23 @@ fn lit(i: Varying, base: vec3<f32>) -> vec3<f32> {
             + vec3<f32>(0.4, 0.5, 0.7) * (shine * 0.3 + edge * 0.1)
             + (base + 0.12) * vec3<f32>(0.5, 0.58, 0.75) * flash * (0.35 + max(-dot(n, from_flash), 0.0) + edge);
     }
-    // The light painted on is kept for its hollows; which side is lit comes from the moon behind the clouds
-    let n = normalize(cross(dpdx(i.world), dpdy(i.world)));
+    // Use smooth vertex normals where present so cylindrical towers shade smoothly instead of faceting,
+    // and compress baked vertex colours so old Gouraud highlights do not draw harsh light streaks on walls.
+    let n_flat = normalize(cross(dpdx(i.world), dpdy(i.world)));
+    let n = select(n_flat, normalize(i.normal + vec3<f32>(0.0, 1e-5, 0.0)), dot(i.normal, i.normal) > 0.01);
     let face = select(-n, n, dot(n, g.eye.xyz - i.world) > 0.0);
     // On a wall with windows the torch's colour goes to the panes (`panes`), and its stone keeps only a trace of it
-    let torch = smoothstep(0.02, 0.2, i.color.r - i.color.b) * select(0.8, 0.07, windowed(i));
-    let light = mix(i.color.rgb, vec3<f32>(min(i.color.r, i.color.b)), select(0.0, 1.0, windowed(i))) * 2.0;
-    let painted = base * light / (0.55 + 0.6 * light);
+    let torch = smoothstep(0.08, 0.34, i.color.r - i.color.b) * select(0.32, 0.04, windowed(i));
+    let raw_col = mix(i.color.rgb, vec3<f32>(min(i.color.r, i.color.b)), select(0.0, 1.0, windowed(i)));
+    let light = mix(vec3<f32>(0.42), raw_col, 0.45) * 1.9;
+    let painted = base * light / (0.62 + 0.58 * light);
     let grey = dot(painted, vec3<f32>(0.3, 0.55, 0.15));
-    let side = 0.16 + 0.62 * max(dot(face, normalize(vec3<f32>(-0.45, 0.5, -0.74))), 0.0) + 0.16 * max(face.y, 0.0);
-    let stone = mix(vec3<f32>(grey), painted, 0.45) * vec3<f32>(1.05, 1.15, 1.45) * side;
-    let struck = mix(vec3<f32>(grey), painted, 0.3) * vec3<f32>(1.1, 1.3, 1.8) * flash * (0.12 + 0.9 * max(-dot(face, from_flash), 0.0));
+    let wrap = max((dot(face, normalize(vec3<f32>(-0.45, 0.5, -0.74))) + 0.35) / 1.35, 0.0);
+    let side = 0.24 + 0.44 * wrap + 0.14 * max(face.y, 0.0);
+    let stone = mix(vec3<f32>(grey), painted, 0.48) * vec3<f32>(1.05, 1.15, 1.42) * side;
+    let struck = mix(vec3<f32>(grey), painted, 0.3) * vec3<f32>(1.1, 1.3, 1.8) * flash * (0.14 + 0.75 * max(-dot(face, from_flash), 0.0));
     // Where a torch was painted, its own colour
-    return mix(stone, painted * vec3<f32>(1.25, 0.8, 0.42), torch) + struck;
+    return mix(stone, painted * vec3<f32>(1.15, 0.78, 0.46), torch) + struck;
 }
 
 // The glass in a wall's picture, which is blue where the stone is yellow: in some rooms there is light.
@@ -183,7 +189,7 @@ fn panes(i: Varying, t: vec3<f32>) -> vec3<f32> {
     let torch = smoothstep(0.02, 0.2, i.color.r - i.color.b);
     let room = max(hash(window * 1.37 + floor(i.world.xz / 48.0) * 5.1 + 3.0), torch * 0.95);
     let flicker = 0.93 + 0.07 * noise(vec2<f32>(g.eye.w * 1.7, room * 91.0));
-    return vec3<f32>(1.0, 0.6, 0.2) * glass * step(0.5, room) * (0.45 + 0.9 * room) * flicker * (0.45 + 0.9 * dot(t, vec3<f32>(0.33)));
+    return vec3<f32>(1.0, 0.6, 0.2) * glass * smoothstep(0.47, 0.53, room) * (0.45 + 0.9 * room) * flicker * (0.45 + 0.9 * dot(t, vec3<f32>(0.33)));
 }
 
 @fragment

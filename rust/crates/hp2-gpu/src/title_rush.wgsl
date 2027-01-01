@@ -65,7 +65,7 @@ fn fs(i: Varying) -> @location(0) vec4<f32> {
 
     // Beside the car its smear reaches here from the nearest part of it on the way
     var nearest = here.a;
-    if (!is_car(nearest)) {
+    if (!is_car(nearest) && r.car.w > 0.0) {
         let guess = way(i.at, r.car.w);
         for (var k = 0; k < STEPS; k++) {
             nearest = min(nearest, seen(i.at + guess * ((f32(k) + 0.5 + jitter) / f32(STEPS) - 0.5)).a);
@@ -74,7 +74,7 @@ fn fs(i: Varying) -> @location(0) vec4<f32> {
 
     var behind = vec4<f32>(0.0);
     let streaming = r.view.xy + (i.at - r.view.zw) * 0.09 * r.much.x;
-    if (dot(streaming, streaming) > 1e-7) {
+    if (dot(streaming, streaming) > 1e-6) {
         for (var k = 0; k < STEPS; k++) {
             let s = seen(i.at - streaming * ((f32(k) + 0.5 + jitter) / f32(STEPS) - 0.5));
             behind += vec4<f32>(s.rgb, 1.0) * select(1.0, 0.0, is_car(s.a));

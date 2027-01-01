@@ -201,7 +201,7 @@ pub struct TitleScene {
 
 /// What a level keeps for the game and not for the eye, and what only its own code can place or move.
 fn unseen(name: &str) -> bool {
-    ["COLLISION", "ENVIRO", "STONEMARKER", "LENSFLARE", "EFX_LEAF", "EFX_SMOKE", "EFX_FLAME", "EFX_EMBER", "NIGHTSKY", "WWA_MOON"]
+    ["COLLISION", "ENVIRO", "STONEMARKER", "LENSFLARE", "EFX_LEAF", "EFX_SMOKE", "EFX_FLAME", "EFX_EMBER", "NIGHTSKY", "WWA_MOON", "LOWPOLYWESTSIDE"]
         .iter()
         .any(|n| name.contains(n))
 }
@@ -602,11 +602,14 @@ impl TitleScene {
             ..Default::default()
         });
         pass.set_bind_group(0, &self.globals_group, &[]);
-        pass.set_bind_group(1, &self.grounds.model_group, &[]);
-        pass.set_bind_group(2, &self.grounds.textures[0], &[]);
-        pass.set_pipeline(&self.sky);
-        pass.draw(0..3, 0..1);
         for (ink, pipeline) in [(Ink::Solid, &self.solid), (Ink::Blend, &self.blend), (Ink::Glow, &self.glow)] {
+            // Draw the sky after opaque geometry so early-Z skips clouds/mist behind the castle and hills.
+            if ink == Ink::Blend {
+                pass.set_bind_group(1, &self.grounds.model_group, &[]);
+                pass.set_bind_group(2, &self.grounds.textures[0], &[]);
+                pass.set_pipeline(&self.sky);
+                pass.draw(0..3, 0..1);
+            }
             pass.set_pipeline(pipeline);
             for set in [&self.grounds, &self.car] {
                 pass.set_bind_group(1, &set.model_group, &[]);
