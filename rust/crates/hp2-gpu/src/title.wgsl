@@ -96,7 +96,19 @@ fn misted(color: vec3<f32>, world: vec3<f32>, glows: bool, pixel: vec2<f32>) -> 
     let open = exp(-far * 0.0011);
     // Light is only dimmed on its way
     if (glows) { return color * open * clear; }
-    let hazed = mix(air, color, open);
+    var hazed = mix(air, color, open);
+    // Push the hills behind Hogwarts (far > 355) back with cool aerial perspective so the castle pops forward
+    // and the sharp cliff/pine seams on the far mountain models soften into the valley haze.
+    let beyond = smoothstep(340.0, 560.0, far);
+    if (beyond > 0.001) {
+        let low_band = 1.0 - smoothstep(55.0, 185.0, world.y);
+        let depth_air = mix(vec3<f32>(0.095, 0.125, 0.205), vec3<f32>(0.036, 0.052, 0.105), smoothstep(0.02, 0.38, dir.y))
+            + vec3<f32>(0.04, 0.05, 0.08) * pow(max(dot(dir, g.moon.xyz), 0.0), 3.0)
+            + vec3<f32>(0.09, 0.11, 0.16) * g.right.w;
+        let lum = dot(hazed, vec3<f32>(0.3, 0.55, 0.15));
+        let distant = mix(hazed, vec3<f32>(lum), beyond * 0.6);
+        hazed = mix(distant, depth_air, clamp(beyond * (0.5 + 0.36 * low_band), 0.0, 0.84));
+    }
     let bank = vec3<f32>(0.18, 0.215, 0.3) * (0.75 + 0.5 * pow(max(dot(dir, g.moon.xyz), 0.0), 2.0))
         + vec3<f32>(0.12, 0.14, 0.19) * g.right.w;
     return mix(bank, hazed, clear);
