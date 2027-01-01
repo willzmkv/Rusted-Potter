@@ -1830,9 +1830,20 @@ pub struct Nv2aBackend {
     spike_prev: (u64, u32, u32, Vec<u8>),
     spike_cur: (u64, u32, u32, Vec<u8>),
     spike_dumps: u32,
+    dark_rts: HashSet<u32>,
     pub output_view: wgpu::TextureView,
     output_tex: wgpu::Texture,
     readback_buf: wgpu::Buffer,
+}
+
+/// True for a bright daytime blue skybox drawn behind a dark indoor room (e.g. `B_Burkes.geo`'s `PIEBLUESKY`),
+/// which otherwise lights up mesh seams in bright cyan-blue instead of the room's dark clear color.
+fn is_day_sky_in_dark_room(rt_dark: bool, fogc: [f32; 4], look0: [f32; 4], verts: &[Nv2aGpuVertex]) -> bool {
+    rt_dark
+        && fogc[0].max(fogc[1]).max(fogc[2]) < 0.12
+        && look0[2] > look0[0] + 0.12
+        && look0[2] > 0.35
+        && verts.iter().any(|v| v.pos[3].abs() > 100_000.0)
 }
 
 /// Whether a batch lays texture stage `t` out over and over, like a floor or a wall: a good part of its triangles run
@@ -2197,6 +2208,7 @@ impl Nv2aBackend {
             spike_prev: (0, 0, 0, Vec::new()),
             spike_cur: (0, 0, 0, Vec::new()),
             spike_dumps: 0,
+            dark_rts: HashSet::new(),
             output_view,
             output_tex,
             readback_buf,
@@ -3064,6 +3076,13 @@ impl Nv2aBackend {
         let z_clear = if self.rev_z { 1.0 - z_clear_lin } else { z_clear_lin };
         let s_clear = zstencil & 0xFF;
         let col = unpack_clear(color, st.bpp);
+        if clear_color {
+            if col[0].max(col[1]).max(col[2]) < 0.12 {
+                self.dark_rts.insert(st.color_base);
+            } else {
+                self.dark_rts.remove(&st.color_base);
+            }
+        }
         self.cur_chunk.cmds.push(BatchCmd::Clear {
             rt_base: st.color_base,
             zbase,
@@ -3182,6 +3201,12 @@ impl Nv2aBackend {
                     cb.ctl[1] |= 1;
                 }
             }
+        }
+        // Skip misplaced daytime skybox cubes behind dark indoor levels so mesh seams blend into the dark clear.
+        if st.depth_test != 0
+            && is_day_sky_in_dark_room(self.dark_rts.contains(&st.color_base), cb.fogc, cb.look[0], verts)
+        {
+            return;
         }
         for i in 0..4 {
             let _ = self.get_sampler(&st.tex[i]);
@@ -3595,6 +3620,19 @@ mod tests {
             tex: [Nv2aTexture::default(); 4],
             mesh: 0,
         }
+    }
+
+    #[test]
+    fn dark_room_skips_only_distant_daytime_skybox() {
+        let v = |w: f32| Nv2aGpuVertex { pos: [0.0, 0.0, 0.0, w], d0: [0.5; 4], d1: [0.0; 4], tex: [[0.0; 4]; 4], fog: 1.0 };
+        let dark = [0.05, 0.05, 0.06, 0.0];
+        let day_sky = [0.35, 0.55, 0.85, 0.0];
+        let night_sky = [0.05, 0.08, 0.18, 0.0];
+        assert!(is_day_sky_in_dark_room(true, dark, day_sky, &[v(360_000.0)]));
+        assert!(!is_day_sky_in_dark_room(false, dark, day_sky, &[v(360_000.0)]));
+        assert!(!is_day_sky_in_dark_room(true, [0.4, 0.5, 0.7, 0.0], day_sky, &[v(360_000.0)]));
+        assert!(!is_day_sky_in_dark_room(true, dark, night_sky, &[v(360_000.0)]));
+        assert!(!is_day_sky_in_dark_room(true, dark, day_sky, &[v(40_000.0)]));
     }
 
     #[test]

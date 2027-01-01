@@ -41,6 +41,7 @@ static struct { uint32_t fr; unsigned tests, culled; } g_frs[8];
 #define CAMERA_FRUSTUM 0x50C1D4u
 
 extern int hpcos_Widescreen(void); /* renderer/xdk/hle_d3d8.cpp: booted in 16:9 */
+extern float hp2_aspect(void);
 extern uint32_t hpcos_FovPercent(void); /* renderer/app/app.cpp: the field of view slider, 80 to 130 */
 extern int hpcos_InGameView(void);       /* hle_video.c: the game itself is up (not the inventory) */
 
@@ -68,7 +69,9 @@ static unsigned g_widened;
  * visibility pass (sub_00049EB0) marks them all seen with the camera's whole view, as the broom's room list does on
  * the grounds, and the room draw (sub_00048F60) no longer skips an unmarked one (tools/patch_gen.py); their objects
  * are still culled one by one below */
-int hpcos_AllRooms(void) { return app_DrawAll(); }
+/* Respect the game's room/portal visibility so disconnected outdoor skyboxes (e.g. DiagonAlly's BLUESKY)
+ * are not drawn behind underground dungeons; per-object edge culling still uses test_widened(). */
+int hpcos_AllRooms(void) { return 0; }
 
 /* the grounds' path warps (tools/patch_gen.py's fix in sub_000E6860, the grounds' script): standing in a warp zone
  * (type 0x52000166) or coming near a warp object (sub_000E6760) fades out and puts Harry at its destination, and the
@@ -90,7 +93,7 @@ static void test_widened(void)
     /* the picture as the field of view slider widens it (hle_shots.c), so objects at its sides are drawn */
     uint32_t pct = hpcos_InGameView() ? hpcos_FovPercent() : 100u;
     if (pct > 100) v = atanf(tanf(v) * (float)pct / 100.0f);
-    float h = fmaxf(fmaxf(fabsf(s[0]), fabsf(s[1])), atanf(tanf(v) * (hpcos_Widescreen() ? 16.0f / 9.0f : 4.0f / 3.0f)));
+    float h = fmaxf(fmaxf(fabsf(s[0]), fabsf(s[1])), atanf(tanf(v) * (hpcos_Widescreen() ? hp2_aspect() : 4.0f / 3.0f)));
     h = fminf(h + m, 1.4f), v = fminf(v + m, 1.4f);
     MEMF(f) = -h, MEMF(f + 4) = h, MEMF(f + 8) = v, MEMF(f + 0xC) = -v;
     g_ecx = f;
