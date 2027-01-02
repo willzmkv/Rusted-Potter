@@ -68,10 +68,8 @@ fn fs(i: Varying) -> @location(0) vec4<f32> {
     var nearest = here.a;
     if (!is_car(nearest) && r.car.w > 0.0) {
         let guess = way(i.at, r.car.w);
-        if (dot(guess, guess) > 1e-6) {
-            for (var k = 0; k < STEPS; k++) {
-                nearest = min(nearest, seen(i.at + guess * ((f32(k) + 0.5 + jitter) / f32(STEPS) - 0.5)).a);
-            }
+        for (var k = 0; k < STEPS; k++) {
+            nearest = min(nearest, seen(i.at + guess * ((f32(k) + 0.5 + jitter) / f32(STEPS) - 0.5)).a);
         }
     }
 
@@ -89,18 +87,14 @@ fn fs(i: Varying) -> @location(0) vec4<f32> {
     var car = vec4<f32>(0.0);
     if (is_car(nearest)) {
         let along = way(i.at, 8.0 * nearest / (1.0 - nearest));
-        if (dot(along, along) > 1e-6) {
-            for (var k = 0; k < STEPS; k++) {
-                let s = seen(i.at - along * ((f32(k) + 0.5 + jitter) / f32(STEPS) - 0.5));
-                if (is_car(s.a)) {
-                    car += vec4<f32>(s.rgb, 1.0);
-                } else if (is_car(here.a)) {
-                    // What the car lets through at its edge
-                    behind += vec4<f32>(s.rgb, 1.0);
-                }
+        for (var k = 0; k < STEPS; k++) {
+            let s = seen(i.at - along * ((f32(k) + 0.5 + jitter) / f32(STEPS) - 0.5));
+            if (is_car(s.a)) {
+                car += vec4<f32>(s.rgb, 1.0);
+            } else if (is_car(here.a)) {
+                // What the car lets through at its edge
+                behind += vec4<f32>(s.rgb, 1.0);
             }
-        } else if (is_car(here.a)) {
-            car = vec4<f32>(here.rgb, 1.0);
         }
     }
     let covered = select(car.a / f32(STEPS), 1.0, behind.a == 0.0);

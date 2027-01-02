@@ -1332,8 +1332,6 @@ impl ApplicationHandler for App {
                     let cfg_path = &self.config_path;
                     let settings = &mut self.settings;
                     let snapshot = settings.clone();
-                    #[cfg(feature = "link-xboxrecomp")]
-                    renderer.set_covered(overlay.over_title());
                     let result = renderer.render_frame_src(&snapshot, use_nv2a, |dev, q, enc, view, _fmt, w, h| {
                         #[cfg(feature = "link-xboxrecomp")]
                         let mut heard = (hp2_audio::scene::Heard::default(), 0.0, None);
