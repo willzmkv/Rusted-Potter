@@ -1388,11 +1388,9 @@ impl ApplicationHandler for App {
                             log::warn!("[GPU] surface error (other); skipping frame");
                         }
                     }
-                    // Never above 144 pictures a second, nor above what the screen shows. Vertical sync waits by itself up
-                    // to there, and a sleep beside it would miss every other turn of the screen
-                    let screen = window.current_monitor().and_then(|m| m.refresh_rate_millihertz()).unwrap_or(self.settings.frame_rate * 1000);
-                    if !renderer.waits_for_screen() || screen > 145_000 {
-                        let period = Duration::from_secs_f64(1000.0 / screen.clamp(60_000, 144_000) as f64);
+                    // Follow the configured frame rate, letting AutoVsync pace when it already matches or caps the rate.
+                    let screen = window.current_monitor().and_then(|m| m.refresh_rate_millihertz());
+                    if let Some(period) = menu_frame_period(self.settings.frame_rate, screen, renderer.waits_for_screen()) {
                         // From the last turn's time, not from now: a turn that came late is made up for by the next
                         let done = Instant::now();
                         self.next_turn = (self.next_turn + period).clamp(done.checked_sub(period).unwrap_or(done), done + period);
@@ -1554,10 +1552,28 @@ fn main() {
     ran.expect("run event loop");
 }
 
+fn menu_frame_period(frame_rate: u32, screen_mhz: Option<u32>, waits_for_screen: bool) -> Option<Duration> {
+    let wanted = frame_rate.clamp(1, 240);
+    let sleep = !waits_for_screen || screen_mhz.is_some_and(|hz| wanted * 1000 + 1_000 < hz);
+    sleep.then(|| Duration::from_secs_f64(1.0 / wanted as f64))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use hp2_ffi::{analog, buttons, XboxGamepad};
+
+    #[test]
+    fn menu_frame_period_follows_requested_rate() {
+        assert_eq!(menu_frame_period(30, Some(144_000), false).unwrap(), Duration::from_secs_f64(1.0 / 30.0));
+        assert_eq!(menu_frame_period(60, Some(144_000), false).unwrap(), Duration::from_secs_f64(1.0 / 60.0));
+        assert_eq!(menu_frame_period(75, Some(144_000), false).unwrap(), Duration::from_secs_f64(1.0 / 75.0));
+        assert_eq!(menu_frame_period(100, Some(144_000), false).unwrap(), Duration::from_secs_f64(1.0 / 100.0));
+        assert_eq!(menu_frame_period(144, Some(165_000), false).unwrap(), Duration::from_secs_f64(1.0 / 144.0));
+        assert_eq!(menu_frame_period(60, Some(144_000), true), Some(Duration::from_secs_f64(1.0 / 60.0)));
+        assert_eq!(menu_frame_period(60, Some(60_000), true), None);
+        assert_eq!(menu_frame_period(100, Some(60_000), true), None);
+    }
 
     #[test]
     fn a_held_direction_repeats_and_a_button_does_not() {
