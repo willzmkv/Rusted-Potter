@@ -910,6 +910,7 @@ impl ApplicationHandler for App {
             hp2_ui::redraw_ahead(restore());
             nv.set_redraw(hp2_ui::redraw);
             nv.set_stochastic(self.settings.stochastic_tiling, self.settings.stochastic_strength);
+            nv.set_ao(self.settings.ao_mode, self.settings.ao_strength);
             // SAFETY: guest memory layout is initialized before the event loop starts.
             nv.set_guest_mem_offset(unsafe { hp2_ffi::g_xbox_mem_offset } as usize);
             let (rw, rh) = nv.resolution();
@@ -1183,6 +1184,7 @@ impl ApplicationHandler for App {
                                 nv.set_frame_rate(self.settings.frame_rate);
                                 nv.set_msaa(self.settings.msaa);
                                 nv.set_stochastic(self.settings.stochastic_tiling, self.settings.stochastic_strength);
+                                nv.set_ao(self.settings.ao_mode, self.settings.ao_strength);
                             }
                         }
                     }
@@ -1438,6 +1440,7 @@ fn main() {
                         hp2_ui::redraw_ahead(restore());
                         nv.set_redraw(hp2_ui::redraw);
                         nv.set_stochastic(settings.stochastic_tiling, settings.stochastic_strength);
+                        nv.set_ao(settings.ao_mode, settings.ao_strength);
                         // SAFETY: guest memory layout is initialized above.
                         nv.set_guest_mem_offset(unsafe { hp2_ffi::g_xbox_mem_offset } as usize);
                         drawer::start(nv);

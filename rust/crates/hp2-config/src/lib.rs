@@ -109,6 +109,16 @@ pub enum UpscalerMode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
+pub enum AoMode {
+    #[default]
+    Off,
+    Ssao,
+    Hbao,
+    HbaoPlus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
 pub enum ColorBlindMode {
     #[default]
     Off,
@@ -207,6 +217,8 @@ pub struct Settings {
     pub internal_scale: u32,
     pub stochastic_tiling: bool,
     pub stochastic_strength: u32,
+    pub ao_mode: AoMode,
+    pub ao_strength: u32,
     pub controller: bool,
     pub background_pad: bool,
     pub intro_skip: bool,
@@ -272,6 +284,8 @@ impl Default for Settings {
             internal_scale: 2,
             stochastic_tiling: false,
             stochastic_strength: 65,
+            ao_mode: AoMode::Off,
+            ao_strength: 100,
             controller: true,
             background_pad: true,
             intro_skip: true,
@@ -441,6 +455,15 @@ impl Settings {
         if let Some(v) = get("RECOMP_STOCHASTIC") {
             self.stochastic_tiling = v != "0" && !v.eq_ignore_ascii_case("false");
         }
+        if let Some(v) = get("RECOMP_AO") {
+            match v.to_ascii_lowercase().as_str() {
+                "off" | "0" => self.ao_mode = AoMode::Off,
+                "ssao" | "1" => self.ao_mode = AoMode::Ssao,
+                "hbao" | "2" => self.ao_mode = AoMode::Hbao,
+                "hbao+" | "hbaoplus" | "3" => self.ao_mode = AoMode::HbaoPlus,
+                _ => {}
+            }
+        }
         if let Some(v) = get("RECOMP_VSYNC") {
             self.vsync = v != "0" && !v.eq_ignore_ascii_case("false");
         }
@@ -510,6 +533,7 @@ impl Settings {
             self.aa_mode = AaMode::Smaa;
         }
         self.stochastic_strength = self.stochastic_strength.min(100);
+        self.ao_strength = self.ao_strength.min(100);
         self.mouse_sensitivity = self.mouse_sensitivity.clamp(1, 100);
         self.deadzone_left = self.deadzone_left.min(90);
         self.deadzone_right = self.deadzone_right.min(90);
@@ -630,6 +654,12 @@ mod tests {
         assert_eq!(s.aa_mode, AaMode::Fxaa);
         assert_eq!(s.upscaler, UpscalerMode::Fsr1);
         assert!(s.stochastic_tiling);
+        assert_eq!(s.ao_mode, AoMode::Off);
+        s.apply_env_overrides(|k| (k == "RECOMP_AO").then(|| "hbao+".into()));
+        assert_eq!(s.ao_mode, AoMode::HbaoPlus);
+        s.ao_strength = 250;
+        s.clamp();
+        assert_eq!(s.ao_strength, 100);
         for (raw, want) in [(0, 30), (30, 30), (44, 30), (46, 60), (67, 60), (70, 75), (90, 100), (115, 120), (133, 144), (240, 144)] {
             s.frame_rate = raw;
             s.clamp();

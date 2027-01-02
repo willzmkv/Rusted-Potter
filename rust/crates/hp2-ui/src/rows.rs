@@ -2,7 +2,7 @@
 
 use crate::{key_bind_label, tr, RES_PRESETS};
 use hp2_config::{
-    AaMode, AspectMode, ColorBlindMode, DisplayMode, GameText, MoveMode, Page, Settings, UiLanguage, UiScale, CAST_BIND,
+    AaMode, AoMode, AspectMode, ColorBlindMode, DisplayMode, GameText, MoveMode, Page, Settings, UiLanguage, UiScale, CAST_BIND,
     UpscalerMode, PAD_INPUT_NAMES,
 };
 use hp2_input::vk_name;
@@ -299,6 +299,31 @@ pub fn build(page: Page, s: &Settings, height: u32, status: &str, config: &str) 
                 "%",
                 |s, v| s.sharpen = v,
             );
+            p.choice(
+                ("Ambient occlusion", "Oclusão de ambiente"),
+                (
+                    "Adds soft contact shadows in corners and creases. Requires MSAA off.",
+                    "Adiciona sombras suaves de contato nos cantos e frestas. Requer MSAA desligado.",
+                ),
+                s.ao_mode,
+                vec![
+                    (AoMode::Off, t("Off", "Desligado")),
+                    (AoMode::Ssao, "SSAO".into()),
+                    (AoMode::Hbao, "HBAO".into()),
+                    (AoMode::HbaoPlus, "HBAO+".into()),
+                ],
+                |s, v| s.ao_mode = v,
+            );
+            if s.ao_mode != AoMode::Off {
+                p.slider(
+                    ("AO strength", "Intensidade da oclusão"),
+                    ("How strong the corner shadows are.", "O quanto as sombras de canto escurecem."),
+                    s.ao_strength,
+                    (10, 100, 5),
+                    "%",
+                    |s, v| s.ao_strength = v,
+                );
+            }
             p.toggle(
                 ("Natural textures", "Texturas naturais"),
                 ("Breaks up the repeating pattern on ground and stone.", "Quebra o padrão repetido no chão e nas pedras."),

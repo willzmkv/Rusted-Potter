@@ -1,7 +1,9 @@
 //! Hardware-accelerated NV2A renderer backed by `wgpu` (Vulkan on Linux).
 //! Mirrors `src/kernel/nv2a_gpu.h` and `src/kernel/nv2a_gpu_d3d11.c`.
 
+use crate::ao::{AoPipelines, AoSettings, AoTargets};
 use bytemuck::{Pod, Zeroable};
+use hp2_config::AoMode;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering::{Acquire, Relaxed, SeqCst}};
 use std::sync::{Arc, Condvar, Mutex};
@@ -639,6 +641,7 @@ struct TweenStep {
 struct TickSlot {
     pos_buf: wgpu::Buffer,
     belt: wgpu::util::StagingBelt,
+    ao: AoTargets,
 }
 
 impl TickSlot {
@@ -653,6 +656,7 @@ impl TickSlot {
         Self {
             pos_buf,
             belt: wgpu::util::StagingBelt::new(2 * 1024 * 1024),
+            ao: AoTargets::default(),
         }
     }
 
@@ -672,7 +676,7 @@ impl TickSlot {
 #[derive(Default)]
 struct TweenTargets {
     priv_color: Option<(u32, u32, u32, CachedRt)>,
-    priv_depth: Option<(u32, u32, u32, wgpu::Texture, wgpu::TextureView)>,
+    priv_depth: Option<(u32, u32, u32, wgpu::Texture, wgpu::TextureView, Option<wgpu::TextureView>)>,
     ring: Vec<(wgpu::Texture, wgpu::TextureView)>,
     ring_size: (u32, u32),
     ring_next: usize,
@@ -714,7 +718,7 @@ impl TweenTargets {
         msaa: u32,
         rt_w: u32,
         rt_h: u32,
-    ) -> (u32, u32, CachedRt, wgpu::TextureView) {
+    ) -> (u32, u32, CachedRt, wgpu::TextureView, Option<wgpu::TextureView>) {
         let tw = scale_px(gw, rt_h);
         let th = scale_px(gh, rt_h);
         if !matches!(self.priv_color, Some((pw, ph, pm, _)) if pw == gw && ph == gh && pm == msaa) {
@@ -749,7 +753,12 @@ impl TweenTargets {
             };
             self.priv_color = Some((gw, gh, msaa, CachedRt { view_id: 0, gw, gh, tex, view, _msaa_tex: msaa_tex, msaa_view }));
         }
-        if !matches!(self.priv_depth, Some((dw, dh, dm, _, _)) if dw == tw && dh == th && dm == msaa) {
+        if !matches!(self.priv_depth, Some((dw, dh, dm, _, _, _)) if dw == tw && dh == th && dm == msaa) {
+            let usage = if msaa == 1 {
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING
+            } else {
+                wgpu::TextureUsages::RENDER_ATTACHMENT
+            };
             let tex = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("hp2-nv2a-tween-depth"),
                 size: wgpu::Extent3d { width: tw, height: th, depth_or_array_layers: 1 },
@@ -757,14 +766,21 @@ impl TweenTargets {
                 sample_count: msaa,
                 dimension: wgpu::TextureDimension::D2,
                 format: depth_fmt,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                usage,
                 view_formats: &[],
             });
             let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-            self.priv_depth = Some((tw, th, msaa, tex, view));
+            let depth_only = (msaa == 1).then(|| {
+                tex.create_view(&wgpu::TextureViewDescriptor {
+                    aspect: wgpu::TextureAspect::DepthOnly,
+                    ..Default::default()
+                })
+            });
+            self.priv_depth = Some((tw, th, msaa, tex, view, depth_only));
         }
         self.ensure_ring(device, rt_w, rt_h);
-        (tw, th, self.priv_color.as_ref().unwrap().3.clone(), self.priv_depth.as_ref().unwrap().4.clone())
+        let d = self.priv_depth.as_ref().unwrap();
+        (tw, th, self.priv_color.as_ref().unwrap().3.clone(), d.4.clone(), d.5.clone())
     }
 }
 
@@ -772,6 +788,9 @@ struct TweenWorker {
     device: Arc<wgpu::Device>,
     queue: Arc<wgpu::Queue>,
     depth_fmt: wgpu::TextureFormat,
+    rev_z: bool,
+    ao_pipes: Arc<AoPipelines>,
+    ao_cfg: Arc<AtomicU64>,
     tween_queue: TweenQueue,
     shared: Arc<TweenShared>,
     epoch: std::time::Instant,
@@ -995,7 +1014,7 @@ impl TweenWorker {
                     self.prev.clear();
                     return;
                 } else {
-                    let (tw, th, priv_color, priv_depth) =
+                    let (tw, th, priv_color, priv_depth, priv_depth_only) =
                         self.targets.ensure(&self.device, self.depth_fmt, rt_gw, rt_gh, step.msaa, step.rt_w, step.rt_h);
                     let cw = tw.min(step.rt_w);
                     let ch = th.min(step.rt_h);
@@ -1057,8 +1076,13 @@ impl TweenWorker {
 
                     let ctx = TickCtx {
                         device: &self.device,
+                        queue: &self.queue,
+                        rev_z: self.rev_z,
+                        ao_pipes: &self.ao_pipes,
+                        ao_cfg: unpack_ao(self.ao_cfg.load(Relaxed)),
                         priv_color: &priv_color,
                         priv_depth: &priv_depth,
+                        priv_depth_only: priv_depth_only.as_ref(),
                         cw,
                         ch,
                         chunks: &chunks,
@@ -1142,8 +1166,13 @@ impl TweenWorker {
 
 struct TickCtx<'a> {
     device: &'a wgpu::Device,
+    queue: &'a wgpu::Queue,
+    rev_z: bool,
+    ao_pipes: &'a AoPipelines,
+    ao_cfg: AoSettings,
     priv_color: &'a CachedRt,
     priv_depth: &'a wgpu::TextureView,
+    priv_depth_only: Option<&'a wgpu::TextureView>,
     cw: u32,
     ch: u32,
     chunks: &'a [FrameChunk],
@@ -1308,6 +1337,23 @@ fn encode_tick(ctx: &TickCtx<'_>, slot: &mut TickSlot, blend_t: f32, ring_tex: &
         }
     }
 
+    if ctx.ao_cfg.mode != AoMode::Off {
+        if let Some(dview) = ctx.priv_depth_only {
+            slot.ao.encode(
+                ctx.device,
+                ctx.queue,
+                ctx.ao_pipes,
+                &mut pass_enc,
+                &ctx.priv_color.view,
+                dview,
+                ctx.cw,
+                ctx.ch,
+                ctx.rev_z,
+                ctx.ao_cfg,
+            );
+        }
+    }
+
     let mut copy_enc = ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
         label: Some("hp2-nv2a-tween-blit"),
     });
@@ -1344,6 +1390,9 @@ impl TweenState {
         device: Arc<wgpu::Device>,
         queue: Arc<wgpu::Queue>,
         depth_fmt: wgpu::TextureFormat,
+        rev_z: bool,
+        ao_pipes: Arc<AoPipelines>,
+        ao_cfg: Arc<AtomicU64>,
         tween_queue: TweenQueue,
         shared: Arc<TweenShared>,
         initial_pipes: Vec<(PipeKey, wgpu::RenderPipeline)>,
@@ -1360,6 +1409,9 @@ impl TweenState {
             device,
             queue,
             depth_fmt,
+            rev_z,
+            ao_pipes,
+            ao_cfg,
             tween_queue,
             shared,
             epoch: std::time::Instant::now(),
@@ -1429,17 +1481,50 @@ impl TweenState {
     }
 }
 
+fn pack_ao(mode: AoMode, strength_pct: u32) -> u64 {
+    let m = match mode {
+        AoMode::Off => 0u64,
+        AoMode::Ssao => 1,
+        AoMode::Hbao => 2,
+        AoMode::HbaoPlus => 3,
+    };
+    m | ((strength_pct.min(100) as u64) << 32)
+}
+
+fn unpack_ao(v: u64) -> AoSettings {
+    let mode = match v & 0xFFFF_FFFF {
+        1 => AoMode::Ssao,
+        2 => AoMode::Hbao,
+        3 => AoMode::HbaoPlus,
+        _ => AoMode::Off,
+    };
+    AoSettings { mode, strength: ((v >> 32) as u32).min(100) as f32 / 100.0 }
+}
+
+struct AoJob {
+    zbase: u32,
+    out_view: wgpu::TextureView,
+    color_w: u32,
+    color_h: u32,
+    depth_w: u32,
+    depth_h: u32,
+    cfg: AoSettings,
+}
+
+type DepthRt = (u32, u32, wgpu::Texture, wgpu::TextureView, Option<wgpu::TextureView>);
+
 /// What was drawn between two flushes, with all it is drawn with.
 #[derive(Default)]
 struct Job {
     data: Option<Arc<PooledChunk>>,
     color_rts: HashMap<u32, CachedRt, Quick>,
-    depth_rts: HashMap<u32, (u32, u32, wgpu::Texture, wgpu::TextureView), Quick>,
+    depth_rts: HashMap<u32, DepthRt, Quick>,
     pipelines: HashMap<PipeKey, wgpu::RenderPipeline, Quick>,
     bind_groups: HashMap<BgKey, wgpu::BindGroup, Quick>,
     /// Goes before the draws, and after them.
     enc: Option<wgpu::CommandEncoder>,
     after: Option<wgpu::CommandEncoder>,
+    ao: Option<AoJob>,
     publish: Option<(u64, PublishedFrame)>,
     signal_seq: Option<u64>,
     done: Option<std::sync::mpsc::Sender<()>>,
@@ -1482,6 +1567,9 @@ struct Recorder {
     rest_pool: Vec<Arc<wgpu::Buffer>>,
     ib_pool: Vec<Arc<wgpu::Buffer>>,
     belt: wgpu::util::StagingBelt,
+    rev_z: bool,
+    ao_pipes: Arc<AoPipelines>,
+    ao_targets: AoTargets,
     tween_queue: TweenQueue,
     tween_shared: Arc<TweenShared>,
     /// Microseconds spent on the passes, and on everything.
@@ -1723,7 +1811,28 @@ impl Recorder {
             job.enc = Some(enc);
         }
         self.took[0].fetch_add(t_pass.elapsed().as_micros() as u64, Relaxed);
-        let encs = [Some(up), job.enc.take(), job.after.take()];
+        let mut ao_enc = None;
+        if let Some(ao_job) = job.ao.take() {
+            if let Some((_, _, _, _, Some(ref dview))) = job.depth_rts.get(&ao_job.zbase) {
+                let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("hp2-nv2a-ao"),
+                });
+                self.ao_targets.encode(
+                    &self.device,
+                    &self.queue,
+                    &self.ao_pipes,
+                    &mut enc,
+                    &ao_job.out_view,
+                    dview,
+                    ao_job.color_w.min(ao_job.depth_w),
+                    ao_job.color_h.min(ao_job.depth_h),
+                    self.rev_z,
+                    ao_job.cfg,
+                );
+                ao_enc = Some(enc);
+            }
+        }
+        let encs = [Some(up), job.enc.take(), job.after.take(), ao_enc];
         self.queue.submit(encs.into_iter().flatten().map(wgpu::CommandEncoder::finish));
         if let Some(seq) = job.signal_seq.take() {
             self.tween_shared.submitted.mark(seq, gpu_out);
@@ -1783,7 +1892,8 @@ pub struct Nv2aBackend {
     /// The output is of a new size and has no picture yet.
     new_output: bool,
     color_rts: HashMap<u32, CachedRt, Quick>,
-    depth_rts: HashMap<u32, (u32, u32, wgpu::Texture, wgpu::TextureView), Quick>,
+    depth_rts: HashMap<u32, DepthRt, Quick>,
+    last_zbase_by_cb: HashMap<u32, u32, Quick>,
     textures: HashMap<TexKey, CachedTex, Quick>,
     samplers: HashMap<SampKey, wgpu::Sampler, Quick>,
     bind_groups: HashMap<BgKey, wgpu::BindGroup, Quick>,
@@ -1813,6 +1923,8 @@ pub struct Nv2aBackend {
     hand_over_us: AtomicU64,
     rev_z: bool,
     depth_fmt: wgpu::TextureFormat,
+    ao_pipes: Arc<AoPipelines>,
+    ao_cfg: Arc<AtomicU64>,
     aniso: u16,
     msaa: u32,
     stochastic_strength: f32,
@@ -2143,6 +2255,14 @@ impl Nv2aBackend {
             mapped_at_creation: false,
         });
 
+        let rev_z = device.features().contains(wgpu::Features::DEPTH32FLOAT_STENCIL8);
+        let depth_fmt = if rev_z {
+            wgpu::TextureFormat::Depth32FloatStencil8
+        } else {
+            wgpu::TextureFormat::Depth24PlusStencil8
+        };
+        let ao_pipes = Arc::new(AoPipelines::new(&device));
+        let ao_cfg = Arc::new(AtomicU64::new(0));
         let tween_queue: TweenQueue = Default::default();
         let tween_shared: Arc<TweenShared> = Default::default();
         let recorder = Recorder {
@@ -2153,17 +2273,14 @@ impl Nv2aBackend {
             rest_pool: Vec::new(),
             ib_pool: Vec::new(),
             belt: wgpu::util::StagingBelt::new(2 * 1024 * 1024),
+            rev_z,
+            ao_pipes: Arc::clone(&ao_pipes),
+            ao_targets: AoTargets::default(),
             tween_queue: Arc::clone(&tween_queue),
             tween_shared: Arc::clone(&tween_shared),
             took: Default::default(),
         }
         .start();
-        let rev_z = device.features().contains(wgpu::Features::DEPTH32FLOAT_STENCIL8);
-        let depth_fmt = if rev_z {
-            wgpu::TextureFormat::Depth32FloatStencil8
-        } else {
-            wgpu::TextureFormat::Depth24PlusStencil8
-        };
         Self {
             device,
             queue,
@@ -2177,6 +2294,8 @@ impl Nv2aBackend {
             new_output: false,
             rev_z,
             depth_fmt,
+            ao_pipes,
+            ao_cfg,
             aniso: 1,
             msaa: 1,
             stochastic_strength: 0.0,
@@ -2184,6 +2303,7 @@ impl Nv2aBackend {
             rims: Rims::default(),
             color_rts: HashMap::default(),
             depth_rts: HashMap::default(),
+            last_zbase_by_cb: HashMap::default(),
             textures: HashMap::default(),
             samplers: HashMap::default(),
             bind_groups: HashMap::default(),
@@ -2320,6 +2440,9 @@ impl Nv2aBackend {
                     Arc::clone(&self.device),
                     Arc::clone(&self.queue),
                     self.depth_fmt,
+                    self.rev_z,
+                    Arc::clone(&self.ao_pipes),
+                    Arc::clone(&self.ao_cfg),
                     Arc::clone(&self.tween_queue),
                     Arc::clone(&self.tween_shared),
                     pipes,
@@ -2361,6 +2484,7 @@ impl Nv2aBackend {
             self.msaa = count;
             self.color_rts.clear();
             self.depth_rts.clear();
+            self.last_zbase_by_cb.clear();
             self.pipelines.clear();
             self.clear_bind_groups();
             if let Some(t) = self.tween.as_mut() {
@@ -2383,6 +2507,13 @@ impl Nv2aBackend {
         } else {
             0.0
         };
+    }
+
+    pub fn set_ao(&mut self, mode: AoMode, strength_pct: u32) {
+        let next = pack_ao(mode, strength_pct);
+        if self.ao_cfg.swap(next, Relaxed) != next {
+            log::info!("[NV2A-GPU] ambient occlusion: {mode:?} ({strength_pct}%)");
+        }
     }
 
     /// Draws the game's 480 lines as `lines` of them. True when that is a change.
@@ -2417,6 +2548,7 @@ impl Nv2aBackend {
         });
         self.color_rts.clear();
         self.depth_rts.clear();
+        self.last_zbase_by_cb.clear();
         self.clear_bind_groups();
         if let Some(t) = self.tween.as_mut() {
             t.drop_targets();
@@ -2439,9 +2571,13 @@ impl Nv2aBackend {
 
     /// Gives everything drawn so far to the recorder, and `after` to go behind it.
     fn hand_over(&mut self, after: Option<wgpu::CommandEncoder>) {
+        self.hand_over_with_ao(after, None);
+    }
+
+    fn hand_over_with_ao(&mut self, after: Option<wgpu::CommandEncoder>, ao: Option<AoJob>) {
         #[cfg(test)]
         let t_ho = std::time::Instant::now();
-        if self.cur_chunk.cmds.is_empty() && self.pending_enc.is_none() && after.is_none() {
+        if self.cur_chunk.cmds.is_empty() && self.pending_enc.is_none() && after.is_none() && ao.is_none() {
             return;
         }
         let has_cmds = !self.cur_chunk.cmds.is_empty();
@@ -2463,6 +2599,7 @@ impl Nv2aBackend {
         job.data = data;
         job.enc = self.pending_enc.take();
         job.after = after;
+        job.ao = ao;
         job.publish = None;
         job.signal_seq = signal_seq;
         job.color_rts.clone_from(&self.color_rts);
@@ -2651,11 +2788,16 @@ impl Nv2aBackend {
     }
 
     fn ensure_depth_rt(&mut self, base: u32, tw: u32, th: u32) {
-        if let Some((ew, eh, _, _)) = self.depth_rts.get(&base) {
+        if let Some((ew, eh, _, _, _)) = self.depth_rts.get(&base) {
             if *ew == tw && *eh == th {
                 return;
             }
         }
+        let usage = if self.msaa == 1 {
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING
+        } else {
+            wgpu::TextureUsages::RENDER_ATTACHMENT
+        };
         let tex = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("hp2-nv2a-depth"),
             size: wgpu::Extent3d { width: tw, height: th, depth_or_array_layers: 1 },
@@ -2663,11 +2805,17 @@ impl Nv2aBackend {
             sample_count: self.msaa,
             dimension: wgpu::TextureDimension::D2,
             format: self.depth_fmt,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage,
             view_formats: &[],
         });
         let z_init = if self.rev_z { 0.0 } else { 1.0 };
         let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let depth_only = (self.msaa == 1).then(|| {
+            tex.create_view(&wgpu::TextureViewDescriptor {
+                aspect: wgpu::TextureAspect::DepthOnly,
+                ..Default::default()
+            })
+        });
         {
             let _pass = self.encoder().begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("hp2-nv2a-ds-init"),
@@ -2681,7 +2829,7 @@ impl Nv2aBackend {
                 timestamp_writes: None,
             });
         }
-        self.depth_rts.insert(base, (tw, th, tex, view));
+        self.depth_rts.insert(base, (tw, th, tex, view, depth_only));
     }
 
     fn get_sampler(&mut self, t: &Nv2aTexture) -> &wgpu::Sampler {
@@ -3089,6 +3237,9 @@ impl Nv2aBackend {
         let clear_s = (param & 0x02) != 0 && st.zeta_base != 0;
         let zbase = if st.zeta_base != 0 { st.zeta_base } else { st.color_base };
         self.ensure_depth_rt(zbase, tw, th);
+        if st.zeta_base != 0 {
+            self.last_zbase_by_cb.insert(st.color_base, zbase);
+        }
 
         let z_clear_lin = if st.zmax <= 65535.0 {
             ((zstencil & 0xFFFF) as f32 / 65535.0).clamp(0.0, 1.0)
@@ -3146,6 +3297,9 @@ impl Nv2aBackend {
         let th = self.px(rt_gh);
         let zbase = if st.zeta_base != 0 { st.zeta_base } else { st.color_base };
         self.ensure_depth_rt(zbase, tw, th);
+        if st.zeta_base != 0 {
+            self.last_zbase_by_cb.insert(st.color_base, zbase);
+        }
 
         let mut cb = DrawCB {
             vp: [
@@ -3409,6 +3563,8 @@ impl Nv2aBackend {
         self.frame_id = self.frame_id.wrapping_add(1).max(1);
         self.latest_cb = color_base;
         let mut copy = None;
+        let mut ao_job = None;
+        let ao_cfg = unpack_ao(self.ao_cfg.load(Relaxed));
         let rt_size = self.color_rts.get(&color_base).map(|rt| (rt.gw, rt.gh));
         if let Some(rt) = self.color_rts.get(&color_base) {
             let cw = self.px(rt.gw).min(self.rt_w);
@@ -3421,9 +3577,24 @@ impl Nv2aBackend {
                 self.output_tex.as_image_copy(),
                 wgpu::Extent3d { width: cw, height: ch, depth_or_array_layers: 1 },
             );
+            if ao_cfg.mode != AoMode::Off && self.msaa == 1 {
+                if let Some(&zbase) = self.last_zbase_by_cb.get(&color_base) {
+                    if let Some((dw, dh, _, _, Some(_))) = self.depth_rts.get(&zbase) {
+                        ao_job = Some(AoJob {
+                            zbase,
+                            out_view: self.output_view.clone(),
+                            color_w: cw,
+                            color_h: ch,
+                            depth_w: *dw,
+                            depth_h: *dh,
+                            cfg: ao_cfg,
+                        });
+                    }
+                }
+            }
             copy = Some(enc);
         }
-        self.hand_over(copy);
+        self.hand_over_with_ao(copy, ao_job);
         if self.tween.is_some() {
             self.flip_tween(color_base, rt_size);
         }
