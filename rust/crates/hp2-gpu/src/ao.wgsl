@@ -157,14 +157,16 @@ fn eval_ssao(uv: vec2<f32>, px: vec2<f32>, p_c: vec3<f32>, nrm: vec3<f32>, dist:
         }
         let sp = sp4.xyz;
         let delta_z = sp_pred.z - sp.z;
-        if (delta_z <= bias * max(dist * 0.08, 0.35)) {
+        if (delta_z <= bias * max(dist * 0.04, 0.08)) {
             continue;
         }
-        let range_check = smoothstep(0.0, 1.0, radius / max(abs(p_c.z - sp.z), 1e-3));
+        // Reject foreground occluders far in front of the background surface to prevent halos.
+        let dz_occ = abs(p_c.z - sp.z);
+        let range_fade = 1.0 - smoothstep(radius * 0.35, radius * 0.90, dz_occ);
         let atten = clamp(1.0 - length(sp - p_c) * inv_r, 0.0, 1.0);
-        occ += range_check * atten;
+        occ += range_fade * atten * atten;
     }
-    return clamp((occ / f32(samples)) * u.params0.z * 2.2, 0.0, 1.0);
+    return clamp((occ / f32(samples)) * u.params0.z * 1.4, 0.0, 1.0);
 }
 
 fn eval_hbao_radius(
@@ -184,8 +186,8 @@ fn eval_hbao_radius(
     let r2 = radius * radius;
     let thf = u.flags.z;
     let aspect = u.flags.w;
-    // True perspective UV radius so AO stays circular in world space across aspect ratios and resolutions.
-    let uv_rad_y = clamp((radius / max(p_c.z, 0.25)) * (0.5 / max(thf, 0.1)), 0.004, 0.06);
+    // True perspective UV radius capped tightly so close objects never cast wide screen halos.
+    let uv_rad_y = clamp((radius / max(p_c.z, 0.25)) * (0.5 / max(thf, 0.1)), 0.003, 0.026);
     let uv_rad = vec2<f32>(uv_rad_y / max(aspect, 0.5), uv_rad_y);
     let min_uv = 1.5 / max(u.target_size.w, 1.0);
     let base_angle = ign(px) * 6.2831853 + u.blur_rot.z + rot_offset;
@@ -221,8 +223,11 @@ fn eval_hbao_radius(
             if (ndotv <= bias) {
                 continue;
             }
+            // Fade out occluders separated in depth from the receiver so characters don't cast halos onto walls.
+            let dz_occ = abs(p_c.z - sp.z);
+            let range_fade = 1.0 - smoothstep(radius * 0.35, radius * 0.90, dz_occ);
             let falloff = clamp(1.0 - d_len * inv_r, 0.0, 1.0);
-            let contrib = clamp((ndotv - bias) / max(1.0 - bias, 1e-3), 0.0, 1.0) * falloff * falloff;
+            let contrib = clamp((ndotv - bias) / max(1.0 - bias, 1e-3), 0.0, 1.0) * falloff * falloff * range_fade;
             best = max(best, contrib);
         }
         occ += best;
@@ -243,7 +248,9 @@ fn fs_ao(i: VsOut) -> @location(0) vec2<f32> {
     let dist = length(p_c);
     let z_store = clamp(p_c.z, 0.05, 512.0);
     let fade_end = max(u.params1.w, 1.0);
-    let dist_fade = 1.0 - smoothstep(u.params1.z, fade_end, dist);
+    // Attenuate AO very close to the camera so low-poly faces and glasses don't pick up faceted creases.
+    let near_fade = smoothstep(0.9, 2.3, p_c.z);
+    let dist_fade = near_fade * (1.0 - smoothstep(u.params1.z, fade_end, dist));
     if (dist_fade <= 0.001 || dist != dist) {
         return vec2<f32>(1.0, z_store);
     }
@@ -292,24 +299,24 @@ fn fs_ao_blur(i: VsOut) -> @location(0) vec2<f32> {
     let off1 = step_uv * 1.0;
     let sp1 = textureSampleLevel(ao_tex, ao_sampler, clamp(uv + off1, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rg;
     let sn1 = textureSampleLevel(ao_tex, ao_sampler, clamp(uv - off1, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rg;
-    let bwp1 = exp(-abs(sp1.g - center.g) / z_c * 35.0) * w1;
-    let bwn1 = exp(-abs(sn1.g - center.g) / z_c * 35.0) * w1;
+    let bwp1 = exp(-abs(sp1.g - center.g) / z_c * 60.0) * w1;
+    let bwn1 = exp(-abs(sn1.g - center.g) / z_c * 60.0) * w1;
     sum += sp1.r * bwp1 + sn1.r * bwn1;
     w_sum += bwp1 + bwn1;
 
     let off2 = step_uv * 2.0;
     let sp2 = textureSampleLevel(ao_tex, ao_sampler, clamp(uv + off2, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rg;
     let sn2 = textureSampleLevel(ao_tex, ao_sampler, clamp(uv - off2, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rg;
-    let bwp2 = exp(-abs(sp2.g - center.g) / z_c * 35.0) * w2;
-    let bwn2 = exp(-abs(sn2.g - center.g) / z_c * 35.0) * w2;
+    let bwp2 = exp(-abs(sp2.g - center.g) / z_c * 60.0) * w2;
+    let bwn2 = exp(-abs(sn2.g - center.g) / z_c * 60.0) * w2;
     sum += sp2.r * bwp2 + sn2.r * bwn2;
     w_sum += bwp2 + bwn2;
 
     let off3 = step_uv * 3.0;
     let sp3 = textureSampleLevel(ao_tex, ao_sampler, clamp(uv + off3, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rg;
     let sn3 = textureSampleLevel(ao_tex, ao_sampler, clamp(uv - off3, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rg;
-    let bwp3 = exp(-abs(sp3.g - center.g) / z_c * 35.0) * w3;
-    let bwn3 = exp(-abs(sn3.g - center.g) / z_c * 35.0) * w3;
+    let bwp3 = exp(-abs(sp3.g - center.g) / z_c * 60.0) * w3;
+    let bwn3 = exp(-abs(sn3.g - center.g) / z_c * 60.0) * w3;
     sum += sp3.r * bwp3 + sn3.r * bwn3;
     w_sum += bwp3 + bwn3;
 
@@ -341,12 +348,12 @@ fn fs_ao_apply(i: VsOut) -> @location(0) vec4<f32> {
             let s = textureLoad(ao_tex, tap, 0).rg;
             let bx = select(frac_uv.x, 1.0 - frac_uv.x, ox == 0);
             let by = select(frac_uv.y, 1.0 - frac_uv.y, oy == 0);
-            let dw = exp(-abs(s.g - z_raw) / z_c * 45.0);
+            let dw = exp(-abs(s.g - z_raw) / z_c * 80.0);
             let w = bx * by * dw + 1e-4;
             sum += s.r * w;
             w_sum += w;
         }
     }
-    let ao = clamp(sum / max(w_sum, 1e-4), 0.18, 1.0);
+    let ao = clamp(sum / max(w_sum, 1e-4), 0.50, 1.0);
     return vec4<f32>(ao, ao, ao, 1.0);
 }
