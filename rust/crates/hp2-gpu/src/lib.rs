@@ -93,6 +93,7 @@ pub struct WgpuRenderer {
     has_mailbox: bool,
     /// The picture is the opening film, whose own black bars are to stay out of sight.
     film: bool,
+    covered: bool,
     fb_texture: wgpu::Texture,
     fb_width: u32,
     fb_height: u32,
@@ -305,6 +306,7 @@ impl WgpuRenderer {
         Ok(Self {
             has_mailbox,
             film: false,
+            covered: false,
             tick: 0,
             instance,
             surface,
@@ -432,6 +434,11 @@ impl WgpuRenderer {
         self.film = film;
     }
 
+    /// Skip presenting the game framebuffer while an opaque overlay (the title menu) covers the whole screen.
+    pub fn set_covered(&mut self, covered: bool) {
+        self.covered = covered;
+    }
+
     /// Upload an RGBA8 guest framebuffer snapshot (640x480 by default).
     pub fn upload_framebuffer(&self, rgba: &[u8], width: u32, height: u32) {
         if width != self.fb_width || height != self.fb_height {
@@ -515,18 +522,20 @@ impl WgpuRenderer {
                 occlusion_query_set: None,
                 timestamp_writes: None,
             });
-            let (vx, vy, vw, vh) = present_viewport(self.config.width, self.config.height, settings.aspect, use_nv2a || film);
-            if vw > 0 && vh > 0 {
-                pass.set_viewport(vx as f32, vy as f32, vw as f32, vh as f32, 0.0, 1.0);
+            if !self.covered {
+                let (vx, vy, vw, vh) = present_viewport(self.config.width, self.config.height, settings.aspect, use_nv2a || film);
+                if vw > 0 && vh > 0 {
+                    pass.set_viewport(vx as f32, vy as f32, vw as f32, vh as f32, 0.0, 1.0);
+                }
+                let bg = if use_nv2a {
+                    self.nv2a_bind_group.as_ref().unwrap_or(&self.bind_group)
+                } else {
+                    &self.bind_group
+                };
+                pass.set_pipeline(&self.present_pipeline);
+                pass.set_bind_group(0, bg, &[]);
+                pass.draw(0..3, 0..1);
             }
-            let bg = if use_nv2a {
-                self.nv2a_bind_group.as_ref().unwrap_or(&self.bind_group)
-            } else {
-                &self.bind_group
-            };
-            pass.set_pipeline(&self.present_pipeline);
-            pass.set_bind_group(0, bg, &[]);
-            pass.draw(0..3, 0..1);
         }
 
         overlay(

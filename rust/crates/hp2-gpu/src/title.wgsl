@@ -75,7 +75,7 @@ fn mist_at(p: vec3<f32>, t: f32) -> f32 {
     return smoothstep(top + 13.0, top - 9.0, p.y) * (0.14 + 2.4 * billow * billow);
 }
 
-fn misted(color: vec3<f32>, world: vec3<f32>, glows: bool, pixel: vec2<f32>) -> vec3<f32> {
+fn mist_transmit(world: vec3<f32>, pixel: vec2<f32>) -> vec2<f32> {
     let ray = world - g.eye.xyz;
     let far = length(ray);
     let dir = ray / max(far, 0.001);
@@ -88,24 +88,32 @@ fn misted(color: vec3<f32>, world: vec3<f32>, glows: bool, pixel: vec2<f32>) -> 
     } else if (dir.y > 1e-4) {
         to = min(to, (MIST_TOP - g.eye.y) / dir.y);
     }
-    var clear = 1.0;
+    var optical = 0.0;
     if (to > begin) {
         // An even pattern, which the eye takes for smooth where chance would show as grain
         let jitter = 0.25 + 0.5 * fract(52.9829189 * fract(dot(floor(pixel), vec2<f32>(0.06711056, 0.00583715))));
+        let span = (to - begin) / (28.0 * 28.0);
         // Steps grow with the way: fine ahead of the camera, coarse at the hills
         for (var i = 0; i < 28; i++) {
-            let a = f32(i) / 28.0;
-            let b = (f32(i) + 1.0) / 28.0;
-            let near_end = begin + (to - begin) * a * a;
-            let step = begin + (to - begin) * b * b - near_end;
+            let fi = f32(i);
+            let near_end = begin + span * (fi * fi);
+            let step = span * (2.0 * fi + 1.0);
             let p = g.eye.xyz + dir * (near_end + step * jitter);
-            clear *= exp(-mist_at(p, t) * step * 0.021);
+            optical += mist_at(p, t) * step;
+            if (optical > 310.0) { break; }
         }
     }
+    return vec2<f32>(exp(-far * 0.0011), exp(-optical * 0.021));
+}
+
+fn misted_with(color: vec3<f32>, world: vec3<f32>, transmit: vec2<f32>) -> vec3<f32> {
+    let ray = world - g.eye.xyz;
+    let far = length(ray);
+    let dir = ray / max(far, 0.001);
+    let t = g.eye.w;
+    let open = transmit.x;
+    let clear = transmit.y;
     let air = night(vec3<f32>(dir.x, max(dir.y, 0.02), dir.z));
-    let open = exp(-far * 0.0011);
-    // Light is only dimmed on its way
-    if (glows) { return color * open * clear; }
     var hazed = mix(air, color, open);
     // Push the hills behind Hogwarts (far > 355) back with cool aerial perspective so the castle pops forward
     // and the sharp cliff/pine seams on the far mountain models soften into the valley haze.
@@ -121,14 +129,27 @@ fn misted(color: vec3<f32>, world: vec3<f32>, glows: bool, pixel: vec2<f32>) -> 
     }
     let bank = vec3<f32>(0.14, 0.19, 0.30) * (0.75 + 0.55 * pow(max(dot(dir, g.moon.xyz), 0.0), 2.5))
         + vec3<f32>(0.13, 0.16, 0.22) * g.right.w;
-    // Soft diagonal moonbeams drifting through the valley haze behind Hogwarts + warm castle amber bounce.
-    let beam_uv = vec2<f32>(dot(dir, vec3<f32>(0.82, 0.57, 0.0)) * 5.2 + t * 0.018, dir.y * 1.6);
-    let shaft = pow(noise(beam_uv) * 0.65 + noise(beam_uv * 2.1 - t * 0.025) * 0.35, 2.2);
-    let moon_align = pow(max(dot(dir, g.moon.xyz), 0.0), 3.0);
-    let beams = vec3<f32>(0.16, 0.22, 0.36) * shaft * (0.28 + 0.9 * moon_align) * (1.0 - clear) * smoothstep(-0.08, 0.22, dir.y);
-    let castle_dir = normalize(vec3<f32>(25.0, 82.0, 18.0) - g.eye.xyz);
-    let warm_pool = vec3<f32>(0.22, 0.13, 0.05) * pow(max(dot(dir, castle_dir), 0.0), 9.0) * (1.0 - clear) * 0.55;
-    return mix(bank, hazed, clear) + beams + warm_pool;
+    var haze_add = vec3<f32>(0.0);
+    if (clear < 0.9999) {
+        // Soft diagonal moonbeams drifting through the valley haze behind Hogwarts + warm castle amber bounce.
+        let beam_mask = (1.0 - clear) * smoothstep(-0.08, 0.22, dir.y);
+        if (beam_mask > 0.0001) {
+            let beam_uv = vec2<f32>(dot(dir, vec3<f32>(0.82, 0.57, 0.0)) * 5.2 + t * 0.018, dir.y * 1.6);
+            let shaft = pow(noise(beam_uv) * 0.65 + noise(beam_uv * 2.1 - t * 0.025) * 0.35, 2.2);
+            let moon_align = pow(max(dot(dir, g.moon.xyz), 0.0), 3.0);
+            haze_add += vec3<f32>(0.16, 0.22, 0.36) * shaft * (0.28 + 0.9 * moon_align) * beam_mask;
+        }
+        let castle_dir = normalize(vec3<f32>(25.0, 82.0, 18.0) - g.eye.xyz);
+        haze_add += vec3<f32>(0.22, 0.13, 0.05) * pow(max(dot(dir, castle_dir), 0.0), 9.0) * (1.0 - clear) * 0.55;
+    }
+    return mix(bank, hazed, clear) + haze_add;
+}
+
+fn misted(color: vec3<f32>, world: vec3<f32>, glows: bool, pixel: vec2<f32>) -> vec3<f32> {
+    let transmit = mist_transmit(world, pixel);
+    // Light is only dimmed on its way
+    if (glows) { return color * (transmit.x * transmit.y); }
+    return misted_with(color, world, transmit);
 }
 
 // Cinematic Harry Potter night grade: deep sapphire-teal shadows, luminous silver-blue midtones, rich warm highlights.
@@ -202,19 +223,23 @@ fn lit(i: Varying, base: vec3<f32>) -> vec3<f32> {
     let face = select(-n, n, dot(n, g.eye.xyz - i.world) > 0.0);
     let to_eye = normalize(g.eye.xyz - i.world);
     let key = g.moon.xyz;
-    let shadow = 0.28 + 0.72 * moon_shadow(i.world, face);
+    let wrap = max((dot(face, key) + 0.32) / 1.32, 0.0);
+    let half_v = normalize(key + to_eye);
+    let half_dot = max(dot(face, half_v), 0.0);
+    var shadow = 0.28;
+    if (wrap > 0.0 || half_dot > 0.0) {
+        shadow = 0.28 + 0.72 * moon_shadow(i.world, face);
+    }
     // On a wall with windows the torch's colour goes to the panes (`panes`), and its stone keeps only a trace of it
     let torch = smoothstep(0.08, 0.34, i.color.r - i.color.b) * select(0.32, 0.04, windowed(i));
     let raw_col = mix(i.color.rgb, vec3<f32>(min(i.color.r, i.color.b)), select(0.0, 1.0, windowed(i)));
     let light = mix(vec3<f32>(0.42), raw_col, 0.45) * 1.9;
     let painted = base * light / (0.62 + 0.58 * light);
     let grey = dot(painted, vec3<f32>(0.3, 0.55, 0.15));
-    let wrap = max((dot(face, key) + 0.32) / 1.32, 0.0);
     let ambient = 0.2 + 0.12 * max(face.y, 0.0);
     let direct = 0.58 * wrap * shadow;
     // Wet storm-stone sheen and moonlit rim light so towers and roofs have volume instead of looking dry/flat.
-    let half_v = normalize(key + to_eye);
-    let sheen = pow(max(dot(face, half_v), 0.0), 18.0) * shadow * (0.08 + 0.2 * max(face.y, 0.0));
+    let sheen = pow(half_dot, 18.0) * shadow * (0.08 + 0.2 * max(face.y, 0.0));
     let rim = pow(1.0 - max(dot(face, to_eye), 0.0), 3.0) * (0.25 + 0.75 * max(face.y, 0.0)) * 0.22;
     let stone = mix(vec3<f32>(grey), painted, 0.5) * vec3<f32>(0.92, 1.08, 1.42) * (ambient + direct)
         + vec3<f32>(0.46, 0.58, 0.82) * (sheen + rim);
@@ -241,8 +266,9 @@ fn solid(i: Varying) -> @location(0) vec4<f32> {
     // For title_rush.wgsl: how far ahead the car is, and 1 for all else
     let far = max(dot(i.world - g.eye.xyz, g.forward.xyz), 0.0);
     let ahead = select(1.0, far / (far + 8.0), m.kind.x > 0.5);
-    return vec4<f32>(graded(misted(lit(i, t.rgb), i.world, false, i.clip.xy))
-        + misted(panes(i, t.rgb), i.world, true, i.clip.xy), ahead);
+    let transmit = mist_transmit(i.world, i.clip.xy);
+    return vec4<f32>(graded(misted_with(lit(i, t.rgb), i.world, transmit))
+        + panes(i, t.rgb) * (transmit.x * transmit.y), ahead);
 }
 
 @fragment
