@@ -507,6 +507,31 @@ pub fn wait_while_paused() {
     }
 }
 
+static AO_PROJ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Publish the guest camera's active `(aspect, tan_half_fov)` for screen-space AO.
+#[no_mangle]
+pub extern "C" fn hp2_ao_proj(aspect: f32, tan_half_fov: f32) {
+    if aspect.is_finite()
+        && tan_half_fov.is_finite()
+        && (0.5..=4.5).contains(&aspect)
+        && (0.1..=2.0).contains(&tan_half_fov)
+    {
+        let packed = (aspect.to_bits() as u64) | ((tan_half_fov.to_bits() as u64) << 32);
+        AO_PROJ.store(packed, Relaxed);
+    }
+}
+
+pub fn ao_proj() -> Option<(f32, f32)> {
+    let packed = AO_PROJ.load(Relaxed);
+    if packed == 0 {
+        return None;
+    }
+    let aspect = f32::from_bits(packed as u32);
+    let thf = f32::from_bits((packed >> 32) as u32);
+    Some((aspect, thf))
+}
+
 /// The motor speeds the game last asked for.
 pub fn rumble() -> (u16, u16) {
     let v = RUMBLE.load(Relaxed);

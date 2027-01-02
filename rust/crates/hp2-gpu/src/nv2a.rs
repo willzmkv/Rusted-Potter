@@ -791,6 +791,7 @@ struct TweenWorker {
     rev_z: bool,
     ao_pipes: Arc<AoPipelines>,
     ao_cfg: Arc<AtomicU64>,
+    ao_proj: Arc<AtomicU64>,
     tween_queue: TweenQueue,
     shared: Arc<TweenShared>,
     epoch: std::time::Instant,
@@ -1079,7 +1080,7 @@ impl TweenWorker {
                         queue: &self.queue,
                         rev_z: self.rev_z,
                         ao_pipes: &self.ao_pipes,
-                        ao_cfg: unpack_ao(self.ao_cfg.load(Relaxed)),
+                        ao_cfg: unpack_ao(self.ao_cfg.load(Relaxed), self.ao_proj.load(Relaxed)),
                         priv_color: &priv_color,
                         priv_depth: &priv_depth,
                         priv_depth_only: priv_depth_only.as_ref(),
@@ -1393,6 +1394,7 @@ impl TweenState {
         rev_z: bool,
         ao_pipes: Arc<AoPipelines>,
         ao_cfg: Arc<AtomicU64>,
+        ao_proj: Arc<AtomicU64>,
         tween_queue: TweenQueue,
         shared: Arc<TweenShared>,
         initial_pipes: Vec<(PipeKey, wgpu::RenderPipeline)>,
@@ -1412,6 +1414,7 @@ impl TweenState {
             rev_z,
             ao_pipes,
             ao_cfg,
+            ao_proj,
             tween_queue,
             shared,
             epoch: std::time::Instant::now(),
@@ -1491,14 +1494,23 @@ fn pack_ao(mode: AoMode, strength_pct: u32) -> u64 {
     m | ((strength_pct.min(100) as u64) << 32)
 }
 
-fn unpack_ao(v: u64) -> AoSettings {
+fn pack_ao_proj(aspect: f32, tan_half_fov: f32) -> u64 {
+    (aspect.to_bits() as u64) | ((tan_half_fov.to_bits() as u64) << 32)
+}
+
+fn unpack_ao(v: u64, proj: u64) -> AoSettings {
     let mode = match v & 0xFFFF_FFFF {
         1 => AoMode::Ssao,
         2 => AoMode::Hbao,
         3 => AoMode::HbaoPlus,
         _ => AoMode::Off,
     };
-    AoSettings { mode, strength: ((v >> 32) as u32).min(100) as f32 / 100.0 }
+    let (aspect, tan_half_fov) = if proj == 0 {
+        (4.0 / 3.0, 0.5205)
+    } else {
+        (f32::from_bits(proj as u32), f32::from_bits((proj >> 32) as u32))
+    };
+    AoSettings { mode, strength: ((v >> 32) as u32).min(100) as f32 / 100.0, aspect, tan_half_fov }
 }
 
 struct AoJob {
@@ -1925,6 +1937,7 @@ pub struct Nv2aBackend {
     depth_fmt: wgpu::TextureFormat,
     ao_pipes: Arc<AoPipelines>,
     ao_cfg: Arc<AtomicU64>,
+    ao_proj: Arc<AtomicU64>,
     aniso: u16,
     msaa: u32,
     stochastic_strength: f32,
@@ -2263,6 +2276,7 @@ impl Nv2aBackend {
         };
         let ao_pipes = Arc::new(AoPipelines::new(&device));
         let ao_cfg = Arc::new(AtomicU64::new(0));
+        let ao_proj = Arc::new(AtomicU64::new(0));
         let tween_queue: TweenQueue = Default::default();
         let tween_shared: Arc<TweenShared> = Default::default();
         let recorder = Recorder {
@@ -2296,6 +2310,7 @@ impl Nv2aBackend {
             depth_fmt,
             ao_pipes,
             ao_cfg,
+            ao_proj,
             aniso: 1,
             msaa: 1,
             stochastic_strength: 0.0,
@@ -2443,6 +2458,7 @@ impl Nv2aBackend {
                     self.rev_z,
                     Arc::clone(&self.ao_pipes),
                     Arc::clone(&self.ao_cfg),
+                    Arc::clone(&self.ao_proj),
                     Arc::clone(&self.tween_queue),
                     Arc::clone(&self.tween_shared),
                     pipes,
@@ -2513,6 +2529,16 @@ impl Nv2aBackend {
         let next = pack_ao(mode, strength_pct);
         if self.ao_cfg.swap(next, Relaxed) != next {
             log::info!("[NV2A-GPU] ambient occlusion: {mode:?} ({strength_pct}%)");
+        }
+    }
+
+    pub fn set_ao_proj(&mut self, aspect: f32, tan_half_fov: f32) {
+        if aspect.is_finite()
+            && tan_half_fov.is_finite()
+            && (0.5..=4.5).contains(&aspect)
+            && (0.1..=2.0).contains(&tan_half_fov)
+        {
+            self.ao_proj.store(pack_ao_proj(aspect, tan_half_fov), Relaxed);
         }
     }
 
@@ -3564,7 +3590,7 @@ impl Nv2aBackend {
         self.latest_cb = color_base;
         let mut copy = None;
         let mut ao_job = None;
-        let ao_cfg = unpack_ao(self.ao_cfg.load(Relaxed));
+        let ao_cfg = unpack_ao(self.ao_cfg.load(Relaxed), self.ao_proj.load(Relaxed));
         let rt_size = self.color_rts.get(&color_base).map(|rt| (rt.gw, rt.gh));
         if let Some(rt) = self.color_rts.get(&color_base) {
             let cw = self.px(rt.gw).min(self.rt_w);

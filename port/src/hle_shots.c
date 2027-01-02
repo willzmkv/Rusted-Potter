@@ -73,21 +73,41 @@ uint32_t hpcos_FovPercent(void);  /* renderer/app/app.cpp: 80 to 130, 100 as the
 
 int hpcos_InGameView(void);       /* hle_video.c: Harry's update running, no 4:3 screen up (the inventory keeps the game's lens) */
 
-static void fov_call(void (*gen)(void))
+#ifdef __linux__
+static void ao_proj_publish(void)
+{
+    float den = MEMF(ASPECT_DEN), aspect = fabsf(den) > 1e-4f ? MEMF(ASPECT_NUM) / den : 4.0f / 3.0f;
+    float half = fabsf(MEMF(HALF_FOV));
+    if (aspect > 0.5f && aspect < 4.5f && half > 0.05f && half < 1.45f) {
+        extern void hp2_ao_proj(float aspect, float tan_half_fov);
+        hp2_ao_proj(aspect, tanf(half));
+    }
+}
+#endif
+
+static void fov_call_ex(void (*gen)(void), int publish)
 {
     uint32_t pct = hpcos_InGameView() ? hpcos_FovPercent() : 100u;
     float half = MEMF(HALF_FOV);
     if (pct == 100 || !(half > 0.01f && half < 1.5f)) {
+#ifdef __linux__
+        if (publish) ao_proj_publish();
+#endif
         gen();
         return;
     }
     MEMF(HALF_FOV) = atanf(tanf(half) * (float)pct / 100.0f);
+#ifdef __linux__
+    if (publish) ao_proj_publish();
+#endif
     gen();
     MEMF(HALF_FOV) = half;
 }
 
+static void fov_call(void (*gen)(void)) { fov_call_ex(gen, 0); }
+
 extern void sub_00011106_gen(void);
-void sub_00011106(void) { fov_call(sub_00011106_gen); }
+void sub_00011106(void) { fov_call_ex(sub_00011106_gen, 1); }
 extern void sub_00024E00_gen(void);
 void sub_00024E00(void) { fov_call(sub_00024E00_gen); }
 extern void sub_000254F0_gen(void);
@@ -111,12 +131,15 @@ void sub_00011100(void)
     float aspect = MEMF(ASPECT_DEN) != 0 ? MEMF(ASPECT_NUM) / MEMF(ASPECT_DEN) : 0;
     const Shot *s = enabled && aspect > 1.5f && hpcos_Widescreen() ? current_shot() : NULL;
     if (!s) {
-        fov_call(sub_00011100_gen);
+        fov_call_ex(sub_00011100_gen, 1);
         return;
     }
     /* the 4:3 width: tan(half fov') * aspect = tan(half fov) * 4/3 */
     float half_fov = MEMF(HALF_FOV);
     MEMF(HALF_FOV) = atanf(tanf(half_fov) * (4.0f / 3.0f) / aspect);
+#ifdef __linux__
+    ao_proj_publish();
+#endif
     sub_00011100_gen();
     MEMF(HALF_FOV) = half_fov;
 

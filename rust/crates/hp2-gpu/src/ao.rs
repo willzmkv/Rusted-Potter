@@ -20,12 +20,28 @@ struct AoUniforms {
 pub struct AoSettings {
     pub mode: AoMode,
     pub strength: f32,
+    pub aspect: f32,
+    pub tan_half_fov: f32,
 }
 
 impl Default for AoSettings {
     fn default() -> Self {
-        Self { mode: AoMode::Off, strength: 1.0 }
+        Self { mode: AoMode::Off, strength: 1.0, aspect: 4.0 / 3.0, tan_half_fov: 0.5205 }
     }
+}
+
+pub fn sanitize_proj(aspect: f32, tan_half_fov: f32, view_w: u32, view_h: u32) -> (f32, f32) {
+    let a = if aspect.is_finite() && (0.5..=4.5).contains(&aspect) {
+        aspect
+    } else {
+        (view_w as f32 / view_h.max(1) as f32).clamp(0.5, 4.5)
+    };
+    let thf = if tan_half_fov.is_finite() && (0.1..=2.0).contains(&tan_half_fov) {
+        tan_half_fov
+    } else {
+        0.5205
+    };
+    (a, thf)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -292,13 +308,13 @@ impl AoTargets {
         let (ao_w, ao_h) = target_size(view_w, view_h, p.downscale);
         self.ensure(device, ao_w, ao_h);
 
-        let aspect = view_w as f32 / view_h.max(1) as f32;
+        let (aspect, thf) = sanitize_proj(cfg.aspect, cfg.tan_half_fov, view_w, view_h);
         // Static IGN avoids frame-to-frame shimmer since HP2 has no temporal accumulation pass.
         let rot = 0.0;
 
         let base = AoUniforms {
             target_size: [ao_w as f32, ao_h as f32, view_w as f32, view_h as f32],
-            flags: [if rev_z { 1.0 } else { 0.0 }, p.mode_id, 0.577_350_3, aspect],
+            flags: [if rev_z { 1.0 } else { 0.0 }, p.mode_id, thf, aspect],
             params0: [p.radius, p.bias, p.strength_mul * strength, p.power],
             params1: [p.dirs, p.steps, p.fade_start, p.fade_end],
             blur_rot: [0.0, 0.0, rot, p.near_radius],
@@ -381,5 +397,7 @@ mod tests {
         assert!(preset_for(AoMode::Ssao).is_some());
         assert!(preset_for(AoMode::Hbao).is_some());
         assert!(preset_for(AoMode::HbaoPlus).is_some());
+        assert_eq!(sanitize_proj(2.37, 0.52, 2880, 2160), (2.37, 0.52));
+        assert_eq!(sanitize_proj(f32::NAN, -1.0, 1920, 1080), (1920.0 / 1080.0, 0.5205));
     }
 }

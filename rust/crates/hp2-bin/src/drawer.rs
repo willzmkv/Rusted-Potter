@@ -107,6 +107,9 @@ fn with(f: impl FnOnce(&mut Nv2aBackend)) {
 
 fn flip(base: u32) {
     with(|nv| {
+        if let Some((aspect, thf)) = crate::bridge::ao_proj() {
+            nv.set_ao_proj(aspect, thf);
+        }
         nv.flip(base);
         NV2A_FLIPS.store(nv.flips, Ordering::Relaxed);
         if nv.flips == 1 || nv.flips % 300 == 0 {

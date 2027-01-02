@@ -63,29 +63,47 @@ fn reconstruct_view(uv: vec2<f32>, depth: f32, rev_z: bool) -> vec3<f32> {
     return vec3<f32>(ndc.x * u.flags.w * thf * z, ndc.y * thf * z, z);
 }
 
+fn load_view_uv(uv: vec2<f32>, rev_z: bool) -> vec4<f32> {
+    let vp = max(u.target_size.zw, vec2<f32>(1.0));
+    let max_px = max(vp - vec2<f32>(1.0), vec2<f32>(0.0));
+    let px = vec2<i32>(clamp(uv * vp, vec2<f32>(0.0), max_px));
+    let depth = textureLoad(scene_depth, px, 0);
+    if (is_sky_or_2d(depth, rev_z)) {
+        return vec4<f32>(0.0);
+    }
+    // Reconstruct from the loaded texel center so grazing planes stay coplanar (zero self-occlusion stripes).
+    let snapped_uv = (vec2<f32>(px) + vec2<f32>(0.5)) / vp;
+    return vec4<f32>(reconstruct_view(snapped_uv, depth, rev_z), 1.0);
+}
+
 fn reconstruct_normal(uv: vec2<f32>, p_c: vec3<f32>, rev_z: bool) -> vec3<f32> {
-    // 3-texel span eliminates float32 depth quantization tilt on flat walls/floors (from LCS hbao.hlsl).
+    // 3-texel span avoids float32 depth quantization tilt on flat walls/floors (from LCS hbao.hlsl).
     let texel = 3.0 / max(u.target_size.zw, vec2<f32>(1.0));
-    let uv_r = clamp(uv + vec2<f32>(texel.x, 0.0), vec2<f32>(0.0), vec2<f32>(1.0));
-    let uv_l = clamp(uv - vec2<f32>(texel.x, 0.0), vec2<f32>(0.0), vec2<f32>(1.0));
-    let uv_d = clamp(uv + vec2<f32>(0.0, texel.y), vec2<f32>(0.0), vec2<f32>(1.0));
-    let uv_u = clamp(uv - vec2<f32>(0.0, texel.y), vec2<f32>(0.0), vec2<f32>(1.0));
+    let p_r = load_view_uv(clamp(uv + vec2<f32>(texel.x, 0.0), vec2<f32>(0.0), vec2<f32>(1.0)), rev_z);
+    let p_l = load_view_uv(clamp(uv - vec2<f32>(texel.x, 0.0), vec2<f32>(0.0), vec2<f32>(1.0)), rev_z);
+    let p_d = load_view_uv(clamp(uv + vec2<f32>(0.0, texel.y), vec2<f32>(0.0), vec2<f32>(1.0)), rev_z);
+    let p_u = load_view_uv(clamp(uv - vec2<f32>(0.0, texel.y), vec2<f32>(0.0), vec2<f32>(1.0)), rev_z);
+    let v_r = p_r.w > 0.5;
+    let v_l = p_l.w > 0.5;
+    let v_d = p_d.w > 0.5;
+    let v_u = p_u.w > 0.5;
+    if ((!v_r && !v_l) || (!v_d && !v_u)) {
+        return vec3<f32>(0.0);
+    }
 
-    let p_r = reconstruct_view(uv_r, load_depth_uv(uv_r), rev_z);
-    let p_l = reconstruct_view(uv_l, load_depth_uv(uv_l), rev_z);
-    let p_d = reconstruct_view(uv_d, load_depth_uv(uv_d), rev_z);
-    let p_u = reconstruct_view(uv_u, load_depth_uv(uv_u), rev_z);
-
-    let dx1 = p_r - p_c;
-    let dx2 = p_c - p_l;
-    let dy1 = p_d - p_c;
-    let dy2 = p_c - p_u;
-    let dpdx = select(dx2, dx1, dot(dx1, dx1) < dot(dx2, dx2));
-    let dpdy = select(dy2, dy1, dot(dy1, dy1) < dot(dy2, dy2));
+    let dx1 = p_r.xyz - p_c;
+    let dx2 = p_c - p_l.xyz;
+    let dy1 = p_d.xyz - p_c;
+    let dy2 = p_c - p_u.xyz;
+    let pick_x = v_r && (!v_l || abs(dx1.z) < abs(dx2.z));
+    let pick_y = v_d && (!v_u || abs(dy1.z) < abs(dy2.z));
+    let dpdx = select(dx2, dx1, pick_x);
+    let dpdy = select(dy2, dy1, pick_y);
 
     var nrm = cross(dpdy, dpdx);
     let nlen2 = dot(nrm, nrm);
-    if (nlen2 < 1e-8) {
+    // At 2160p foreground view-space derivatives are ~1e-3 m, so |cross|^2 can be ~1e-13.
+    if (nlen2 < 1e-20 || nlen2 != nlen2) {
         return vec3<f32>(0.0);
     }
     nrm *= inverseSqrt(nlen2);
@@ -133,11 +151,11 @@ fn eval_ssao(uv: vec2<f32>, px: vec2<f32>, p_c: vec3<f32>, nrm: vec3<f32>, dist:
         if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) {
             continue;
         }
-        let sd = load_depth_uv(suv);
-        if (is_sky_or_2d(sd, rev_z)) {
+        let sp4 = load_view_uv(suv, rev_z);
+        if (sp4.w < 0.5) {
             continue;
         }
-        let sp = reconstruct_view(suv, sd, rev_z);
+        let sp = sp4.xyz;
         let delta_z = sp_pred.z - sp.z;
         if (delta_z <= bias * max(dist * 0.08, 0.35)) {
             continue;
@@ -164,9 +182,12 @@ fn eval_hbao_radius(
 ) -> f32 {
     let inv_r = 1.0 / max(radius, 1e-3);
     let r2 = radius * radius;
-    let inv_vp = 1.0 / max(u.target_size.zw, vec2<f32>(1.0));
-    let screen_radius_px = clamp((radius / max(dist, 0.65)) * (u.target_size.w * 0.65), 6.0, 64.0);
-    let uv_step_scale = (screen_radius_px * inv_vp) / f32(steps);
+    let thf = u.flags.z;
+    let aspect = u.flags.w;
+    // True perspective UV radius so AO stays circular in world space across aspect ratios and resolutions.
+    let uv_rad_y = clamp((radius / max(p_c.z, 0.25)) * (0.5 / max(thf, 0.1)), 0.004, 0.06);
+    let uv_rad = vec2<f32>(uv_rad_y / max(aspect, 0.5), uv_rad_y);
+    let min_uv = 1.5 / max(u.target_size.w, 1.0);
     let base_angle = ign(px) * 6.2831853 + u.blur_rot.z + rot_offset;
     let angle_step = 6.2831853 / f32(dirs);
 
@@ -174,22 +195,25 @@ fn eval_hbao_radius(
     for (var d = 0; d < dirs; d = d + 1) {
         let a = base_angle + angle_step * f32(d);
         let dir = vec2<f32>(cos(a), sin(a));
-        let jitter = fract(ign(px + vec2<f32>(f32(d) * 17.3, 9.1))) * 0.65 + 0.35;
+        let jitter = fract(ign(px + vec2<f32>(f32(d) * 17.3, 9.1)));
+        let dir_uv = dir * uv_rad;
+        let min_t = min_uv / max(length(dir_uv), 1e-5);
 
         var best = 0.0;
         for (var s = 1; s <= steps; s = s + 1) {
-            let suv = uv + dir * uv_step_scale * (f32(s) - 1.0 + jitter);
+            let f = (f32(s) - 1.0 + jitter) / f32(steps);
+            let suv = uv + dir_uv * max(f * f, min_t * f32(s));
             if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) {
                 break;
             }
-            let sd = load_depth_uv(suv);
-            if (is_sky_or_2d(sd, rev_z)) {
+            let sp4 = load_view_uv(suv, rev_z);
+            if (sp4.w < 0.5) {
                 continue;
             }
-            let sp = reconstruct_view(suv, sd, rev_z);
+            let sp = sp4.xyz;
             let v = sp - p_c;
             let d2 = dot(v, v);
-            if (d2 < 0.0025 || d2 > r2) {
+            if (d2 < 0.0009 || d2 > r2) {
                 continue;
             }
             let d_len = sqrt(d2);
@@ -210,23 +234,23 @@ fn eval_hbao_radius(
 fn fs_ao(i: VsOut) -> @location(0) vec2<f32> {
     let vp_uv = i.pos.xy / max(u.target_size.xy, vec2<f32>(1.0));
     let rev_z = u.flags.x > 0.5;
-    let d_center = load_depth_uv(vp_uv);
-    if (is_sky_or_2d(d_center, rev_z)) {
-        return vec2<f32>(1.0, 1.0);
+    let p_c4 = load_view_uv(vp_uv, rev_z);
+    if (p_c4.w < 0.5) {
+        return vec2<f32>(1.0, 512.0);
     }
 
-    let p_c = reconstruct_view(vp_uv, d_center, rev_z);
+    let p_c = p_c4.xyz;
     let dist = length(p_c);
+    let z_store = clamp(p_c.z, 0.05, 512.0);
     let fade_end = max(u.params1.w, 1.0);
-    let norm_dist = clamp(dist / fade_end, 0.0, 1.0);
     let dist_fade = 1.0 - smoothstep(u.params1.z, fade_end, dist);
     if (dist_fade <= 0.001 || dist != dist) {
-        return vec2<f32>(1.0, norm_dist);
+        return vec2<f32>(1.0, z_store);
     }
 
     let nrm = reconstruct_normal(vp_uv, p_c, rev_z);
     if (dot(nrm, nrm) < 0.5) {
-        return vec2<f32>(1.0, norm_dist);
+        return vec2<f32>(1.0, z_store);
     }
 
     let mode = u32(round(u.flags.y));
@@ -247,16 +271,17 @@ fn fs_ao(i: VsOut) -> @location(0) vec2<f32> {
     }
 
     let ao = pow(clamp(1.0 - occ, 0.0, 1.0), u.params0.w);
-    return vec2<f32>(mix(1.0, ao, dist_fade), norm_dist);
+    return vec2<f32>(mix(1.0, ao, dist_fade), z_store);
 }
 
 @fragment
 fn fs_ao_blur(i: VsOut) -> @location(0) vec2<f32> {
     let uv = i.pos.xy / max(u.target_size.xy, vec2<f32>(1.0));
     let center = textureSampleLevel(ao_tex, ao_sampler, uv, 0.0).rg;
+    let z_c = max(center.g, 0.25);
     let step_uv = u.blur_rot.xy;
 
-    // 7-tap separable edge-aware bilateral Gaussian blur (from LCS hbao.hlsl).
+    // 7-tap separable edge-aware bilateral Gaussian blur using relative depth weights.
     let w0 = 0.266346;
     let w1 = 0.215007;
     let w2 = 0.113806;
@@ -267,24 +292,24 @@ fn fs_ao_blur(i: VsOut) -> @location(0) vec2<f32> {
     let off1 = step_uv * 1.0;
     let sp1 = textureSampleLevel(ao_tex, ao_sampler, clamp(uv + off1, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rg;
     let sn1 = textureSampleLevel(ao_tex, ao_sampler, clamp(uv - off1, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rg;
-    let bwp1 = exp(-abs(sp1.g - center.g) * 140.0) * w1;
-    let bwn1 = exp(-abs(sn1.g - center.g) * 140.0) * w1;
+    let bwp1 = exp(-abs(sp1.g - center.g) / z_c * 35.0) * w1;
+    let bwn1 = exp(-abs(sn1.g - center.g) / z_c * 35.0) * w1;
     sum += sp1.r * bwp1 + sn1.r * bwn1;
     w_sum += bwp1 + bwn1;
 
     let off2 = step_uv * 2.0;
     let sp2 = textureSampleLevel(ao_tex, ao_sampler, clamp(uv + off2, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rg;
     let sn2 = textureSampleLevel(ao_tex, ao_sampler, clamp(uv - off2, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rg;
-    let bwp2 = exp(-abs(sp2.g - center.g) * 140.0) * w2;
-    let bwn2 = exp(-abs(sn2.g - center.g) * 140.0) * w2;
+    let bwp2 = exp(-abs(sp2.g - center.g) / z_c * 35.0) * w2;
+    let bwn2 = exp(-abs(sn2.g - center.g) / z_c * 35.0) * w2;
     sum += sp2.r * bwp2 + sn2.r * bwn2;
     w_sum += bwp2 + bwn2;
 
     let off3 = step_uv * 3.0;
     let sp3 = textureSampleLevel(ao_tex, ao_sampler, clamp(uv + off3, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rg;
     let sn3 = textureSampleLevel(ao_tex, ao_sampler, clamp(uv - off3, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rg;
-    let bwp3 = exp(-abs(sp3.g - center.g) * 140.0) * w3;
-    let bwn3 = exp(-abs(sn3.g - center.g) * 140.0) * w3;
+    let bwp3 = exp(-abs(sp3.g - center.g) / z_c * 35.0) * w3;
+    let bwn3 = exp(-abs(sn3.g - center.g) / z_c * 35.0) * w3;
     sum += sp3.r * bwp3 + sn3.r * bwn3;
     w_sum += bwp3 + bwn3;
 
@@ -300,9 +325,9 @@ fn fs_ao_apply(i: VsOut) -> @location(0) vec4<f32> {
         return vec4<f32>(1.0, 1.0, 1.0, 1.0);
     }
 
-    // Depth-aware 2x2 bilateral upsample from AO buffer (from LCS hbao.hlsl).
-    let p_c = reconstruct_view(vp_uv, depth, rev_z);
-    let dist_c = clamp(length(p_c) / max(u.params1.w, 1.0), 0.0, 1.0);
+    // Depth-aware 2x2 bilateral upsample using relative view-space depth.
+    let z_raw = clamp(linear_z(depth, rev_z), 0.05, 512.0);
+    let z_c = max(z_raw, 0.25);
     let ao_px_f = vp_uv * u.target_size.xy - 0.5;
     let ao_base = vec2<i32>(floor(ao_px_f));
     let frac_uv = clamp(ao_px_f - vec2<f32>(ao_base), vec2<f32>(0.0), vec2<f32>(1.0));
@@ -316,7 +341,7 @@ fn fs_ao_apply(i: VsOut) -> @location(0) vec4<f32> {
             let s = textureLoad(ao_tex, tap, 0).rg;
             let bx = select(frac_uv.x, 1.0 - frac_uv.x, ox == 0);
             let by = select(frac_uv.y, 1.0 - frac_uv.y, oy == 0);
-            let dw = exp(-abs(s.g - dist_c) * 180.0);
+            let dw = exp(-abs(s.g - z_raw) / z_c * 45.0);
             let w = bx * by * dw + 1e-4;
             sum += s.r * w;
             w_sum += w;
