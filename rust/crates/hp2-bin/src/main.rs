@@ -1332,13 +1332,22 @@ impl ApplicationHandler for App {
                     let cfg_path = &self.config_path;
                     let settings = &mut self.settings;
                     let snapshot = settings.clone();
+                    #[cfg(feature = "link-xboxrecomp")]
+                    let title_up = overlay.over_title();
+                    #[cfg(feature = "link-xboxrecomp")]
+                    {
+                        drawer::set_hidden(title_up);
+                        renderer.set_covered(title_up);
+                    }
                     let result = renderer.render_frame_src(&snapshot, use_nv2a, |dev, q, enc, view, _fmt, w, h| {
                         #[cfg(feature = "link-xboxrecomp")]
                         let mut heard = (hp2_audio::scene::Heard::default(), 0.0, None);
                         #[cfg(feature = "link-xboxrecomp")]
                         if overlay.over_title() {
                             if let Some(scene) = self.art.title.scene() {
-                                if scene.render(dev, q, enc, (w, h), dt) {
+                                let th = snapshot.render_lines(h).min(h).max(1);
+                                let tw = ((th as f32 * w as f32 / h.max(1) as f32).round() as u32).max(1);
+                                if scene.render(dev, q, enc, (tw, th), dt) {
                                     overlay.set_title_view(dev, scene.view().unwrap());
                                 }
                                 let (near, side, pitch, rush) = scene.engine();

@@ -6,7 +6,7 @@
 
 use crate::{c_texel_decode, NV2A_FLIPS, SHARED_NV2A};
 use hp2_gpu::nv2a::{Nv2aBackend, Nv2aGpuState, Nv2aGpuVertex};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender};
 use std::sync::{Mutex, OnceLock};
 
@@ -39,6 +39,12 @@ struct Queue {
 }
 
 static QUEUE: OnceLock<Mutex<Queue>> = OnceLock::new();
+static HIDDEN: AtomicBool = AtomicBool::new(false);
+
+/// Skip hidden NV2A rendering while an opaque menu covers the whole screen; guest fences still run.
+pub fn set_hidden(hidden: bool) {
+    HIDDEN.store(hidden, Ordering::Relaxed);
+}
 
 /// Takes the backend and starts the thread. Not from one of the title's: those are kept to one processor, and it would be too.
 pub fn start(nv: Nv2aBackend) {
@@ -51,21 +57,37 @@ pub fn start(nv: Nv2aBackend) {
 }
 
 fn run(work: Receiver<Work>, give: Sender<Work>) {
+    // Latch per flip so transitioning hidden -> visible never executes half a frame.
+    let mut skip_frame = HIDDEN.load(Ordering::Relaxed);
     for mut w in work {
         let (mut v, mut i) = (0, 0);
         for step in w.steps.drain(..) {
             hp2_ffi::ffi_guard((), || match step {
-                Step::Clear { st, param, color, zs } => with(|nv| nv.clear(&st, param, color, zs)),
+                Step::Clear { st, param, color, zs } => {
+                    if !skip_frame {
+                        with(|nv| nv.clear(&st, param, color, zs));
+                    }
+                }
                 Step::Draw { st, verts, indices } => {
                     let (from_v, from_i) = (v, i);
                     (v, i) = (v + verts, i + indices);
-                    with(|nv| nv.draw(&st, &w.verts[from_v..v], &w.indices[from_i..i], c_texel_decode));
+                    if !skip_frame {
+                        with(|nv| nv.draw(&st, &w.verts[from_v..v], &w.indices[from_i..i], c_texel_decode));
+                    }
                 }
                 Step::Flip(base, play) => {
-                    flip(base);
+                    if skip_frame {
+                        with(|nv| {
+                            nv.flips += 1;
+                            NV2A_FLIPS.store(nv.flips, Ordering::Relaxed);
+                        });
+                    } else {
+                        flip(base);
+                    }
                     if let Some(play) = play {
                         crate::bridge::show_play(play);
                     }
+                    skip_frame = HIDDEN.load(Ordering::Relaxed);
                 }
                 // SAFETY: a function of the kernel's, handed over with its argument by `hp2_nv2a_gpu_then`'s caller.
                 Step::Then(f, arg) => unsafe { f(arg) },
